@@ -33,9 +33,12 @@ jobs:
         id: tag
         run: bash scripts/validate-release.sh
 
-  source:
+  c:
+    name: Build C source and SDK packages
     needs: validate
-    uses: ./.github/workflows/release-source.yml
+    uses: ./.github/workflows/build-c.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
 
   python:
     name: Build Python packages
@@ -58,222 +61,9 @@ jobs:
       mode: release
       assemble_release: true
 
-  native:
-    name: Build native C SDK package
-    needs: validate
-    uses: ./.github/workflows/release-native.yml
-
-  windows-msvc:
-    name: Package MSVC ${{ matrix.architecture }} SDK
-    needs: validate
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - architecture: x64
-            runner: windows-latest
-            cmake_platform: x64
-            vcpkg_triplet: x64-windows
-            dev_arch: x64
-            vs_component: Microsoft.VisualStudio.Component.VC.Tools.x86.x64
-            machine: '8664'
-          - architecture: arm64
-            runner: windows-11-vs2026-arm
-            cmake_platform: ARM64
-            vcpkg_triplet: arm64-windows
-            dev_arch: arm64
-            vs_component: Microsoft.VisualStudio.Component.VC.Tools.ARM64
-            machine: 'AA64'
-    timeout-minutes: 45
-    env:
-      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Install native dependencies
-        run: |
-          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ine '${{ matrix.architecture }}') { throw 'Native runner architecture mismatch' }
-          & "${env:VCPKG_INSTALLATION_ROOT}/vcpkg.exe" install zlib:${{ matrix.vcpkg_triplet }} bzip2:${{ matrix.vcpkg_triplet }} liblzma:${{ matrix.vcpkg_triplet }}
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-      - name: Configure shared Release build with symbols
-        run: |
-          cmake -S . -B build -A ${{ matrix.cmake_platform }} -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DBUILD_SHARED_LIBS=ON "-DCMAKE_TOOLCHAIN_FILE=${env:VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake" "-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Zi" "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF"
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-      - name: Build and test
-        run: |
-          cmake --build build --config Release --parallel
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          ctest --test-dir build -C Release --output-on-failure
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-      - name: Install, bundle runtime dependencies, and test installed SDK
-        run: |
-          ${name} = "libmpq-${env:RELEASE_VERSION}-windows-msvc-${{ matrix.architecture }}"
-          ${stage} = "${env:RUNNER_TEMP}/sdk/${name}"
-          ${runtime} = "${env:VCPKG_INSTALLATION_ROOT}/installed/${{ matrix.vcpkg_triplet }}"
-          ${output} = "${env:GITHUB_WORKSPACE}/dist/${name}.zip"
-          if (Test-Path ${stage}) { throw "Staging directory already exists" }
-          cmake --install build --config Release --prefix "${stage}"
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          ${vswhere} = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
-          ${vs} = & ${vswhere} -latest -products '*' -requires ${{ matrix.vs_component }} -property installationPath
-          Import-Module "${vs}/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
-          Enter-VsDevShell -VsInstallPath "${vs}" -SkipAutomaticLocation -DevCmdArguments '-arch=${{ matrix.dev_arch }} -host_arch=${{ matrix.dev_arch }}'
-
-          # Git Bash inherits the developer environment, including dumpbin.
-          ${bash} = "${env:ProgramFiles}/Git/bin/bash.exe"
-          ${env:PATH} = "${env:ProgramFiles}/7-Zip;${env:PATH}"
-          & ${bash} scripts/package-windows.sh prepare --toolchain msvc --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime "${runtime}" --output "${output}" --version "${env:RELEASE_VERSION}"
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          cl.exe /nologo /MD "/I${stage}/include" tests/test-mpq-consumer.c "/Fe${env:RUNNER_TEMP}/consumer.exe" "/Fo${env:RUNNER_TEMP}/consumer.obj" /link "/LIBPATH:${stage}/lib" libmpq.lib
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          ${headers} = & dumpbin.exe /nologo /headers "${env:RUNNER_TEMP}/consumer.exe"
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          if (-not (${headers} -match '^\s*${{ matrix.machine }}\s+machine\s+\(')) { throw 'Consumer PE architecture mismatch' }
-          ${imports} = & dumpbin.exe /nologo /dependents "${env:RUNNER_TEMP}/consumer.exe"
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          if (-not (${imports} -match '^\s+mpq\.dll\s*$')) { throw 'Consumer must import mpq.dll' }
-
-          # Exclude vcpkg and the build tree from runtime dependency resolution.
-          ${savedPath} = ${env:PATH}
-          try {
-            ${env:PATH} = "${stage}/bin;${env:SystemRoot}/System32;${env:SystemRoot}"
-            & "${env:RUNNER_TEMP}/consumer.exe" "${env:RELEASE_VERSION}" "${env:GITHUB_WORKSPACE}/tests/fixtures/mpq-v1-features.mpq"
-            if (${LASTEXITCODE}) { throw "Staged MSVC consumer failed" }
-          } finally {
-            ${env:PATH} = ${savedPath}
-          }
-          & ${bash} scripts/package-windows.sh archive --toolchain msvc --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime "${runtime}" --output "${output}" --version "${env:RELEASE_VERSION}"
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-      - name: Set up Java for the Windows SDK consumer
-        if: matrix.architecture == 'x64'
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Test Java with the extracted Windows MSVC SDK
-        if: matrix.architecture == 'x64'
-        shell: pwsh
-        run: |
-          ${name} = "libmpq-${env:RELEASE_VERSION}-windows-msvc-x64"
-          ${temporary} = "${env:RUNNER_TEMP}/java-sdk"
-          try {
-            Expand-Archive -LiteralPath "dist/${name}.zip" -DestinationPath ${temporary}
-            & "${env:ProgramFiles}/Git/bin/bash.exe" scripts/test-java-sdk.sh "${temporary}/${name}" "${env:RELEASE_VERSION}" x86_64
-            if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          } finally {
-            if (Test-Path -LiteralPath ${temporary}) {
-              Remove-Item -LiteralPath ${temporary} -Recurse -Force
-            }
-          }
-      - uses: actions/upload-artifact@v7
-        with:
-          name: libmpq-windows-msvc-${{ matrix.architecture }}-release
-          path: dist/libmpq-${{ needs.validate.outputs.version }}-windows-msvc-${{ matrix.architecture }}.zip
-          if-no-files-found: error
-
-  windows-mingw:
-    name: Package MinGW-w64 ${{ matrix.architecture }} SDK
-    needs: validate
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - architecture: x86_64
-            runner: windows-latest
-            native_arch: x64
-            msystem: MINGW64
-            prefix: /mingw64
-            triplet: x86_64-w64-mingw32
-            compiler: x86_64-w64-mingw32-gcc
-            package_prefix: mingw-w64-x86_64
-            compiler_package: gcc
-            tools_package: binutils
-            pe_format: pei-x86-64
-          - architecture: aarch64
-            runner: windows-11-vs2026-arm
-            native_arch: arm64
-            msystem: CLANGARM64
-            prefix: /clangarm64
-            triplet: aarch64-w64-mingw32
-            compiler: clang
-            package_prefix: mingw-w64-clang-aarch64
-            compiler_package: clang
-            tools_package: llvm-tools
-            pe_format: coff-arm64
-    timeout-minutes: 45
-    env:
-      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Verify native Windows runner
-        shell: pwsh
-        run: |
-          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ine '${{ matrix.native_arch }}') { throw 'Native runner architecture mismatch' }
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: ${{ matrix.msystem }}
-          update: true
-          install: >-
-            autoconf automake libtool make diffutils zip unzip
-            ${{ matrix.package_prefix }}-${{ matrix.compiler_package }}
-            ${{ matrix.package_prefix }}-${{ matrix.tools_package }}
-            ${{ matrix.package_prefix }}-zlib ${{ matrix.package_prefix }}-bzip2
-            ${{ matrix.package_prefix }}-xz ${{ matrix.package_prefix }}-pkgconf
-      - name: Build, test, and stage shared SDK
-        run: |
-          set -euxo pipefail
-          test "${MSYSTEM}" = '${{ matrix.msystem }}'
-          for tool in '${{ matrix.compiler }}' ar ranlib nm dlltool objdump strip pkg-config; do
-            case "$(command -v "${tool}")" in '${{ matrix.prefix }}'/bin/*) ;; *) echo "Wrong toolchain path: ${tool}" >&2; exit 1 ;; esac
-          done
-          export CC='${{ matrix.prefix }}/bin/${{ matrix.compiler }}'
-          export AR='${{ matrix.prefix }}/bin/ar' RANLIB='${{ matrix.prefix }}/bin/ranlib'
-          export NM='${{ matrix.prefix }}/bin/nm' DLLTOOL='${{ matrix.prefix }}/bin/dlltool'
-          export OBJDUMP='${{ matrix.prefix }}/bin/objdump' STRIP='${{ matrix.prefix }}/bin/strip'
-          name="libmpq-${RELEASE_VERSION}-windows-mingw-${{ matrix.architecture }}"
-          stage="$(cygpath -u "${RUNNER_TEMP}")/sdk/${name}"
-          test ! -e "${stage}"
-          sh autogen.sh
-          ./configure --host=${{ matrix.triplet }} --prefix=/usr --enable-shared --disable-static
-          make -j2
-          make check
-          install_root="$(mktemp -d)"
-          make DESTDIR="${install_root}" install
-          mkdir -p "$(dirname "${stage}")"
-          mv "${install_root}/usr" "${stage}"
-          rmdir "${install_root}"
-          bash scripts/package-windows.sh prepare --toolchain mingw --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime '${{ matrix.prefix }}' --output "${PWD}/dist/${name}.zip" --version "${RELEASE_VERSION}"
-          export PKG_CONFIG_PATH="${stage}/lib/pkgconfig"
-          consumer="$(cygpath -u "${RUNNER_TEMP}")/consumer.exe"
-          "${CC}" $(pkg-config --cflags libmpq) tests/test-mpq-consumer.c $(pkg-config --libs libmpq) -o "${consumer}"
-          test "$(objdump -f "${consumer}" | sed -nE 's/^.*file format[[:space:]]+([^[:space:]]+)[[:space:]]*$/\1/p')" = '${{ matrix.pe_format }}'
-          objdump -p "${consumer}" | grep -Ei '^[[:space:]]*DLL Name:[[:space:]]+mpq\.dll[[:space:]]*$'
-
-          # Only the staged SDK and Windows system DLLs may satisfy imports.
-          system_root="$(cygpath -u "${SystemRoot:-${SYSTEMROOT}}")"
-          PATH="${stage}/bin:${system_root}/System32:${system_root}" "${consumer}" "${RELEASE_VERSION}" "$(cygpath -w "${PWD}/tests/fixtures/mpq-v1-features.mpq")"
-          test "$("${stage}/bin/libmpq-config" --version)" = "${RELEASE_VERSION}"
-          bash scripts/package-windows.sh archive --toolchain mingw --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime '${{ matrix.prefix }}' --output "${PWD}/dist/${name}.zip" --version "${RELEASE_VERSION}"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: libmpq-windows-mingw-${{ matrix.architecture }}-release
-          path: dist/libmpq-${{ needs.validate.outputs.version }}-windows-mingw-${{ matrix.architecture }}.zip
-          if-no-files-found: error
-
   finalize:
     name: Sign and publish tested release assets
-    needs: [validate, source, python, java, d, native, windows-msvc, windows-mingw]
+    needs: [validate, c, python, java, d]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -281,10 +71,14 @@ jobs:
     env:
       RELEASE_VERSION: ${{ needs.validate.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: libmpq-source-release
-          path: release/source
+          name: libmpq-c-packages
+          path: release/c
       - uses: actions/download-artifact@v8
         with:
           name: libmpq-python-release
@@ -297,46 +91,64 @@ jobs:
         with:
           name: libmpq-d-release
           path: release/d
-      - uses: actions/download-artifact@v8
-        with:
-          name: libmpq-native-release
-          path: release/native
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: libmpq-windows-msvc-*-release
-          merge-multiple: true
-          path: release/windows-msvc
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: libmpq-windows-mingw-*-release
-          merge-multiple: true
-          path: release/windows-mingw
       - name: Collect all release packages and generate checksums
         shell: bash
         run: |
           set -euxo pipefail
           packages=(
-            "release/source/libmpq-${RELEASE_VERSION}.tar.gz"
-            "release/source/libmpq-${RELEASE_VERSION}.tar.bz2"
-            "release/native/libmpq-${RELEASE_VERSION}-linux-glibc-x86_64.tar.gz"
-            "release/native/libmpq-${RELEASE_VERSION}-linux-glibc-aarch64.tar.gz"
-            "release/native/libmpq-${RELEASE_VERSION}-linux-musl-x86_64.tar.gz"
-            "release/native/libmpq-${RELEASE_VERSION}-linux-musl-aarch64.tar.gz"
-            "release/native/libmpq-${RELEASE_VERSION}-macos-arm64.tar.gz"
-            "release/native/libmpq-${RELEASE_VERSION}-macos-x86_64.tar.gz"
-            "release/windows-msvc/libmpq-${RELEASE_VERSION}-windows-msvc-x64.zip"
-            "release/windows-msvc/libmpq-${RELEASE_VERSION}-windows-msvc-arm64.zip"
-            "release/windows-mingw/libmpq-${RELEASE_VERSION}-windows-mingw-x86_64.zip"
-            "release/windows-mingw/libmpq-${RELEASE_VERSION}-windows-mingw-aarch64.zip"
+            "release/c/libmpq-${RELEASE_VERSION}.tar.gz"
+            "release/c/libmpq-${RELEASE_VERSION}.tar.bz2"
+            "release/c/libmpq-${RELEASE_VERSION}-linux-glibc-x86_64.tar.gz"
+            "release/c/libmpq-${RELEASE_VERSION}-linux-glibc-aarch64.tar.gz"
+            "release/c/libmpq-${RELEASE_VERSION}-linux-musl-x86_64.tar.gz"
+            "release/c/libmpq-${RELEASE_VERSION}-linux-musl-aarch64.tar.gz"
+            "release/c/libmpq-${RELEASE_VERSION}-macos-arm64.tar.gz"
+            "release/c/libmpq-${RELEASE_VERSION}-macos-x86_64.tar.gz"
+            "release/c/libmpq-${RELEASE_VERSION}-windows-msvc-x64.zip"
+            "release/c/libmpq-${RELEASE_VERSION}-windows-msvc-arm64.zip"
+            "release/c/libmpq-${RELEASE_VERSION}-windows-mingw-x86_64.zip"
+            "release/c/libmpq-${RELEASE_VERSION}-windows-mingw-aarch64.zip"
             "release/python/libmpq-python-${RELEASE_VERSION}.zip"
             "release/java/target/libmpq-java-${RELEASE_VERSION}.zip"
             "release/d/libmpq-d-${RELEASE_VERSION}.zip"
           )
+          manifest=release/c/package-manifest.tsv
+          if [[ ! -f "${manifest}" || -L "${manifest}" || ! -s "${manifest}" ]]; then
+            echo "Expected a nonempty regular package manifest: ${manifest}" >&2
+            exit 1
+          fi
+          test "$(head -n 1 "${manifest}")" = $'version\ttag\tcommit\tfilename\tbytes\tsha256'
+          test "${GITHUB_REF}" = "refs/tags/v${RELEASE_VERSION}"
+          commit="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
+          test "${commit}" = "$(git rev-parse HEAD)"
+          mapfile -t expected_c < <(
+            printf '%s\n' "${packages[@]:0:12}" | sed 's@.*/@@' | LC_ALL=C sort
+          )
+          manifest_c=()
+          while IFS=$'\t' read -r version tag source_commit filename bytes digest; do
+            test "${version}" = "${RELEASE_VERSION}"
+            test "${tag}" = "${GITHUB_REF_NAME}"
+            test "${source_commit}" = "${commit}"
+            [[ "${bytes}" =~ ^[1-9][0-9]*$ ]]
+            [[ "${digest}" =~ ^[0-9a-f]{64}$ ]]
+            package="release/c/${filename}"
+            if [[ ! -f "${package}" || -L "${package}" || ! -s "${package}" ]]; then
+              echo "Expected a nonempty regular package file: ${package}" >&2
+              exit 1
+            fi
+            test "$(stat -c '%s' -- "${package}")" = "${bytes}"
+            read -r actual_digest _ < <(sha256sum -- "${package}")
+            test "${actual_digest}" = "${digest}"
+            manifest_c+=("${filename}")
+          done < <(tail -n +2 "${manifest}")
+          test "${#manifest_c[@]}" -eq 12
+          diff -u <(printf '%s\n' "${expected_c[@]}") \
+            <(printf '%s\n' "${manifest_c[@]}")
           printf '%s\0' "${packages[@]}" | LC_ALL=C sort -z > expected-inputs
 
           # Ignore nonempty parent directories, but reject unexpected empty directories and files.
           find release -mindepth 1 \( ! -type d -o -empty \) \
-            ! \( -type f -path release/java/pom.xml \) -print0 |
+            ! \( -type f -path release/java/pom.xml \) ! \( -type f -path release/c/package-manifest.tsv \) -print0 |
             LC_ALL=C sort -z > actual-inputs
           if ! cmp -s expected-inputs actual-inputs; then
             echo 'Downloaded release paths do not match the package allowlist.' >&2
