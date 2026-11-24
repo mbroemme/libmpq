@@ -25,12 +25,23 @@ permissions:
   contents: read
 
 jobs:
+  admit:
+    name: Validate Python publication ref
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a version tag for PyPI
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.target }}" == pypi && "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo 'PyPI publication requires a v* Git tag ref.' >&2
+            exit 1
+          fi
+
   validate-packages:
     name: Build and validate Python distributions
-    uses: ./.github/workflows/release-python.yml
-    with:
-      mode: ${{ inputs.target == 'pypi' && 'release' || 'validate' }}
-      assemble_release: false
+    needs: admit
+    uses: ./.github/workflows/build-python.yml
 
   publish-testpypi:
     if: inputs.target == 'testpypi'

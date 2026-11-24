@@ -9,31 +9,9 @@ name: Build Python package
 
 on:
   workflow_call:
-    inputs:
-      mode:
-        type: string
-        required: false
-        default: validate
-      assemble_release:
-        type: boolean
-        required: false
-        default: false
     outputs:
       package_version:
         value: ${{ jobs.prepare.outputs.package_version }}
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: Python package build mode
-        required: true
-        type: choice
-        default: validate
-        options: [validate, release]
-      assemble_release:
-        description: Assemble the canonical outer Python release ZIP
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -56,15 +34,6 @@ jobs:
         name: Validate versions and inputs
         run: |
           set -euo pipefail
-          case "${{ inputs.mode }}" in validate|release) ;; *)
-            echo "Unsupported Python package mode: ${{ inputs.mode }}" >&2
-            exit 1
-          esac
-          if [[ "${{ inputs.assemble_release }}" == true ]] &&
-              [[ "${{ inputs.mode }}" != release || "${GITHUB_REF}" != refs/tags/v* ]]; then
-            echo 'assemble_release=true requires mode=release and a v* tag ref' >&2
-            exit 1
-          fi
           package_version="$(python - <<'PY'
           import tomllib
           with open("bindings/python/pyproject.toml", "rb") as metadata:
@@ -72,9 +41,9 @@ jobs:
           PY
           )"
           test -n "${package_version}"
-          if [[ "${{ inputs.mode }}" == release ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             [[ "${GITHUB_REF}" == refs/tags/v* ]] || {
-              echo 'release mode requires a v* Git tag ref' >&2
+              echo 'Python package tags must use a v* Git tag ref' >&2
               exit 1
             }
             test "${package_version}" = "${GITHUB_REF_NAME#v}" || {
@@ -521,12 +490,14 @@ jobs:
           PY
 
   package:
-    if: inputs.assemble_release
     name: Package Python release
     needs: [prepare, validate-distributions]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: libmpq-python-*-wheel
@@ -542,15 +513,39 @@ jobs:
         run: |
           set -euxo pipefail
           sdist="release/sdist/libmpq-${LIBMPQ_PYTHON_VERSION}.tar.gz"
-          test -s "${sdist}"
+          if [[ ! -f "${sdist}" || -L "${sdist}" || ! -s "${sdist}" ]]; then
+            echo "Expected a nonempty regular package file: ${sdist}" >&2
+            exit 1
+          fi
           mkdir -p release/package
           find release/wheels -type f -name "libmpq-${LIBMPQ_PYTHON_VERSION}-*.whl" -exec cp {} release/package/ \;
           test "$(find release/package -maxdepth 1 -name '*.whl' | wc -l)" -eq 8
+          for path in release/package/*.whl; do
+            if [[ ! -f "${path}" || -L "${path}" || ! -s "${path}" ]]; then
+              echo "Expected a nonempty regular package file: ${path}" >&2
+              exit 1
+            fi
+          done
           cp "${sdist}" release/package/
           (cd release/package && zip -q "../libmpq-python-${LIBMPQ_PYTHON_VERSION}.zip" ./*)
-          unzip -t "release/libmpq-python-${LIBMPQ_PYTHON_VERSION}.zip"
+          package="release/libmpq-python-${LIBMPQ_PYTHON_VERSION}.zip"
+          unzip -t "${package}"
+          if [[ ! -f "${package}" || -L "${package}" || ! -s "${package}" ]]; then
+            echo "Expected a nonempty regular package file: ${package}" >&2
+            exit 1
+          fi
+          tag=''
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then tag="${GITHUB_REF_NAME}"; fi
+          commit="$(git rev-parse HEAD)"
+          read -r digest _ < <(sha256sum -- "${package}")
+          printf 'version\ttag\tcommit\tfilename\tbytes\tsha256\n' > release/package-manifest.tsv
+          printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "${LIBMPQ_PYTHON_VERSION}" "${tag}" "${commit}" "${package##*/}" \
+            "$(stat -c '%s' -- "${package}")" "${digest}" >> release/package-manifest.tsv
       - uses: actions/upload-artifact@v7
         with:
-          name: libmpq-python-release
-          path: release/libmpq-python-*.zip
+          name: libmpq-python-packages
+          path: |
+            release/libmpq-python-*.zip
+            release/package-manifest.tsv
           if-no-files-found: error

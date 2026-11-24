@@ -43,23 +43,17 @@ jobs:
   python:
     name: Build Python packages
     needs: validate
-    uses: ./.github/workflows/release-python.yml
-    with:
-      mode: release
-      assemble_release: true
+    uses: ./.github/workflows/build-python.yml
 
   java:
     name: Build Java package
     needs: validate
-    uses: ./.github/workflows/release-java.yml
+    uses: ./.github/workflows/build-java.yml
 
   d:
     name: Build D package
     needs: validate
-    uses: ./.github/workflows/release-d.yml
-    with:
-      mode: release
-      assemble_release: true
+    uses: ./.github/workflows/build-d.yml
 
   finalize:
     name: Sign and publish tested release assets
@@ -81,15 +75,15 @@ jobs:
           path: release/c
       - uses: actions/download-artifact@v8
         with:
-          name: libmpq-python-release
+          name: libmpq-python-packages
           path: release/python
       - uses: actions/download-artifact@v8
         with:
-          name: libmpq-java-artifacts
+          name: libmpq-java-packages
           path: release/java
       - uses: actions/download-artifact@v8
         with:
-          name: libmpq-d-release
+          name: libmpq-d-packages
           path: release/d
       - name: Collect all release packages and generate checksums
         shell: bash
@@ -144,11 +138,68 @@ jobs:
           test "${#manifest_c[@]}" -eq 12
           diff -u <(printf '%s\n' "${expected_c[@]}") \
             <(printf '%s\n' "${manifest_c[@]}")
+
+          for language in d java python; do
+            case "${language}" in
+              d)
+                manifest=release/d/package-manifest.tsv
+                expected=("libmpq-d-${RELEASE_VERSION}.zip")
+                ;;
+              java)
+                manifest=release/java/target/package-manifest.tsv
+                expected=(
+                  "target/libmpq-java-${RELEASE_VERSION}.zip"
+                  "target/libmpq-java-${RELEASE_VERSION}.jar"
+                  "target/libmpq-java-${RELEASE_VERSION}-sources.jar"
+                  "target/libmpq-java-${RELEASE_VERSION}-javadoc.jar"
+                  pom.xml
+                )
+                ;;
+              python)
+                manifest=release/python/package-manifest.tsv
+                expected=("libmpq-python-${RELEASE_VERSION}.zip")
+                ;;
+            esac
+            if [[ ! -f "${manifest}" || -L "${manifest}" || ! -s "${manifest}" ]]; then
+              echo "Expected a nonempty regular package manifest: ${manifest}" >&2
+              exit 1
+            fi
+            index=0
+            {
+              IFS= read -r header
+              test "${header}" = $'version\ttag\tcommit\tfilename\tbytes\tsha256'
+              while IFS=$'\t' read -r version tag source_commit filename bytes digest; do
+                test "${index}" -lt "${#expected[@]}"
+                test "${version}" = "${RELEASE_VERSION}"
+                test "${tag}" = "${GITHUB_REF_NAME}"
+                test "${source_commit}" = "${commit}"
+                test "${filename}" = "${expected[index]}"
+                [[ "${bytes}" =~ ^[1-9][0-9]*$ ]]
+                [[ "${digest}" =~ ^[0-9a-f]{64}$ ]]
+                package="release/${language}/${filename}"
+                if [[ ! -f "${package}" || -L "${package}" || ! -s "${package}" ]]; then
+                  echo "Expected a nonempty regular package file: ${package}" >&2
+                  exit 1
+                fi
+                test "$(stat -c '%s' -- "${package}")" = "${bytes}"
+                read -r actual_digest _ < <(sha256sum -- "${package}")
+                test "${actual_digest}" = "${digest}"
+                index=$((index + 1))
+              done
+            } < "${manifest}"
+            test "${index}" -eq "${#expected[@]}"
+          done
           printf '%s\0' "${packages[@]}" | LC_ALL=C sort -z > expected-inputs
 
           # Ignore nonempty parent directories, but reject unexpected empty directories and files.
           find release -mindepth 1 \( ! -type d -o -empty \) \
-            ! \( -type f -path release/java/pom.xml \) ! \( -type f -path release/c/package-manifest.tsv \) -print0 |
+            ! \( -type f -path release/java/pom.xml \) ! \( -type f -path release/c/package-manifest.tsv \) \
+            ! \( -type f -path release/d/package-manifest.tsv \) \
+            ! \( -type f -path release/java/target/package-manifest.tsv \) \
+            ! \( -type f -path release/python/package-manifest.tsv \) \
+            ! \( -type f -path "release/java/target/libmpq-java-${RELEASE_VERSION}.jar" \) \
+            ! \( -type f -path "release/java/target/libmpq-java-${RELEASE_VERSION}-sources.jar" \) \
+            ! \( -type f -path "release/java/target/libmpq-java-${RELEASE_VERSION}-javadoc.jar" \) -print0 |
             LC_ALL=C sort -z > actual-inputs
           if ! cmp -s expected-inputs actual-inputs; then
             echo 'Downloaded release paths do not match the package allowlist.' >&2

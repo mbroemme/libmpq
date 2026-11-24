@@ -25,12 +25,23 @@ permissions:
   contents: read
 
 jobs:
+  admit:
+    name: Validate D publication ref
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a version tag for release mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.mode }}" == release && "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo 'Release mode requires a v* Git tag ref.' >&2
+            exit 1
+          fi
+
   validate-packages:
     name: Validate D packages
-    uses: ./.github/workflows/release-d.yml
-    with:
-      mode: ${{ inputs.mode }}
-      assemble_release: false
+    needs: admit
+    uses: ./.github/workflows/build-d.yml
 
   complete-validation:
     if: inputs.mode == 'validate'

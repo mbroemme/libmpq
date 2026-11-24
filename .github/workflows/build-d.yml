@@ -9,31 +9,9 @@ name: Build D package
 
 on:
   workflow_call:
-    inputs:
-      mode:
-        type: string
-        required: false
-        default: validate
-      assemble_release:
-        type: boolean
-        required: false
-        default: false
     outputs:
       package_version:
         value: ${{ jobs.prepare.outputs.package_version }}
-  workflow_dispatch:
-    inputs:
-      mode:
-        description: D package build mode
-        type: choice
-        required: true
-        default: validate
-        options: [validate, release]
-      assemble_release:
-        description: Assemble the canonical outer D release ZIP
-        type: boolean
-        required: true
-        default: false
 
 permissions:
   contents: read
@@ -56,13 +34,6 @@ jobs:
         name: Validate versions and inputs
         run: |
           set -euo pipefail
-          case "${{ inputs.mode }}" in validate|release) ;; *)
-            echo "Unsupported D package mode: ${{ inputs.mode }}" >&2; exit 1;; esac
-          if [[ "${{ inputs.assemble_release }}" == true ]] &&
-              [[ "${{ inputs.mode }}" != release || "${GITHUB_REF}" != refs/tags/v* ]]; then
-            echo 'assemble_release=true requires mode=release and a v* tag ref' >&2
-            exit 1
-          fi
           sh autogen.sh
           ./configure --prefix=/usr
           project_version="$(./configure --version | sed -n '1s/^libmpq configure //p')"
@@ -83,9 +54,9 @@ jobs:
           test "${package_name}" = libmpq
           test -n "${dub_version}"
           package_version="${project_version}"
-          if [[ "${{ inputs.mode }}" == release ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             [[ "${GITHUB_REF}" == refs/tags/v* ]] || {
-              echo 'release mode requires a v* Git tag ref' >&2; exit 1; }
+              echo 'D package tags must use a v* Git tag ref' >&2; exit 1; }
             tag_version="${GITHUB_REF_NAME#v}"
             test "${tag_version}" = "${project_version}"
             test "${tag_version}" = "${dub_version}"
@@ -417,7 +388,6 @@ jobs:
           if-no-files-found: error
 
   package:
-    if: inputs.assemble_release
     name: Package D release
     needs: [prepare, binary-glibc, binary-musl, binary-macos, binary-windows, source]
     runs-on: ubuntu-latest
@@ -425,6 +395,10 @@ jobs:
     steps:
       - name: Install packaging tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends unzip zip
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: libmpq-d-*-package
@@ -451,11 +425,33 @@ jobs:
             expected+=("${package_name}-${target%:*}-macos-${target#*:}.tar.gz")
           done
           diff -u <(printf '%s\n' "${expected[@]}" | sort) <(printf '%s\n' "${packages[@]}")
-          for package in "${packages[@]}"; do cp "release/packages/${package}" release/package/; done
+          for package in "${packages[@]}"; do
+            path="release/packages/${package}"
+            if [[ ! -f "${path}" || -L "${path}" || ! -s "${path}" ]]; then
+              echo "Expected a nonempty regular package file: ${path}" >&2
+              exit 1
+            fi
+            cp "${path}" release/package/
+          done
           (cd release/package && zip -q "../${package_name}.zip" ./*)
           unzip -t "release/${package_name}.zip"
+          package="release/${package_name}.zip"
+          if [[ ! -f "${package}" || -L "${package}" || ! -s "${package}" ]]; then
+            echo "Expected a nonempty regular package file: ${package}" >&2
+            exit 1
+          fi
+          tag=''
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then tag="${GITHUB_REF_NAME}"; fi
+          commit="$(git rev-parse HEAD)"
+          read -r digest _ < <(sha256sum -- "${package}")
+          printf 'version\ttag\tcommit\tfilename\tbytes\tsha256\n' > release/package-manifest.tsv
+          printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+            "${LIBMPQ_D_VERSION}" "${tag}" "${commit}" "${package##*/}" \
+            "$(stat -c '%s' -- "${package}")" "${digest}" >> release/package-manifest.tsv
       - uses: actions/upload-artifact@v7
         with:
-          name: libmpq-d-release
-          path: release/libmpq-d-*.zip
+          name: libmpq-d-packages
+          path: |
+            release/libmpq-d-*.zip
+            release/package-manifest.tsv
           if-no-files-found: error
