@@ -6,9 +6,14 @@ development details.
 
 ## Release package summary
 
-Pushing a `vX.Y.Z` tag runs the top-level release workflow. It rejects tags that
-do not exactly match `AC_INIT` and the CMake project version. Build jobs remain
-read-only; only the final job receives `contents: write` through `GITHUB_TOKEN`.
+Pushing a `vX.Y.Z` tag triggers the top-level release workflow regardless of
+whether a draft exists. Its validation job succeeds only when a matching draft
+release has been saved on GitHub. The workflow rejects tags that do not exactly
+match `AC_INIT` and the CMake project version. Build jobs retain read-only
+repository permissions. The validation job receives `contents: write` so its
+authenticated release listing can include drafts, but its script only reads
+release state. Package-upload and signing jobs also receive `contents: write`
+through `GITHUB_TOKEN`.
 
 All source, binding, Linux, macOS, and Windows packages are built before
 publication. The macOS and Windows SDKs add to the existing release set; they
@@ -215,11 +220,34 @@ falling back to unsigned checksums. The release includes `SHA256SUMS`, its
 detached signature `SHA256SUMS.asc`, and the exported public key
 `libmpq-release-signing-key.asc`.
 
-After verifying the checksums and signature, the final job creates a draft
-release with all archives and signing assets, using `--notes-from-tag`, then
-publishes it. If a published release already exists, the job uploads the assets
-without replacing existing files. An existing draft causes a safe failure;
-inspect and publish or remove it before retrying.
+The maintainer controls the GitHub Release lifecycle through the website. The
+automatic workflow requires an existing matching draft, uploads the 15 validated
+packages, generates or safely reuses the three signing assets, verifies all 18
+assets, and leaves the release unpublished. A matching published release is
+rejected without modification. Existing identical assets can be reused on a
+rerun; conflicting bytes fail without replacement.
+
+### Maintainer release procedure
+
+1. Complete ordinary hosted CI qualification for the intended release commit.
+2. On the [GitHub Releases page](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
+   create and **Save draft** for `vX.Y.Z`. Select the qualified release target,
+   enter the title and notes, and confirm the draft appears in the release list.
+3. Create and push the exact `vX.Y.Z` Git tag pointing to the qualified commit.
+   Saving a draft is not evidence that the tag has been pushed. Confirm the
+   remote tag ref and target commit separately before relying on the workflow.
+4. Let the tag-triggered workflow validate the existing draft, build and test
+   the packages, upload them, and verify the signed asset set.
+5. Confirm workflow success and the exact 18 managed assets on the draft.
+6. Publish the completed draft through the GitHub website.
+7. Run the external registry publication workflows separately when required.
+
+The draft must be discoverable before the validation job runs. If the
+validation job reports a missing draft, create and save it through the website,
+then rerun the existing failed workflow. Do not delete or recreate the tag for
+this recovery. GitHub's release form offers a new-tag choice and a separate
+**Save draft** action; the workflow independently validates the pushed tag and
+its peeled commit rather than inferring either from the draft's target field.
 
 ## Registry publication
 

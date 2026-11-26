@@ -145,7 +145,7 @@ jobs:
         run: scripts/check
 
       - name: Test release packaging helpers
-        run: bash scripts/test-windows-package.sh
+        run: bash scripts/test-c.sh windows
 
       - name: Generate build system
         run: |

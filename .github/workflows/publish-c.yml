@@ -1,0 +1,61 @@
+# Copyright (c) 2026 Maik Broemme <mbroemme@libmpq.org>
+#
+# This file is free software; you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License as published by the Free
+# Software Foundation; either version 2.1 of the License, or (at your option)
+# any later version.
+
+name: Publish C source and SDK packages
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      release_id:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build validated C packages
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-c.yml
+    with:
+      version: ${{ inputs.version }}
+
+  publish:
+    name: Upload C packages to draft release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      RELEASE_COMMIT: ${{ inputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: libmpq-c-packages
+          path: release/c
+      - run: bash scripts/publish-c.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libmpq-c-publication-manifest
+          path: publication/c/package-manifest.tsv
+          if-no-files-found: error

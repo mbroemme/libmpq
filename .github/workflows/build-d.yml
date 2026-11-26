@@ -103,7 +103,7 @@ jobs:
           LIBMPQ_D_ARCHITECTURE: ${{ matrix.architecture }}
           LIBMPQ_D_VERSION: ${{ needs.prepare.outputs.package_version }}
           DC: ${{ matrix.compiler.dub }}
-        run: bash scripts/build-d-binary-package.sh
+        run: bash scripts/build-d.sh binary
       - uses: actions/upload-artifact@v7
         with:
           name: libmpq-d-${{ matrix.compiler.name }}-glibc-${{ matrix.architecture }}-package
@@ -158,7 +158,7 @@ jobs:
                 build-base ca-certificates dub jq libtool linux-headers \
                 "${LIBMPQ_D_COMPILER_PACKAGE}" tar xz-dev zlib-dev
               export DC="${LIBMPQ_D_DC}"
-              bash scripts/build-d-binary-package.sh
+              bash scripts/build-d.sh binary
             '
       - uses: actions/upload-artifact@v7
         with:
@@ -230,7 +230,7 @@ jobs:
             "${DC}" --version
           fi
           dub --version
-          bash scripts/build-d-binary-package.sh
+          bash scripts/build-d.sh binary
       - uses: actions/upload-artifact@v7
         with:
           name: libmpq-d-${{ matrix.compiler }}-macos-${{ matrix.architecture }}-package
@@ -347,9 +347,9 @@ jobs:
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
           ${bash} = "${env:ProgramFiles}/Git/bin/bash.exe"
           ${env:PATH} = "${env:ProgramFiles}/7-Zip;${env:PATH}"
-          & ${bash} scripts/package-windows.sh prepare --toolchain msvc --architecture '${{ matrix.msvc_arch }}' --stage "${stage}" --runtime "${env:VCPKG_INSTALLATION_ROOT}/installed/${{ matrix.vcpkg_triplet }}" --output "${env:RUNNER_TEMP}/${name}.zip" --version "${env:LIBMPQ_D_VERSION}"
+          & ${bash} scripts/build-c.sh windows prepare --toolchain msvc --architecture '${{ matrix.msvc_arch }}' --stage "${stage}" --runtime "${env:VCPKG_INSTALLATION_ROOT}/installed/${{ matrix.vcpkg_triplet }}" --output "${env:RUNNER_TEMP}/${name}.zip" --version "${env:LIBMPQ_D_VERSION}"
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          & ${bash} scripts/build-d-binary-package.sh
+          & ${bash} scripts/build-d.sh binary
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
       - uses: actions/upload-artifact@v7
         with:
@@ -380,7 +380,7 @@ jobs:
           sh autogen.sh
           ./configure --prefix=/usr
           make -j"$(nproc)" V=1
-          bash scripts/package-d-source.sh
+          bash scripts/build-d.sh source
       - uses: actions/upload-artifact@v7
         with:
           name: libmpq-d-source-package
@@ -407,47 +407,7 @@ jobs:
       - name: Assemble D release ZIP
         env:
           LIBMPQ_D_VERSION: ${{ needs.prepare.outputs.package_version }}
-        run: |
-          set -euxo pipefail
-          package_name="libmpq-d-${LIBMPQ_D_VERSION}"
-          mkdir -p release/package
-          mapfile -t packages < <(find release/packages -type f \( -name "${package_name}-*.tar.gz" -o -name "${package_name}-*.zip" \) -printf '%f\n' | sort)
-          expected=("${package_name}-source.tar.gz" "${package_name}-ldc-windows-arm64.zip")
-          for libc in glibc musl; do
-            for target in dmd:x86_64 ldc:x86_64 ldc:aarch64; do
-              expected+=("${package_name}-${target%:*}-linux-${libc}-${target#*:}.tar.gz")
-            done
-          done
-          for compiler in dmd ldc; do
-            expected+=("${package_name}-${compiler}-windows-x86_64.zip")
-          done
-          for target in dmd:x86_64 ldc:x86_64 ldc:arm64; do
-            expected+=("${package_name}-${target%:*}-macos-${target#*:}.tar.gz")
-          done
-          diff -u <(printf '%s\n' "${expected[@]}" | sort) <(printf '%s\n' "${packages[@]}")
-          for package in "${packages[@]}"; do
-            path="release/packages/${package}"
-            if [[ ! -f "${path}" || -L "${path}" || ! -s "${path}" ]]; then
-              echo "Expected a nonempty regular package file: ${path}" >&2
-              exit 1
-            fi
-            cp "${path}" release/package/
-          done
-          (cd release/package && zip -q "../${package_name}.zip" ./*)
-          unzip -t "release/${package_name}.zip"
-          package="release/${package_name}.zip"
-          if [[ ! -f "${package}" || -L "${package}" || ! -s "${package}" ]]; then
-            echo "Expected a nonempty regular package file: ${package}" >&2
-            exit 1
-          fi
-          tag=''
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then tag="${GITHUB_REF_NAME}"; fi
-          commit="$(git rev-parse HEAD)"
-          read -r digest _ < <(sha256sum -- "${package}")
-          printf 'version\ttag\tcommit\tfilename\tbytes\tsha256\n' > release/package-manifest.tsv
-          printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-            "${LIBMPQ_D_VERSION}" "${tag}" "${commit}" "${package##*/}" \
-            "$(stat -c '%s' -- "${package}")" "${digest}" >> release/package-manifest.tsv
+        run: bash scripts/build-d.sh assemble
       - uses: actions/upload-artifact@v7
         with:
           name: libmpq-d-packages

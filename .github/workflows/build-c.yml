@@ -67,32 +67,12 @@ jobs:
 
       - name: Validate release tag
         id: release
-        run: bash scripts/validate-release.sh
+        run: bash scripts/build-c.sh version
 
       - name: Build and validate configure-ready source archives
         env:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
-        run: |
-          set -euxo pipefail
-          sh autogen.sh
-          ./configure --prefix=/usr
-          make -j"$(nproc)"
-          make check
-          make distcheck
-          make dist-bzip2
-          mkdir -p dist
-          mv "libmpq-${RELEASE_VERSION}.tar.gz" "libmpq-${RELEASE_VERSION}.tar.bz2" dist/
-          for archive in dist/*.tar.*; do
-            tar -tf "${archive}" | grep -Fx "libmpq-${RELEASE_VERSION}/CMakeLists.txt"
-            tar -tf "${archive}" | grep -Fx "libmpq-${RELEASE_VERSION}/configure"
-          done
-          temporary="$(mktemp -d)"
-          trap 'rm -rf "${temporary}"' EXIT
-          tar -xzf "dist/libmpq-${RELEASE_VERSION}.tar.gz" -C "${temporary}"
-          cmake -S "${temporary}/libmpq-${RELEASE_VERSION}" -B "${temporary}/build" -DBUILD_SHARED_LIBS=ON
-          cmake --build "${temporary}/build" --parallel
-          ctest --test-dir "${temporary}/build" --output-on-failure
-
+        run: bash scripts/build-c.sh source
       - name: Upload source release artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -133,35 +113,7 @@ jobs:
         env:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euxo pipefail
-          docker run --rm \
-            -e GITHUB_REF \
-            -e GITHUB_REF_NAME \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -e LIBMPQ_NATIVE_ARCHITECTURE \
-            -e LIBMPQ_NATIVE_BUILD_ENVIRONMENT \
-            -w /workspace "quay.io/pypa/${LIBMPQ_NATIVE_BUILD_ENVIRONMENT}" \
-            bash -euxo pipefail -c '
-              yum install -y autoconf automake binutils bzip2-devel findutils \
-                gcc libtool make pkgconfig tar xz-devel zlib-devel
-              sh autogen.sh
-              ./configure --prefix=/usr
-              make -j"$(getconf _NPROCESSORS_ONLN)" V=1
-              make check
-              version="$(./configure --version | sed -n "1s/^libmpq configure //p")"
-              if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-                test "${version}" = "${GITHUB_REF_NAME#v}"
-              fi
-              LIBMPQ_NATIVE_LIBC=glibc \
-                LIBMPQ_NATIVE_VERSION="${version}" \
-                LIBMPQ_NATIVE_GLIBC_BASELINE=2.17 \
-                bash scripts/package-linux-binary.sh
-              bash scripts/test-linux-package.sh \
-                "release/libmpq-${version}-linux-glibc-${LIBMPQ_NATIVE_ARCHITECTURE}.tar.gz" \
-                tests/fixtures/mpq-v1-features.mpq
-            '
-
+        run: bash scripts/build-c.sh glibc
       - name: Set up Java for the Linux ARM64 SDK consumer
         if: github.ref_type == 'tag' && matrix.architecture == 'aarch64'
         uses: actions/setup-java@v5
@@ -178,7 +130,7 @@ jobs:
           temporary="$(mktemp -d)"
           trap 'rm -rf -- "${temporary}"' EXIT
           tar -xzf "release/${name}.tar.gz" -C "${temporary}"
-          bash scripts/test-java-sdk.sh "${temporary}/${name}" "${version}" aarch64
+          bash scripts/test-java.sh sdk "${temporary}/${name}" "${version}" aarch64
 
       - name: Upload native glibc SDK package
         uses: actions/upload-artifact@v7
@@ -218,34 +170,7 @@ jobs:
         env:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euxo pipefail
-          docker run --rm \
-            -e GITHUB_REF \
-            -e GITHUB_REF_NAME \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -e LIBMPQ_NATIVE_ARCHITECTURE \
-            -e LIBMPQ_NATIVE_BUILD_ENVIRONMENT \
-            -w /workspace "quay.io/pypa/${LIBMPQ_NATIVE_BUILD_ENVIRONMENT}" bash -euxo pipefail -c '
-              apk add --no-cache autoconf automake bash binutils bzip2-dev \
-                build-base libtool linux-headers pkgconf tar xz-dev zlib-dev
-              sh autogen.sh
-              ./configure --prefix=/usr
-              make -j"$(getconf _NPROCESSORS_ONLN)" V=1
-              make check
-              version="$(./configure --version | sed -n "1s/^libmpq configure //p")"
-              case "${GITHUB_REF}" in
-                refs/tags/v*) test "${version}" = "${GITHUB_REF_NAME#v}" ;;
-              esac
-              LIBMPQ_NATIVE_LIBC=musl \
-                LIBMPQ_NATIVE_VERSION="${version}" \
-                LIBMPQ_NATIVE_MUSL_BASELINE=1.2 \
-                bash scripts/package-linux-binary.sh
-              bash scripts/test-linux-package.sh \
-                "release/libmpq-${version}-linux-musl-${LIBMPQ_NATIVE_ARCHITECTURE}.tar.gz" \
-                tests/fixtures/mpq-v1-features.mpq
-            '
-
+        run: bash scripts/build-c.sh musl
       - name: Upload native musl SDK package
         uses: actions/upload-artifact@v7
         with:
@@ -279,33 +204,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euxo pipefail
-          test "$(uname -m)" = arm64
-          CC="$(xcrun --sdk macosx --find clang)"
-          SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-
-          # Supply missing liblzma headers without linking Homebrew libraries.
-          CPPFLAGS="-I$(brew --prefix xz)/include ${CPPFLAGS:-}"
-          export CC SDKROOT CPPFLAGS
-          "${CC}" --version
-          xcrun --sdk macosx --show-sdk-path
-          sh autogen.sh
-          ./configure --prefix=/usr --enable-shared --disable-static
-          /usr/bin/make -j"$(sysctl -n hw.ncpu)" V=1
-          /usr/bin/make check
-          version="$(./configure --version | sed -n '1s/^libmpq configure //p')"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            test "${version}" = "${GITHUB_REF_NAME#v}"
-          fi
-          LIBMPQ_NATIVE_ARCHITECTURE=arm64 \
-            LIBMPQ_NATIVE_VERSION="${version}" \
-            LIBMPQ_NATIVE_BUILD_ENVIRONMENT=macos-15-arm64 \
-            bash scripts/package-macos-binary.sh
-          bash scripts/test-macos-package.sh \
-            "release/libmpq-${version}-macos-arm64.tar.gz" \
-            tests/fixtures/mpq-v1-features.mpq arm64
-
+        run: bash scripts/build-c.sh macos-arm64
       - name: Set up Java for the macOS ARM64 SDK consumer
         if: github.ref_type == 'tag'
         uses: actions/setup-java@v5
@@ -322,7 +221,7 @@ jobs:
           temporary="$(mktemp -d)"
           trap 'rm -rf -- "${temporary}"' EXIT
           tar -xzf "release/${name}.tar.gz" -C "${temporary}"
-          bash scripts/test-java-sdk.sh "${temporary}/${name}" "${version}" aarch64
+          bash scripts/test-java.sh sdk "${temporary}/${name}" "${version}" aarch64
 
       - name: Upload native macOS arm64 SDK package
         uses: actions/upload-artifact@v7
@@ -357,33 +256,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -euxo pipefail
-          test "$(uname -m)" = x86_64
-          CC="$(xcrun --sdk macosx --find clang)"
-          SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-
-          # Supply missing liblzma headers without linking Homebrew libraries.
-          CPPFLAGS="-I$(brew --prefix xz)/include ${CPPFLAGS:-}"
-          export CC SDKROOT CPPFLAGS
-          "${CC}" --version
-          xcrun --sdk macosx --show-sdk-path
-          sh autogen.sh
-          ./configure --prefix=/usr --enable-shared --disable-static
-          /usr/bin/make -j"$(sysctl -n hw.ncpu)" V=1
-          /usr/bin/make check
-          version="$(./configure --version | sed -n '1s/^libmpq configure //p')"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            test "${version}" = "${GITHUB_REF_NAME#v}"
-          fi
-          LIBMPQ_NATIVE_ARCHITECTURE=x86_64 \
-            LIBMPQ_NATIVE_VERSION="${version}" \
-            LIBMPQ_NATIVE_BUILD_ENVIRONMENT=macos-15-intel \
-            bash scripts/package-macos-binary.sh
-          bash scripts/test-macos-package.sh \
-            "release/libmpq-${version}-macos-x86_64.tar.gz" \
-            tests/fixtures/mpq-v1-features.mpq x86_64
-
+        run: bash scripts/build-c.sh macos-x86_64
       - name: Upload native macOS x86_64 SDK package
         uses: actions/upload-artifact@v7
         with:
@@ -454,7 +327,7 @@ jobs:
           # Git Bash inherits the developer environment, including dumpbin.
           ${bash} = "${env:ProgramFiles}/Git/bin/bash.exe"
           ${env:PATH} = "${env:ProgramFiles}/7-Zip;${env:PATH}"
-          & ${bash} scripts/package-windows.sh prepare --toolchain msvc --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime "${runtime}" --output "${output}" --version "${env:RELEASE_VERSION}"
+          & ${bash} scripts/build-c.sh windows prepare --toolchain msvc --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime "${runtime}" --output "${output}" --version "${env:RELEASE_VERSION}"
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
           cl.exe /nologo /MD "/I${stage}/include" tests/test-mpq-consumer.c "/Fe${env:RUNNER_TEMP}/consumer.exe" "/Fo${env:RUNNER_TEMP}/consumer.obj" /link "/LIBPATH:${stage}/lib" libmpq.lib
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
@@ -474,7 +347,7 @@ jobs:
           } finally {
             ${env:PATH} = ${savedPath}
           }
-          & ${bash} scripts/package-windows.sh archive --toolchain msvc --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime "${runtime}" --output "${output}" --version "${env:RELEASE_VERSION}"
+          & ${bash} scripts/build-c.sh windows archive --toolchain msvc --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime "${runtime}" --output "${output}" --version "${env:RELEASE_VERSION}"
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
       - name: Set up Java for the Windows SDK consumer
         if: matrix.architecture == 'x64'
@@ -490,7 +363,7 @@ jobs:
           ${temporary} = "${env:RUNNER_TEMP}/java-sdk"
           try {
             Expand-Archive -LiteralPath "dist/${name}.zip" -DestinationPath ${temporary}
-            & "${env:ProgramFiles}/Git/bin/bash.exe" scripts/test-java-sdk.sh "${temporary}/${name}" "${env:RELEASE_VERSION}" x86_64
+            & "${env:ProgramFiles}/Git/bin/bash.exe" scripts/test-java.sh sdk "${temporary}/${name}" "${env:RELEASE_VERSION}" x86_64
             if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
           } finally {
             if (Test-Path -LiteralPath ${temporary}) {
@@ -535,6 +408,12 @@ jobs:
     timeout-minutes: 45
     env:
       RELEASE_VERSION: ${{ inputs.version }}
+      LIBMPQ_MINGW_MSYSTEM: ${{ matrix.msystem }}
+      LIBMPQ_MINGW_COMPILER: ${{ matrix.compiler }}
+      LIBMPQ_MINGW_PREFIX: ${{ matrix.prefix }}
+      LIBMPQ_MINGW_ARCHITECTURE: ${{ matrix.architecture }}
+      LIBMPQ_MINGW_TRIPLET: ${{ matrix.triplet }}
+      LIBMPQ_MINGW_PE_FORMAT: ${{ matrix.pe_format }}
     defaults:
       run:
         shell: msys2 {0}
@@ -557,40 +436,7 @@ jobs:
             ${{ matrix.package_prefix }}-zlib ${{ matrix.package_prefix }}-bzip2
             ${{ matrix.package_prefix }}-xz ${{ matrix.package_prefix }}-pkgconf
       - name: Build, test, and stage shared SDK
-        run: |
-          set -euxo pipefail
-          test "${MSYSTEM}" = '${{ matrix.msystem }}'
-          for tool in '${{ matrix.compiler }}' ar ranlib nm dlltool objdump strip pkg-config; do
-            case "$(command -v "${tool}")" in '${{ matrix.prefix }}'/bin/*) ;; *) echo "Wrong toolchain path: ${tool}" >&2; exit 1 ;; esac
-          done
-          export CC='${{ matrix.prefix }}/bin/${{ matrix.compiler }}'
-          export AR='${{ matrix.prefix }}/bin/ar' RANLIB='${{ matrix.prefix }}/bin/ranlib'
-          export NM='${{ matrix.prefix }}/bin/nm' DLLTOOL='${{ matrix.prefix }}/bin/dlltool'
-          export OBJDUMP='${{ matrix.prefix }}/bin/objdump' STRIP='${{ matrix.prefix }}/bin/strip'
-          name="libmpq-${RELEASE_VERSION}-windows-mingw-${{ matrix.architecture }}"
-          stage="$(cygpath -u "${RUNNER_TEMP}")/sdk/${name}"
-          test ! -e "${stage}"
-          sh autogen.sh
-          ./configure --host=${{ matrix.triplet }} --prefix=/usr --enable-shared --disable-static
-          make -j2
-          make check
-          install_root="$(mktemp -d)"
-          make DESTDIR="${install_root}" install
-          mkdir -p "$(dirname "${stage}")"
-          mv "${install_root}/usr" "${stage}"
-          rmdir "${install_root}"
-          bash scripts/package-windows.sh prepare --toolchain mingw --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime '${{ matrix.prefix }}' --output "${PWD}/dist/${name}.zip" --version "${RELEASE_VERSION}"
-          export PKG_CONFIG_PATH="${stage}/lib/pkgconfig"
-          consumer="$(cygpath -u "${RUNNER_TEMP}")/consumer.exe"
-          "${CC}" $(pkg-config --cflags libmpq) tests/test-mpq-consumer.c $(pkg-config --libs libmpq) -o "${consumer}"
-          test "$(objdump -f "${consumer}" | sed -nE 's/^.*file format[[:space:]]+([^[:space:]]+)[[:space:]]*$/\1/p')" = '${{ matrix.pe_format }}'
-          objdump -p "${consumer}" | grep -Ei '^[[:space:]]*DLL Name:[[:space:]]+mpq\.dll[[:space:]]*$'
-
-          # Only the staged SDK and Windows system DLLs may satisfy imports.
-          system_root="$(cygpath -u "${SystemRoot:-${SYSTEMROOT}}")"
-          PATH="${stage}/bin:${system_root}/System32:${system_root}" "${consumer}" "${RELEASE_VERSION}" "$(cygpath -w "${PWD}/tests/fixtures/mpq-v1-features.mpq")"
-          test "$("${stage}/bin/libmpq-config" --version)" = "${RELEASE_VERSION}"
-          bash scripts/package-windows.sh archive --toolchain mingw --architecture ${{ matrix.architecture }} --stage "${stage}" --runtime '${{ matrix.prefix }}' --output "${PWD}/dist/${name}.zip" --version "${RELEASE_VERSION}"
+        run: bash scripts/build-c.sh mingw
       - uses: actions/upload-artifact@v7
         with:
           name: libmpq-windows-mingw-${{ matrix.architecture }}-release
@@ -631,45 +477,7 @@ jobs:
           merge-multiple: true
       - name: Validate the twelve-package allowlist and write provenance manifest
         shell: bash
-        run: |
-          set -euo pipefail
-          [[ "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "${GITHUB_REF}" = "refs/tags/v${RELEASE_VERSION}"
-          commit="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
-          test "${commit}" = "$(git rev-parse HEAD)"
-          expected=(
-            "libmpq-${RELEASE_VERSION}.tar.gz"
-            "libmpq-${RELEASE_VERSION}.tar.bz2"
-            "libmpq-${RELEASE_VERSION}-linux-glibc-x86_64.tar.gz"
-            "libmpq-${RELEASE_VERSION}-linux-glibc-aarch64.tar.gz"
-            "libmpq-${RELEASE_VERSION}-linux-musl-x86_64.tar.gz"
-            "libmpq-${RELEASE_VERSION}-linux-musl-aarch64.tar.gz"
-            "libmpq-${RELEASE_VERSION}-macos-arm64.tar.gz"
-            "libmpq-${RELEASE_VERSION}-macos-x86_64.tar.gz"
-            "libmpq-${RELEASE_VERSION}-windows-msvc-x64.zip"
-            "libmpq-${RELEASE_VERSION}-windows-msvc-arm64.zip"
-            "libmpq-${RELEASE_VERSION}-windows-mingw-x86_64.zip"
-            "libmpq-${RELEASE_VERSION}-windows-mingw-aarch64.zip"
-          )
-          printf '%s\n' "${expected[@]}" | LC_ALL=C sort > expected-files
-          find release/packages -mindepth 1 -maxdepth 1 -printf '%f\n' |
-            LC_ALL=C sort > actual-files
-          diff -u expected-files actual-files
-          printf 'version\ttag\tcommit\tfilename\tbytes\tsha256\n' \
-            > release/packages/package-manifest.tsv
-          while IFS= read -r filename; do
-            path="release/packages/${filename}"
-            if [[ ! -f "${path}" || -L "${path}" || ! -s "${path}" ]]; then
-              echo "Expected a nonempty regular package file: ${path}" >&2
-              exit 1
-            fi
-            read -r digest _ < <(sha256sum -- "${path}")
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-              "${RELEASE_VERSION}" "${GITHUB_REF_NAME}" "${commit}" \
-              "${filename}" "$(stat -c '%s' -- "${path}")" "${digest}" \
-              >> release/packages/package-manifest.tsv
-          done < expected-files
-          test "$(wc -l < release/packages/package-manifest.tsv)" -eq 13
+        run: bash scripts/build-c.sh collect
       - uses: actions/upload-artifact@v7
         with:
           name: libmpq-c-packages

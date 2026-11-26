@@ -21,49 +21,85 @@ permissions:
 
 jobs:
   validate:
-    name: Validate version tag
+    name: Validate existing draft release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
-      version: ${{ steps.tag.outputs.version }}
+      version: ${{ steps.release.outputs.version }}
+      release_id: ${{ steps.release.outputs.release_id }}
+      commit: ${{ steps.release.outputs.commit }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Check tag against project declarations
-        id: tag
-        run: bash scripts/validate-release.sh
+      - id: release
+        name: Validate tag, commit and existing draft
+        run: bash scripts/release.sh validate
 
   c:
-    name: Build C source and SDK packages
+    name: Publish C source and SDK packages
     needs: validate
-    uses: ./.github/workflows/build-c.yml
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-c.yml
     with:
       version: ${{ needs.validate.outputs.version }}
-
-  python:
-    name: Build Python packages
-    needs: validate
-    uses: ./.github/workflows/build-python.yml
-
-  java:
-    name: Build Java package
-    needs: validate
-    uses: ./.github/workflows/build-java.yml
+      release_id: ${{ needs.validate.outputs.release_id }}
+      commit: ${{ needs.validate.outputs.commit }}
 
   d:
-    name: Build D package
+    name: Publish D package
     needs: validate
-    uses: ./.github/workflows/build-d.yml
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-d.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
+      release_id: ${{ needs.validate.outputs.release_id }}
+      commit: ${{ needs.validate.outputs.commit }}
+
+  java:
+    name: Publish Java package
+    needs: validate
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-java.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
+      release_id: ${{ needs.validate.outputs.release_id }}
+      commit: ${{ needs.validate.outputs.commit }}
+
+  python:
+    name: Publish Python package
+    needs: validate
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-python.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
+      release_id: ${{ needs.validate.outputs.release_id }}
+      commit: ${{ needs.validate.outputs.commit }}
 
   finalize:
-    name: Sign and publish tested release assets
-    needs: [validate, c, python, java, d]
+    name: Verify and sign draft release assets
+    needs: [validate, c, d, java, python]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
       RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_ID: ${{ needs.validate.outputs.release_id }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -71,215 +107,19 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: libmpq-c-packages
-          path: release/c
+          name: libmpq-c-publication-manifest
+          path: publication/c
       - uses: actions/download-artifact@v8
         with:
-          name: libmpq-python-packages
-          path: release/python
+          name: libmpq-d-publication-manifest
+          path: publication/d
       - uses: actions/download-artifact@v8
         with:
-          name: libmpq-java-packages
-          path: release/java
+          name: libmpq-java-publication-manifest
+          path: publication/java
       - uses: actions/download-artifact@v8
         with:
-          name: libmpq-d-packages
-          path: release/d
-      - name: Collect all release packages and generate checksums
-        shell: bash
-        run: |
-          set -euxo pipefail
-          packages=(
-            "release/c/libmpq-${RELEASE_VERSION}.tar.gz"
-            "release/c/libmpq-${RELEASE_VERSION}.tar.bz2"
-            "release/c/libmpq-${RELEASE_VERSION}-linux-glibc-x86_64.tar.gz"
-            "release/c/libmpq-${RELEASE_VERSION}-linux-glibc-aarch64.tar.gz"
-            "release/c/libmpq-${RELEASE_VERSION}-linux-musl-x86_64.tar.gz"
-            "release/c/libmpq-${RELEASE_VERSION}-linux-musl-aarch64.tar.gz"
-            "release/c/libmpq-${RELEASE_VERSION}-macos-arm64.tar.gz"
-            "release/c/libmpq-${RELEASE_VERSION}-macos-x86_64.tar.gz"
-            "release/c/libmpq-${RELEASE_VERSION}-windows-msvc-x64.zip"
-            "release/c/libmpq-${RELEASE_VERSION}-windows-msvc-arm64.zip"
-            "release/c/libmpq-${RELEASE_VERSION}-windows-mingw-x86_64.zip"
-            "release/c/libmpq-${RELEASE_VERSION}-windows-mingw-aarch64.zip"
-            "release/python/libmpq-python-${RELEASE_VERSION}.zip"
-            "release/java/target/libmpq-java-${RELEASE_VERSION}.zip"
-            "release/d/libmpq-d-${RELEASE_VERSION}.zip"
-          )
-          manifest=release/c/package-manifest.tsv
-          if [[ ! -f "${manifest}" || -L "${manifest}" || ! -s "${manifest}" ]]; then
-            echo "Expected a nonempty regular package manifest: ${manifest}" >&2
-            exit 1
-          fi
-          test "$(head -n 1 "${manifest}")" = $'version\ttag\tcommit\tfilename\tbytes\tsha256'
-          test "${GITHUB_REF}" = "refs/tags/v${RELEASE_VERSION}"
-          commit="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
-          test "${commit}" = "$(git rev-parse HEAD)"
-          mapfile -t expected_c < <(
-            printf '%s\n' "${packages[@]:0:12}" | sed 's@.*/@@' | LC_ALL=C sort
-          )
-          manifest_c=()
-          while IFS=$'\t' read -r version tag source_commit filename bytes digest; do
-            test "${version}" = "${RELEASE_VERSION}"
-            test "${tag}" = "${GITHUB_REF_NAME}"
-            test "${source_commit}" = "${commit}"
-            [[ "${bytes}" =~ ^[1-9][0-9]*$ ]]
-            [[ "${digest}" =~ ^[0-9a-f]{64}$ ]]
-            package="release/c/${filename}"
-            if [[ ! -f "${package}" || -L "${package}" || ! -s "${package}" ]]; then
-              echo "Expected a nonempty regular package file: ${package}" >&2
-              exit 1
-            fi
-            test "$(stat -c '%s' -- "${package}")" = "${bytes}"
-            read -r actual_digest _ < <(sha256sum -- "${package}")
-            test "${actual_digest}" = "${digest}"
-            manifest_c+=("${filename}")
-          done < <(tail -n +2 "${manifest}")
-          test "${#manifest_c[@]}" -eq 12
-          diff -u <(printf '%s\n' "${expected_c[@]}") \
-            <(printf '%s\n' "${manifest_c[@]}")
-
-          for language in d java python; do
-            case "${language}" in
-              d)
-                manifest=release/d/package-manifest.tsv
-                expected=("libmpq-d-${RELEASE_VERSION}.zip")
-                ;;
-              java)
-                manifest=release/java/target/package-manifest.tsv
-                expected=(
-                  "target/libmpq-java-${RELEASE_VERSION}.zip"
-                  "target/libmpq-java-${RELEASE_VERSION}.jar"
-                  "target/libmpq-java-${RELEASE_VERSION}-sources.jar"
-                  "target/libmpq-java-${RELEASE_VERSION}-javadoc.jar"
-                  pom.xml
-                )
-                ;;
-              python)
-                manifest=release/python/package-manifest.tsv
-                expected=("libmpq-python-${RELEASE_VERSION}.zip")
-                ;;
-            esac
-            if [[ ! -f "${manifest}" || -L "${manifest}" || ! -s "${manifest}" ]]; then
-              echo "Expected a nonempty regular package manifest: ${manifest}" >&2
-              exit 1
-            fi
-            index=0
-            {
-              IFS= read -r header
-              test "${header}" = $'version\ttag\tcommit\tfilename\tbytes\tsha256'
-              while IFS=$'\t' read -r version tag source_commit filename bytes digest; do
-                test "${index}" -lt "${#expected[@]}"
-                test "${version}" = "${RELEASE_VERSION}"
-                test "${tag}" = "${GITHUB_REF_NAME}"
-                test "${source_commit}" = "${commit}"
-                test "${filename}" = "${expected[index]}"
-                [[ "${bytes}" =~ ^[1-9][0-9]*$ ]]
-                [[ "${digest}" =~ ^[0-9a-f]{64}$ ]]
-                package="release/${language}/${filename}"
-                if [[ ! -f "${package}" || -L "${package}" || ! -s "${package}" ]]; then
-                  echo "Expected a nonempty regular package file: ${package}" >&2
-                  exit 1
-                fi
-                test "$(stat -c '%s' -- "${package}")" = "${bytes}"
-                read -r actual_digest _ < <(sha256sum -- "${package}")
-                test "${actual_digest}" = "${digest}"
-                index=$((index + 1))
-              done
-            } < "${manifest}"
-            test "${index}" -eq "${#expected[@]}"
-          done
-          printf '%s\0' "${packages[@]}" | LC_ALL=C sort -z > expected-inputs
-
-          # Ignore nonempty parent directories, but reject unexpected empty directories and files.
-          find release -mindepth 1 \( ! -type d -o -empty \) \
-            ! \( -type f -path release/java/pom.xml \) ! \( -type f -path release/c/package-manifest.tsv \) \
-            ! \( -type f -path release/d/package-manifest.tsv \) \
-            ! \( -type f -path release/java/target/package-manifest.tsv \) \
-            ! \( -type f -path release/python/package-manifest.tsv \) \
-            ! \( -type f -path "release/java/target/libmpq-java-${RELEASE_VERSION}.jar" \) \
-            ! \( -type f -path "release/java/target/libmpq-java-${RELEASE_VERSION}-sources.jar" \) \
-            ! \( -type f -path "release/java/target/libmpq-java-${RELEASE_VERSION}-javadoc.jar" \) -print0 |
-            LC_ALL=C sort -z > actual-inputs
-          if ! cmp -s expected-inputs actual-inputs; then
-            echo 'Downloaded release paths do not match the package allowlist.' >&2
-            exit 1
-          fi
-
-          mkdir -p dist
-          for package in "${packages[@]}"; do
-            if [[ ! -f "${package}" || -L "${package}" || ! -s "${package}" ]]; then
-              echo "Expected a nonempty regular package file: ${package}" >&2
-              exit 1
-            fi
-            cp "${package}" "dist/${package##*/}"
-          done
-          printf '%s\n' "${packages[@]##*/}" | LC_ALL=C sort > expected-assets
-          cd dist
-          find . -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort > ../actual-assets
-          diff -u ../expected-assets ../actual-assets
-          while IFS= read -r asset; do
-            test -s "${asset}"
-            sha256sum "${asset}"
-          done < ../expected-assets > SHA256SUMS
-          sha256sum --check SHA256SUMS
-      - name: Sign combined SHA256SUMS
-        shell: bash
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${GPG_PRIVATE_KEY}" ]]; then
-            echo 'GPG_PRIVATE_KEY is not configured. Refusing to publish unsigned release checksums.' >&2
-            echo 'Add GPG_PRIVATE_KEY and GPG_PASSPHRASE repository secrets, then rerun this workflow.' >&2
-            exit 1
-          fi
-          test -n "${GPG_PASSPHRASE}"
-          gpg_home="$(mktemp -d)"
-          export GNUPGHOME="${gpg_home}"
-          trap 'rm -rf "${gpg_home}"' EXIT
-          chmod 0700 "${GNUPGHOME}"
-
-          printf '%s\n' "${GPG_PRIVATE_KEY}" | gpg --batch --import
-          key_fingerprint="$(
-            gpg --batch --with-colons --list-secret-keys |
-              awk -F: '/^fpr:/ { print $10; exit }'
-          )"
-          test -n "${key_fingerprint}"
-          gpg --batch --armor --export "${key_fingerprint}" \
-            > dist/libmpq-release-signing-key.asc
-          printf '%s' "${GPG_PASSPHRASE}" |
-            gpg --batch --yes --pinentry-mode loopback \
-              --local-user "${key_fingerprint}" \
-              --passphrase-fd 0 --detach-sig --armor dist/SHA256SUMS
-          gpg --batch --verify dist/SHA256SUMS.asc dist/SHA256SUMS
-
-      - name: Upload finalized release bundle
-        uses: actions/upload-artifact@v7
-        with:
-          name: libmpq-release
-          path: dist/*
-          if-no-files-found: error
-
-      - name: Attach assets or create and publish release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
-          test "${GITHUB_REF}" = "refs/tags/v${RELEASE_VERSION}"
-          mapfile -t assets < expected-assets
-          assets=("${assets[@]/#/dist/}" dist/SHA256SUMS dist/SHA256SUMS.asc dist/libmpq-release-signing-key.asc)
-          if is_draft="$(gh release view "${tag}" --json isDraft --jq .isDraft)"; then
-            if [[ "${is_draft}" != "false" ]]; then
-              echo "Release ${tag} exists as a draft; publish or delete it before uploading assets." >&2
-              exit 1
-            fi
-            gh release upload "${tag}" "${assets[@]}"
-            exit 0
-          fi
-          gh release create "${tag}" "${assets[@]}" --draft --verify-tag --title "${tag}" --notes-from-tag
-          gh release edit "${tag}" --draft=false
+          name: libmpq-python-publication-manifest
+          path: publication/python
+      - name: Verify and sign draft release assets
+        run: bash scripts/release.sh finalize

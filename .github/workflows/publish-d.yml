@@ -8,6 +8,17 @@
 name: Publish D bindings
 
 on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      release_id:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       mode:
@@ -25,7 +36,44 @@ permissions:
   contents: read
 
 jobs:
+  build-release:
+    if: inputs.version != ''
+    name: Build validated D release package
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-d.yml
+
+  publish-release:
+    if: inputs.version != ''
+    name: Upload D package to draft release
+    needs: build-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      RELEASE_COMMIT: ${{ inputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: libmpq-d-packages
+          path: release/d
+      - run: bash scripts/publish-d.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libmpq-d-publication-manifest
+          path: publication/d/package-manifest.tsv
+          if-no-files-found: error
+
   admit:
+    if: github.event_name == 'workflow_dispatch'
     name: Validate D publication ref
     runs-on: ubuntu-latest
     steps:
@@ -39,12 +87,13 @@ jobs:
           fi
 
   validate-packages:
+    if: github.event_name == 'workflow_dispatch'
     name: Validate D packages
     needs: admit
     uses: ./.github/workflows/build-d.yml
 
   complete-validation:
-    if: inputs.mode == 'validate'
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'validate'
     needs: validate-packages
     runs-on: ubuntu-latest
     steps:
@@ -53,28 +102,15 @@ jobs:
           echo 'No registry publication or code.dlang.org discovery check was performed.'
 
   verify-discovery:
-    if: inputs.mode == 'release'
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'release'
     needs: validate-packages
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Wait for code.dlang.org tag discovery
         env:
           LIBMPQ_D_VERSION: ${{ needs.validate-packages.outputs.package_version }}
-        run: |
-          set -euo pipefail
-          version="${LIBMPQ_D_VERSION}"
-          page_url="https://code.dlang.org/packages/libmpq"
-          response="$(mktemp)"
-          trap 'rm -f -- "${response}"' EXIT
-          for _ in $(seq 1 40); do
-            if curl --fail --silent --show-error --location "${page_url}" > "${response}" &&
-                grep -Fq -- "/packages/libmpq/${version}\"" "${response}"
-            then
-              echo "code.dlang.org exposes libmpq version ${version}."
-              exit 0
-            fi
-            sleep 60
-          done
-          echo "code.dlang.org did not expose libmpq version ${version} within the allowed time: ${page_url}" >&2
-          exit 1
+        run: bash scripts/publish-d.sh discovery
