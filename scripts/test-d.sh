@@ -214,20 +214,41 @@ EOF
 	fi
 }
 
-test_d_source() {
+test_d_source() (
 	local source_root="${1:?extracted source path is required}"
-	local project_root
+	local project_root consumer source_dub_home
 	source_dub_home="$(mktemp -d)"
 	project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 	trap 'rm -rf -- "${source_dub_home}"' EXIT
 
 	DUB_HOME="${source_dub_home}" dub describe --root="${source_root}" --compiler=dmd
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == false ]]; then
+		DUB_HOME="${source_dub_home}" \
+			DFLAGS="-L-L${project_root}/src/.libs ${DFLAGS:-}" \
+			LIBRARY_PATH="${project_root}/src/.libs" \
+			dub build --root="${source_root}" --config=library --compiler=dmd
+		consumer="$(mktemp -d)"
+		trap 'rm -rf -- "${source_dub_home}" "${consumer}"' EXIT
+		mkdir -p "${consumer}/source"
+		printf 'name "libmpq-source-consumer"\ntargetType "executable"\ndependency "libmpq" path="%s"\n' \
+			"${source_root}" >"${consumer}/dub.sdl"
+		cat >"${consumer}/source/app.d" <<'EOF'
+import libmpq.mpq;
+import std.stdio : writeln;
+void main() { writeln(Mpq.version_()); }
+EOF
+		test "$(DUB_HOME="${source_dub_home}" \
+			LIBRARY_PATH="${project_root}/src/.libs" \
+			LD_LIBRARY_PATH="${project_root}/src/.libs" \
+			dub run --quiet --root="${consumer}" --compiler=dmd)" = "${LIBMPQ_D_VERSION}"
+		return
+	fi
 	DUB_HOME="${source_dub_home}" \
 		DFLAGS="-L-L${project_root}/src/.libs ${DFLAGS:-}" \
 		LIBRARY_PATH="${project_root}/src/.libs" \
 		LD_LIBRARY_PATH="${project_root}/src/.libs" \
 		dub run --root="${source_root}" --config=tests --compiler=dmd
-}
+)
 
 # Every validation path is callable without sourcing this script.
 case "${1:-}" in

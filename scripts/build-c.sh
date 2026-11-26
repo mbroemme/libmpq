@@ -36,15 +36,12 @@ build_c_validate_tag() {
 	printf 'version=%s\n' "${version}" >>"${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
 }
 
-# Build and validate Autotools source archives
+# Build configure-ready source archives and validate an extracted production build.
 build_c_source() (
 	set -euxo pipefail
 	sh autogen.sh
 	./configure --prefix=/usr
-	make -j"$(nproc)"
-	make check
-	make distcheck
-	make dist-bzip2
+	make dist-gzip dist-bzip2
 	mkdir -p dist
 	mv "libmpq-${RELEASE_VERSION}.tar.gz" "libmpq-${RELEASE_VERSION}.tar.bz2" dist/
 	for archive in dist/*.tar.*; do
@@ -54,9 +51,9 @@ build_c_source() (
 	temporary="$(mktemp -d)"
 	trap 'rm -rf "${temporary}"' EXIT
 	tar -xzf "dist/libmpq-${RELEASE_VERSION}.tar.gz" -C "${temporary}"
-	cmake -S "${temporary}/libmpq-${RELEASE_VERSION}" -B "${temporary}/build" -DBUILD_SHARED_LIBS=ON
+	cmake -S "${temporary}/libmpq-${RELEASE_VERSION}" -B "${temporary}/build" \
+		-DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
 	cmake --build "${temporary}/build" --parallel
-	ctest --test-dir "${temporary}/build" --output-on-failure
 )
 
 # Assemble an installed Linux C SDK
@@ -656,7 +653,6 @@ build_c_glibc() (
     sh autogen.sh
     ./configure --prefix=/usr
     make -j"$(getconf _NPROCESSORS_ONLN)" V=1
-    make check
     version="$(./configure --version | sed -n "1s/^libmpq configure //p")"
     if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
       test "${version}" = "${GITHUB_REF_NAME#v}"
@@ -686,7 +682,6 @@ build_c_musl() (
     sh autogen.sh
     ./configure --prefix=/usr
     make -j"$(getconf _NPROCESSORS_ONLN)" V=1
-    make check
     version="$(./configure --version | sed -n "1s/^libmpq configure //p")"
     case "${GITHUB_REF}" in
       refs/tags/v*) test "${version}" = "${GITHUB_REF_NAME#v}" ;;
@@ -718,7 +713,6 @@ build_c_macos_arm64() (
 	sh autogen.sh
 	./configure --prefix=/usr --enable-shared --disable-static
 	/usr/bin/make -j"$(sysctl -n hw.ncpu)" V=1
-	/usr/bin/make check
 	version="$(./configure --version | sed -n '1s/^libmpq configure //p')"
 	if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
 		test "${version}" = "${GITHUB_REF_NAME#v}"
@@ -749,7 +743,6 @@ build_c_macos_x86_64() (
 	sh autogen.sh
 	./configure --prefix=/usr --enable-shared --disable-static
 	/usr/bin/make -j"$(sysctl -n hw.ncpu)" V=1
-	/usr/bin/make check
 	version="$(./configure --version | sed -n '1s/^libmpq configure //p')"
 	if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
 		test "${version}" = "${GITHUB_REF_NAME#v}"
@@ -786,7 +779,6 @@ build_c_mingw() (
 	sh autogen.sh
 	./configure --host=${LIBMPQ_MINGW_TRIPLET} --prefix=/usr --enable-shared --disable-static
 	make -j2
-	make check
 	install_root="$(mktemp -d)"
 	make DESTDIR="${install_root}" install
 	mkdir -p "$(dirname "${stage}")"

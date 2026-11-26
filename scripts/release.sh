@@ -21,23 +21,31 @@ set -euo pipefail
 release_require_context() {
 	: "${GH_REPO:?GH_REPO is required}"
 	: "${RELEASE_VERSION:?RELEASE_VERSION is required}"
+	: "${RELEASE_TAG:?RELEASE_TAG is required}"
 	: "${GITHUB_REF_NAME:?GITHUB_REF_NAME is required}"
 	[[ "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
 		echo 'Invalid release version' >&2
 		return 1
 	}
-	[[ "${GITHUB_REF_NAME}" == "v${RELEASE_VERSION}" && "${GITHUB_REF}" == "refs/tags/${GITHUB_REF_NAME}" ]] || {
+	[[ "${RELEASE_TAG}" == "v${RELEASE_VERSION}" && "${GITHUB_REF_NAME}" == "${RELEASE_TAG}" &&
+		"${GITHUB_REF}" == "refs/tags/${RELEASE_TAG}" ]] || {
 		echo 'Release tag and version differ' >&2
 		return 1
 	}
 	local local_commit remote_commit
-	local_commit="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
+	if ! local_commit="$(git rev-parse "${RELEASE_TAG}^{commit}")"; then
+		echo 'Cannot peel local release tag' >&2
+		return 1
+	fi
 	[[ "${local_commit}" =~ ^[0-9a-f]{40}$ && "${local_commit}" == "$(git rev-parse HEAD)" ]] || {
 		echo 'Checkout differs from peeled tag commit' >&2
 		return 1
 	}
 	# target_commitish does not establish the commit of an existing tag.
-	remote_commit="$(gh api "repos/${GH_REPO}/commits/${GITHUB_REF_NAME}" --jq .sha)"
+	if ! remote_commit="$(gh api "repos/${GH_REPO}/commits/${RELEASE_TAG}" --jq .sha)"; then
+		echo 'Cannot resolve remote release tag' >&2
+		return 1
+	fi
 	[[ "${remote_commit}" == "${local_commit}" ]] || {
 		echo 'Remote tag commit differs from checkout' >&2
 		return 1
@@ -56,12 +64,16 @@ release_read_id() {
 		echo 'Invalid release ID' >&2
 		return 1
 	}
-	gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" >"${1}"
-	jq -e --arg tag "${GITHUB_REF_NAME}" --argjson id "${RELEASE_ID}" \
-		'.id == $id and .tag_name == $tag and (.draft | type == "boolean")' "${1}" >/dev/null || {
-		echo 'Release ID does not identify the validated tag' >&2
+	if ! gh api "repos/${GH_REPO}/releases/${RELEASE_ID}" >"${1}"; then
+		echo 'Cannot retrieve release by ID' >&2
 		return 1
-	}
+	fi
+	if ! jq -e --arg tag "${RELEASE_TAG}" --argjson id "${RELEASE_ID}" \
+		'.id == $id and .tag_name == $tag and .draft == false and
+		.immutable == false and (.published_at | type == "string" and length > 0)' "${1}" >/dev/null; then
+		echo 'Release ID, tag, published state or mutability is invalid' >&2
+		return 1
+	fi
 }
 
 release_read_assets() {
@@ -167,8 +179,8 @@ release_validate_manifest() {
 # Validate tag syntax and the two project version declarations.
 release_validate_tag() {
 	local tag autoconf_version cmake_version
-	tag="${GITHUB_REF_NAME:-}"
-	if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "${GITHUB_REF:-}" != "refs/tags/${tag}" ]]; then
+	tag="${RELEASE_TAG:-}"
+	if [[ ! "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "${GITHUB_REF:-}" != "refs/tags/${tag}" || "${GITHUB_REF_NAME:-}" != "${tag}" ]]; then
 		printf 'Release requires an exact vX.Y.Z tag.\n' >&2
 		return 1
 	fi
@@ -251,77 +263,97 @@ release_check_names() {
 	done < <(release_asset_names "${assets}")
 }
 
-# Drafts are available to authenticated push-capable users in the release list.
-# A failed list request is never interpreted as absence.
-release_find_tag() {
-	local page=1 count match id='' response
+# Require the latest branch-push CI run for this exact commit to have passed.
+# The workflow-file endpoint identifies ci.yml; all attempts remain visible
+# because the request does not filter on conclusion or status.
+release_require_ci_success() {
+	local page=1 seen=0 total=0 expected_total=-1 count response latest
+	: >"${temporary}/ci-runs.jsonl"
 	while :; do
-		response="${temporary}/releases-${page}.json"
-		if ! gh api "repos/${GH_REPO}/releases?per_page=100&page=${page}" >"${response}"; then
-			echo 'Cannot retrieve GitHub release inventory' >&2
+		response="${temporary}/ci-page-${page}.json"
+		if ! gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${RELEASE_COMMIT}&event=push&per_page=100&page=${page}" >"${response}"; then
+			echo 'Cannot retrieve ordinary CI workflow runs' >&2
 			return 1
 		fi
-		if ! jq -e 'type == "array" and all(.[]; (.id | type == "number") and (.tag_name | type == "string"))' \
-			"${response}" >/dev/null; then
-			echo 'Invalid GitHub release inventory' >&2
+		if ! jq -e --arg sha "${RELEASE_COMMIT}" '
+			(.total_count | type == "number" and . >= 0 and . <= 1000) and
+			(.workflow_runs | type == "array" and length <= 100) and
+			all(.workflow_runs[];
+				.head_sha == $sha and .event == "push" and
+				(.path | type == "string" and startswith(".github/workflows/ci.yml@")) and
+				(.head_branch | type == "string" and length > 0) and
+				(.id | type == "number" and . > 0) and
+				(.run_number | type == "number" and . > 0) and
+				(.run_attempt | type == "number" and . > 0) and
+				(.status | type == "string") and
+				(.conclusion == null or (.conclusion | type == "string")))
+		' "${response}" >/dev/null; then
+			echo 'Invalid ordinary CI workflow-run response' >&2
 			return 1
 		fi
-		if ! count="$(jq -e 'length' "${response}")"; then
-			echo 'Cannot count GitHub releases' >&2
+		if ! count="$(jq -r '.workflow_runs | length' "${response}")" ||
+			! total="$(jq -r '.total_count' "${response}")"; then
+			echo 'Cannot count ordinary CI workflow runs' >&2
 			return 1
 		fi
-		if ! match="$(jq -r --arg tag "${GITHUB_REF_NAME}" \
-			'.[] | select(.tag_name == $tag) | .id' "${response}")"; then
-			echo 'Cannot select matching GitHub release' >&2
+		if ((expected_total < 0)); then
+			expected_total="${total}"
+		elif ((total != expected_total)); then
+			echo 'Ordinary CI workflow-run inventory changed during pagination' >&2
 			return 1
 		fi
-		if [[ -n "${match}" ]]; then
-			if [[ -n "${id}" || ! "${match}" =~ ^[1-9][0-9]*$ ]]; then
-				echo 'Ambiguous release tag' >&2
-				return 1
-			fi
-			id="${match}"
+		if ! jq -c '.workflow_runs[] | {id,run_number,run_attempt,status,conclusion}' \
+			"${response}" >>"${temporary}/ci-runs.jsonl"; then
+			echo 'Cannot parse ordinary CI workflow runs' >&2
+			return 1
 		fi
-		[[ "${count}" -eq 100 ]] || break
+		seen=$((seen + count))
+		if ((seen > total)); then
+			echo 'Ordinary CI workflow-run inventory exceeds reported total' >&2
+			return 1
+		fi
+		if ((seen == total)); then
+			break
+		fi
+		if ((count == 0 || page >= 10)); then
+			echo 'Incomplete ordinary CI workflow-run inventory' >&2
+			return 1
+		fi
 		page=$((page + 1))
 	done
-	printf '%s\n' "${id}"
+	if ((seen == 0)); then
+		echo 'No ordinary branch-push CI run qualifies the release commit' >&2
+		return 1
+	fi
+	if ! latest="$(jq -sc 'max_by(.run_number, .run_attempt, .id)' "${temporary}/ci-runs.jsonl")"; then
+		echo 'Cannot select latest ordinary CI run' >&2
+		return 1
+	fi
+	if ! jq -e '.status == "completed" and .conclusion == "success"' <<<"${latest}" >/dev/null; then
+		echo 'Latest ordinary CI run for the release commit is not a completed success' >&2
+		return 1
+	fi
+	printf 'Qualified by ordinary CI run %s, attempt %s\n' \
+		"$(jq -r .id <<<"${latest}")" "$(jq -r .run_attempt <<<"${latest}")"
 }
 
-# The maintainer creates the draft through the website before pushing the tag.
+# The published release event identifies the exact release; verify its current state.
 release_validate() {
-	local id
-	if ! id="$(release_find_tag)"; then
-		return 1
-	fi
-	if [[ -z "${id}" ]]; then
-		echo 'No matching draft release exists. Create and save it through the GitHub website, then rerun this workflow.' >&2
-		return 1
-	fi
-	RELEASE_ID="${id}"
-	export RELEASE_ID
 	release_read_id "${temporary}/release.json"
-	if [[ "$(jq -r .draft "${temporary}/release.json")" != true ]]; then
-		echo 'Matching release is already published; the draft-only workflow will not modify it' >&2
-		return 1
-	fi
 	release_read_assets "${temporary}/assets.json"
 	release_check_names "${temporary}/assets.json"
+	release_require_ci_success
 	printf 'version=%s\nrelease_id=%s\ncommit=%s\n' \
 		"${RELEASE_VERSION}" "${RELEASE_ID}" "${RELEASE_COMMIT}" >>"${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
-	printf 'Validated existing draft release %s (ID %s)\n' "${GITHUB_REF_NAME}" "${RELEASE_ID}"
+	printf 'Validated published mutable release %s (ID %s)\n' "${RELEASE_TAG}" "${RELEASE_ID}"
 }
 
-# Validate one language's complete build artifact before draft-only publication.
+# Validate one language's complete build artifact before asset publication.
 release_publish() {
 	local language="${1}" root manifest name package_name
 	local -a expected_names=()
 
 	release_read_id "${temporary}/release.json"
-	if [[ "$(jq -r .draft "${temporary}/release.json")" != true ]]; then
-		echo 'Package publication requires a draft release' >&2
-		return 1
-	fi
 	release_read_assets "${temporary}/assets.json"
 	release_check_names "${temporary}/assets.json"
 
@@ -534,20 +566,14 @@ release_signing_assets() {
 }
 
 release_finalize() {
-	local state
 	release_read_id "${temporary}/release.json"
-	state="$(jq -r .draft "${temporary}/release.json")"
-	[[ "${state}" == true ]] || {
-		echo 'Finalization requires a draft release' >&2
-		return 1
-	}
 	release_read_publication_manifests
 	release_read_assets "${temporary}/assets.json"
 	release_check_names "${temporary}/assets.json"
 	# Exact 15-package set is required even if signing assets already exist.
 	diff -u <(printf '%s\n' "${package_names[@]}") \
 		<(release_asset_names "${temporary}/assets.json" | grep -v -x -e SHA256SUMS -e SHA256SUMS.asc -e libmpq-release-signing-key.asc) || {
-		echo 'Incomplete draft package inventory' >&2
+		echo 'Incomplete published package inventory' >&2
 		return 1
 	}
 	release_download_packages "${temporary}/expected.tsv" "${temporary}/assets.json"
@@ -556,15 +582,11 @@ release_finalize() {
 	release_read_assets "${temporary}/final-assets.json"
 	diff -u <(printf '%s\n' "${all_names[@]}") \
 		<(release_asset_names "${temporary}/final-assets.json") || {
-		echo 'Final draft asset inventory is incomplete' >&2
+		echo 'Final published asset inventory is incomplete' >&2
 		return 1
 	}
 	release_read_id "${temporary}/final-release.json"
-	if [[ "$(jq -r .draft "${temporary}/final-release.json")" != true ]]; then
-		echo 'Release changed from draft during finalization' >&2
-		return 1
-	fi
-	echo 'All 18 release assets verified. The maintainer can publish this draft through the GitHub website.'
+	echo 'All 18 assets verified on the published release.'
 }
 
 case "${1}" in

@@ -92,7 +92,9 @@ build_python_macos_native() (
 	sh autogen.sh
 	./configure --prefix="${RUNNER_TEMP}/python-native" --enable-shared --disable-static
 	/usr/bin/make -j"$(sysctl -n hw.ncpu)" V=1
-	/usr/bin/make check
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+		/usr/bin/make check
+	fi
 	/usr/bin/make install
 	library="${RUNNER_TEMP}/python-native/lib/libmpq.dylib"
 	file "${library}"

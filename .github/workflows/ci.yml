@@ -742,7 +742,7 @@ jobs:
     name: Native Linux ARM64 (GCC)
     needs: lint
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -753,7 +753,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build and run the native regression suite
+      - name: Build and qualify the source distribution
         run: |
           set -euxo pipefail
           test "$(uname -m)" = aarch64
@@ -766,7 +766,8 @@ jobs:
               sh autogen.sh
               ./configure --prefix=/usr CC=gcc
               make -j"$(getconf _NPROCESSORS_ONLN)" V=1
-              make check
+              # distcheck runs the native suite in the extracted VPATH build.
+              make distcheck
             '
 
       - name: Archive the ARM64 shared library

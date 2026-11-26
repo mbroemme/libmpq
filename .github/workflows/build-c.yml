@@ -109,7 +109,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Build and test the manylinux SDK package
+      - name: Build and validate the manylinux SDK package
         env:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
@@ -166,7 +166,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Build and test the Alpine SDK package
+      - name: Build and validate the Alpine SDK package
         env:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
@@ -199,7 +199,7 @@ jobs:
           brew install autoconf automake libtool pkg-config xz
           echo "$(brew --prefix libtool)/libexec/gnubin" >> "${GITHUB_PATH}"
 
-      - name: Build and test the macOS arm64 SDK package
+      - name: Build and validate the macOS arm64 SDK package
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
           GITHUB_REF: ${{ github.ref }}
@@ -251,7 +251,7 @@ jobs:
           brew install autoconf automake libtool pkg-config xz
           echo "$(brew --prefix libtool)/libexec/gnubin" >> "${GITHUB_PATH}"
 
-      - name: Build and test the macOS x86_64 SDK package
+      - name: Build and validate the macOS x86_64 SDK package
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
           GITHUB_REF: ${{ github.ref }}
@@ -302,13 +302,11 @@ jobs:
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
       - name: Configure shared Release build with symbols
         run: |
-          cmake -S . -B build -A ${{ matrix.cmake_platform }} -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DBUILD_SHARED_LIBS=ON "-DCMAKE_TOOLCHAIN_FILE=${env:VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake" "-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Zi" "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF"
+          cmake -S . -B build -A ${{ matrix.cmake_platform }} -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF "-DCMAKE_TOOLCHAIN_FILE=${env:VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake" "-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Zi" "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/DEBUG /OPT:REF /OPT:ICF"
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-      - name: Build and test
+      - name: Build production library
         run: |
           cmake --build build --config Release --parallel
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          ctest --test-dir build -C Release --output-on-failure
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
       - name: Install, bundle runtime dependencies, and test installed SDK
         run: |
@@ -435,7 +433,7 @@ jobs:
             ${{ matrix.package_prefix }}-${{ matrix.tools_package }}
             ${{ matrix.package_prefix }}-zlib ${{ matrix.package_prefix }}-bzip2
             ${{ matrix.package_prefix }}-xz ${{ matrix.package_prefix }}-pkgconf
-      - name: Build, test, and stage shared SDK
+      - name: Build and stage shared SDK
         run: bash scripts/build-c.sh mingw
       - uses: actions/upload-artifact@v7
         with:

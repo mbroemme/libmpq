@@ -109,17 +109,25 @@ PY
 		"${python_bin}" -m venv --system-site-packages "${temporary}/venv"
 	else
 		"${python_bin}" -m venv "${temporary}/venv"
-		"${temporary}/venv/bin/python" -m pip install --upgrade pip pytest
+		if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+			"${temporary}/venv/bin/python" -m pip install --upgrade pip pytest
+		fi
 	fi
 	"${temporary}/venv/bin/python" -m pip install \
 		"${temporary}/wheelhouse/"*.whl
-	(
-		cd /tmp
-		env -u LIBMPQ_LIBRARY -u PYTHONPATH \
-			LIBMPQ_EXPECT_BUNDLED=1 \
-			"${temporary}/venv/bin/python" -m pytest \
-			"${source_dir}/tests" -k 'not fixture_metadata_and_extraction'
-	)
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+		(
+			cd /tmp
+			env -u LIBMPQ_LIBRARY -u PYTHONPATH \
+				LIBMPQ_EXPECT_BUNDLED=1 \
+				"${temporary}/venv/bin/python" -m pytest \
+				"${source_dir}/tests" -k 'not fixture_metadata_and_extraction'
+		)
+	else
+		(cd /tmp && env -u LIBMPQ_LIBRARY -u PYTHONPATH \
+			"${temporary}/venv/bin/python" -I \
+			-c "${LIBMPQ_BUNDLE_SMOKE_CODE:?Bundled-library smoke code is required}")
+	fi
 )
 
 # Validate all wheel tags, metadata and source archive
@@ -179,14 +187,23 @@ test_python_macos_source_wheel() (
 	unset LIBMPQ_LIBRARY PYTHONPATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
 	python -m venv "${temporary}/venv"
 	python_bin="${temporary}/venv/bin/python"
-	"${python_bin}" -m pip install pytest ./bindings/python
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+		"${python_bin}" -m pip install pytest ./bindings/python
+	else
+		"${python_bin}" -m pip install ./bindings/python
+	fi
 	shopt -s nullglob
 	libraries=("${temporary}"/venv/lib/python*/site-packages/mpq_libs/libmpq.dylib)
 	test "${#libraries[@]}" -eq 1
 	bash scripts/check-native-exports.sh "${RUNNER_TEMP}/python-native/include/libmpq/mpq.h" "${libraries[0]}"
 	cd "${temporary}"
-	LIBMPQ_EXPECT_BUNDLED=1 "${python_bin}" -I -m pytest --import-mode=importlib \
-		"${GITHUB_WORKSPACE}/bindings/python/tests/test_mpq.py::test_wheel_uses_bundled_library"
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+		LIBMPQ_EXPECT_BUNDLED=1 "${python_bin}" -I -m pytest --import-mode=importlib \
+			"${GITHUB_WORKSPACE}/bindings/python/tests/test_mpq.py::test_wheel_uses_bundled_library"
+	else
+		"${python_bin}" -I \
+			-c "${LIBMPQ_BUNDLE_SMOKE_CODE:?Bundled-library smoke code is required}"
+	fi
 )
 
 # Validate repaired wheel and test without build runtimes on the selected native macOS runner.
@@ -236,7 +253,11 @@ PY
 	test "${#wheels[@]}" -eq 1
 	python -m venv "${temporary}/venv"
 	python_bin="${temporary}/venv/bin/python"
-	"${python_bin}" -m pip install pytest "${wheels[0]}"
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+		"${python_bin}" -m pip install pytest "${wheels[0]}"
+	else
+		"${python_bin}" -m pip install "${wheels[0]}"
+	fi
 
 	# Test outside the checkout without build overrides or library paths.
 	unset LIBMPQ_LIBRARY PYTHONPATH DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
@@ -246,12 +267,19 @@ PY
 	export PATH="${temporary}/venv/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 	export LIBMPQ_EXPECT_BUNDLED=1
 	cd "${temporary}"
-	"${python_bin}" -I -c 'import mpq; print(mpq.version())'
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+		"${python_bin}" -I -c 'import mpq; print(mpq.version())'
+	else
+		"${python_bin}" -I \
+			-c "${LIBMPQ_BUNDLE_SMOKE_CODE:?Bundled-library smoke code is required}"
+	fi
 	libraries=("${temporary}"/venv/lib/python*/site-packages/mpq_libs/libmpq.dylib)
 	test "${#libraries[@]}" -eq 1
 	bash "${GITHUB_WORKSPACE}/scripts/check-native-exports.sh" \
 		"${RUNNER_TEMP}/python-native/include/libmpq/mpq.h" "${libraries[0]}"
-	"${python_bin}" -I -m pytest --import-mode=importlib "${GITHUB_WORKSPACE}/bindings/python/tests"
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+		"${python_bin}" -I -m pytest --import-mode=importlib "${GITHUB_WORKSPACE}/bindings/python/tests"
+	fi
 )
 
 case "${1:-}" in

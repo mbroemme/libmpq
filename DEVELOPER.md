@@ -6,6 +6,13 @@ See [README.md](README.md) for requirements, building, and limitations,
 [RELEASING.md](RELEASING.md) for release packaging, validation, and
 publication.
 
+The release-event workflow runs after the maintainer publishes a mutable
+GitHub Release. It requires a successful ordinary CI branch-push run for the
+exact release commit, then validates all four package families before uploading
+any assets. Packaging runs focused distribution checks and installed consumers
+without repeating the native or binding regression suites; see
+[RELEASING.md](RELEASING.md) for the maintainer procedure.
+
 The C API provides separate ordinary filename operations and explicit
 `_identity` operations. Ordinary signatures retain their published argument
 lists; exact operations take locale/platform values directly, including
@@ -1351,9 +1358,9 @@ backend and pip/PyPI instead.
 
 Each push and pull request runs one full Python source suite on CPython 3.11
 with the Linux x86-64 GCC shared library. The package declares Python 3.11
-as its minimum and lists support through 3.14. Release tags automatically
-validate the distribution wheels and source archive, including isolated
-installed-wheel tests.
+as its minimum and lists support through 3.14. The release event validates
+the distribution wheels and source archive, including isolated installed-wheel
+smoke checks. Manual registry package builds retain their full test behavior.
 
 Windows release wheels bundle the prebuilt MSVC SDK's `mpq.dll` for x64 and
 ARM64 with its codec dependencies. Both macOS release lanes validate the
@@ -1396,9 +1403,10 @@ import libmpq.mpq;
 Autotools includes the D sources in source distributions but does not install
 them. DUB/code.dlang.org owns D package installation. Regular CI runs the
 full DUB suite with DMD on Linux x86-64 and LDC on native Linux ARM64.
-Both runs use the shared library from their existing GCC jobs. Release tags
-independently validate the D source package and compiler-specific binary
-wrappers, including extracted-package consumers. From a checkout, build the
+Both runs use the shared library from their existing GCC jobs. Release builds
+validate the D source package and compiler-specific binary wrappers, including
+extracted-package consumers, without rerunning the DUB suite. Manual registry
+package builds retain the full suite. From a checkout, build the
 native library and run the tests with DMD or LDC.
 
 ```sh
@@ -1447,10 +1455,11 @@ bash scripts/test-java.sh sdk /path/to/sdk 0.9.0 x86_64
 Use `aarch64` for an ARM64 SDK. On Windows, run the launcher in Git Bash
 against an SDK with `mpq.dll` and its codec DLLs in `bin/`. The binding uses
 `System.loadLibrary("mpq")` on all supported platforms and retains the
-`org.libmpq.library` override. Release-tag validation uses the launcher
+`org.libmpq.library` override. Release package validation uses the launcher
 with the extracted MSVC x64, macOS ARM64 and Linux ARM64 glibc SDKs. The
-Java release build runs the full Maven suite during `package` and then
-validates the extracted runtime JAR with both loader modes.
+automatic Java release build skips Maven test compilation and JUnit execution,
+then validates the extracted runtime JAR with both loader modes. Manual Maven
+Central deployment keeps its existing build and test lifecycle.
 
 The binding also supports the normal system loader path:
 

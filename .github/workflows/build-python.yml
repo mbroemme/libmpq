@@ -9,6 +9,11 @@ name: Build Python package
 
 on:
   workflow_call:
+    inputs:
+      run_regressions:
+        type: boolean
+        required: false
+        default: true
     outputs:
       package_version:
         value: ${{ jobs.prepare.outputs.package_version }}
@@ -18,6 +23,19 @@ permissions:
 
 env:
   LIBMPQ_MACOS_DEPLOYMENT_TARGET: '11.0'
+  LIBMPQ_RUN_REGRESSIONS: ${{ inputs.run_regressions }}
+  LIBMPQ_BUNDLE_SMOKE_CODE: >-
+    import importlib.metadata as metadata, pathlib, sys, sysconfig, mpq;
+    distribution = metadata.distribution('libmpq');
+    module = pathlib.Path(mpq.__file__).resolve();
+    filename = {'win32': 'mpq.dll', 'darwin': 'libmpq.dylib'}.get(sys.platform, 'libmpq.so');
+    bundled = module.parent / 'mpq_libs' / filename;
+    assert module == pathlib.Path(distribution.locate_file('mpq.py')).resolve();
+    assert module.parent in {pathlib.Path(sysconfig.get_path(name)).resolve() for name in ('purelib', 'platlib')};
+    assert bundled.is_file() and not bundled.is_symlink();
+    assert pathlib.Path(mpq.libmpq._name).resolve() == bundled;
+    assert mpq.version() == distribution.version == mpq.__version__;
+    print('Validated installed bundled libmpq', bundled)
 
 jobs:
   prepare:
@@ -70,6 +88,8 @@ jobs:
         uses: pypa/cibuildwheel@v4.2.0
         env:
           CIBW_BUILD: ${{ matrix.build }}
+          CIBW_TEST_REQUIRES: ${{ inputs.run_regressions && 'pytest' || '' }}
+          CIBW_TEST_COMMAND: ${{ inputs.run_regressions && 'LIBMPQ_EXPECT_BUNDLED=1 python -m pytest {package}/tests' || format('python -I -c "{0}"', env.LIBMPQ_BUNDLE_SMOKE_CODE) }}
         with:
           package-dir: bindings/python
       - uses: actions/upload-artifact@v7
@@ -125,14 +145,17 @@ jobs:
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
           & "${env:VCPKG_INSTALLATION_ROOT}/vcpkg.exe" install zlib:${{ matrix.vcpkg_triplet }} bzip2:${{ matrix.vcpkg_triplet }} liblzma:${{ matrix.vcpkg_triplet }}
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-      - name: Build and test native shared library
+      - name: Build native shared library
         run: |
-          cmake -S . -B build -A ${{ matrix.cmake_platform }} -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DBUILD_SHARED_LIBS=ON "-DCMAKE_TOOLCHAIN_FILE=${env:VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake"
+          ${buildTesting} = if ('${{ inputs.run_regressions }}' -eq 'true') { 'ON' } else { 'OFF' }
+          cmake -S . -B build -A ${{ matrix.cmake_platform }} -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DBUILD_SHARED_LIBS=ON "-DBUILD_TESTING=${buildTesting}" "-DCMAKE_TOOLCHAIN_FILE=${env:VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake"
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
           cmake --build build --config Release --parallel
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          ctest --test-dir build -C Release --output-on-failure
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
+          if ('${{ inputs.run_regressions }}' -eq 'true') {
+            ctest --test-dir build -C Release --output-on-failure
+            if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
+          }
           ${stage} = "${env:RUNNER_TEMP}/python-native"
           cmake --install build --config Release --prefix "${stage}"
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
@@ -150,6 +173,8 @@ jobs:
         env:
           CIBW_BUILD: ${{ matrix.build }}
           CIBW_TEST_ENVIRONMENT: 'LIBMPQ_LIBRARY="" LIBMPQ_EXPECT_BUNDLED=1'
+          CIBW_TEST_REQUIRES: ${{ inputs.run_regressions && 'pytest' || '' }}
+          CIBW_TEST_COMMAND: ${{ inputs.run_regressions && 'set LIBMPQ_EXPECT_BUNDLED=1&& python -m pytest {package}/tests' || format('python -I -c "{0}"', env.LIBMPQ_BUNDLE_SMOKE_CODE) }}
         with:
           package-dir: bindings/python
       - name: Validate repaired wheel and test without build runtimes
@@ -190,17 +215,26 @@ jobs:
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
           ${python} = "${venv}/Scripts/python.exe"
           ${wheel} = (Get-ChildItem wheelhouse/*.whl).FullName
-          & ${python} -m pip install pytest "${wheel}"
+          if ('${{ inputs.run_regressions }}' -eq 'true') {
+            & ${python} -m pip install pytest "${wheel}"
+          } else {
+            & ${python} -m pip install "${wheel}"
+          }
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
           Remove-Item Env:LIBMPQ_LIBRARY -ErrorAction SilentlyContinue
           Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
           ${env:LIBMPQ_EXPECT_BUNDLED} = '1'
           ${env:PATH} = "${venv}/Scripts;${env:pythonLocation};${env:SystemRoot}/System32;${env:SystemRoot}"
           Set-Location "${env:RUNNER_TEMP}"
-          & ${python} -I -c "import platform, sysconfig, mpq; assert platform.machine().upper() == '${{ matrix.architecture }}'; assert sysconfig.get_platform().replace('-', '_') == '${{ matrix.wheel_platform }}'; print(mpq.version())"
+          & ${python} -I -c "import platform, sysconfig; assert platform.machine().upper() == '${{ matrix.architecture }}'; assert sysconfig.get_platform().replace('-', '_') == '${{ matrix.wheel_platform }}'"
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          & ${python} -I -m pytest --import-mode=importlib "${env:GITHUB_WORKSPACE}/bindings/python/tests"
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
+          if ('${{ inputs.run_regressions }}' -eq 'true') {
+            & ${python} -I -m pytest --import-mode=importlib "${env:GITHUB_WORKSPACE}/bindings/python/tests"
+            if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
+          } else {
+            & ${python} -I -c "${env:LIBMPQ_BUNDLE_SMOKE_CODE}"
+            if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: libmpq-python-${{ matrix.platform }}-wheel
@@ -258,6 +292,8 @@ jobs:
           CIBW_BUILD: ${{ matrix.build }}
           MACOSX_DEPLOYMENT_TARGET: ${{ env.LIBMPQ_MACOS_DEPLOYMENT_TARGET }}
           CIBW_TEST_ENVIRONMENT: 'LIBMPQ_LIBRARY="" LIBMPQ_EXPECT_BUNDLED=1'
+          CIBW_TEST_REQUIRES: ${{ inputs.run_regressions && 'pytest' || '' }}
+          CIBW_TEST_COMMAND: ${{ inputs.run_regressions && 'LIBMPQ_EXPECT_BUNDLED=1 python -m pytest {package}/tests' || format('python -I -c "{0}"', env.LIBMPQ_BUNDLE_SMOKE_CODE) }}
         with:
           package-dir: bindings/python
       - name: Validate repaired wheel and test without build runtimes

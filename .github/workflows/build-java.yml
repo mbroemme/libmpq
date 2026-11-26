@@ -31,6 +31,8 @@ jobs:
           cache: maven
           cache-dependency-path: bindings/java/pom.xml
       - name: Build and validate Java release package
+        env:
+          LIBMPQ_RUN_REGRESSIONS: 'false'
         run: bash scripts/build-java.sh package
       - name: Record validated Java package provenance
         shell: bash

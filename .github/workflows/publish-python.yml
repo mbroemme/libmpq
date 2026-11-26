@@ -36,23 +36,16 @@ permissions:
   contents: read
 
 jobs:
-  build-release:
-    if: inputs.version != ''
-    name: Build validated Python release package
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build-python.yml
-
   publish-release:
     if: inputs.version != ''
-    name: Upload Python package to draft release
-    needs: build-release
+    name: Upload Python package to published release
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_ID: ${{ inputs.release_id }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
       RELEASE_COMMIT: ${{ inputs.commit }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

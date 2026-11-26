@@ -8,12 +8,12 @@
 name: Release libmpq
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
+  release:
+    types:
+      - published
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.release.id }}
   cancel-in-progress: false
 
 permissions:
@@ -21,10 +21,11 @@ permissions:
 
 jobs:
   validate:
-    name: Validate existing draft release
+    name: Validate published release
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+      actions: read
     outputs:
       version: ${{ steps.release.outputs.version }}
       release_id: ${{ steps.release.outputs.release_id }}
@@ -32,18 +33,54 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      RELEASE_ID: ${{ github.event.release.id }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: release
-        name: Validate tag, commit and existing draft
+        name: Validate tag, commit and published release
         run: bash scripts/release.sh validate
 
-  c:
-    name: Publish C source and SDK packages
+  build-c:
+    name: Build C packages
     needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-c.yml
+    with:
+      version: ${{ needs.validate.outputs.version }}
+
+  build-d:
+    name: Build D packages
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-d.yml
+    with:
+      run_regressions: false
+
+  build-java:
+    name: Build Java packages
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-java.yml
+
+  build-python:
+    name: Build Python packages
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-python.yml
+    with:
+      run_regressions: false
+
+  publish-c:
+    name: Publish C source and SDK packages
+    needs: [validate, build-c, build-d, build-java, build-python]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-c.yml
@@ -52,9 +89,9 @@ jobs:
       release_id: ${{ needs.validate.outputs.release_id }}
       commit: ${{ needs.validate.outputs.commit }}
 
-  d:
+  publish-d:
     name: Publish D package
-    needs: validate
+    needs: [validate, build-c, build-d, build-java, build-python]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-d.yml
@@ -63,9 +100,9 @@ jobs:
       release_id: ${{ needs.validate.outputs.release_id }}
       commit: ${{ needs.validate.outputs.commit }}
 
-  java:
+  publish-java:
     name: Publish Java package
-    needs: validate
+    needs: [validate, build-c, build-d, build-java, build-python]
     permissions:
       contents: write
     uses: ./.github/workflows/publish-java.yml
@@ -74,11 +111,12 @@ jobs:
       release_id: ${{ needs.validate.outputs.release_id }}
       commit: ${{ needs.validate.outputs.commit }}
 
-  python:
+  publish-python:
     name: Publish Python package
-    needs: validate
+    needs: [validate, build-c, build-d, build-java, build-python]
     permissions:
       contents: write
+      id-token: write
     uses: ./.github/workflows/publish-python.yml
     with:
       version: ${{ needs.validate.outputs.version }}
@@ -86,8 +124,8 @@ jobs:
       commit: ${{ needs.validate.outputs.commit }}
 
   finalize:
-    name: Verify and sign draft release assets
-    needs: [validate, c, d, java, python]
+    name: Verify and sign published release assets
+    needs: [validate, publish-c, publish-d, publish-java, publish-python]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -97,6 +135,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RELEASE_ID: ${{ needs.validate.outputs.release_id }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
       RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
       GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
       GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
@@ -121,5 +160,5 @@ jobs:
         with:
           name: libmpq-python-publication-manifest
           path: publication/python
-      - name: Verify and sign draft release assets
+      - name: Verify and sign published release assets
         run: bash scripts/release.sh finalize

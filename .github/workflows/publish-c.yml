@@ -24,23 +24,15 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build validated C packages
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build-c.yml
-    with:
-      version: ${{ inputs.version }}
-
   publish:
-    name: Upload C packages to draft release
-    needs: build
+    name: Upload C packages to published release
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       RELEASE_ID: ${{ inputs.release_id }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
       RELEASE_COMMIT: ${{ inputs.commit }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

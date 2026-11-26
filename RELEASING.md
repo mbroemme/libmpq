@@ -6,17 +6,22 @@ development details.
 
 ## Release package summary
 
-Pushing a `vX.Y.Z` tag triggers the top-level release workflow regardless of
-whether a draft exists. Its validation job succeeds only when a matching draft
-release has been saved on GitHub. The workflow rejects tags that do not exactly
-match `AC_INIT` and the CMake project version. Build jobs retain read-only
-repository permissions. The validation job receives `contents: write` so its
-authenticated release listing can include drafts, but its script only reads
-release state. Package-upload and signing jobs also receive `contents: write`
-through `GITHUB_TOKEN`.
+Publishing a GitHub Release through the website triggers the top-level release
+workflow. It accepts only an existing, published, mutable release with an exact
+`vX.Y.Z` tag matching `AC_INIT` and the CMake project version. It verifies the
+event release ID and tag against the current GitHub release and the peeled tag
+commit, and requires the latest ordinary branch-push CI run for that exact
+commit to be a completed success. Validation uses `contents: read` and
+`actions: read`; all four package builds use `contents: read`. Asset
+upload and signing jobs use `contents: write` through `GITHUB_TOKEN`.
 
-All source, binding, Linux, macOS, and Windows packages are built before
-publication. The macOS and Windows SDKs add to the existing release set; they
+All source, binding, Linux, macOS, and Windows packages must build and pass
+validation before any asset upload begins. A failed, cancelled, or skipped
+required build prevents every automatic publisher from running. The release is
+publicly visible while the builds run. Package builds perform distribution
+integrity and installed-consumer smoke checks, without repeating the C, D, Java,
+or Python regression suites. Ordinary CI owns those suites and source
+`make distcheck` qualification. The macOS and Windows SDKs add to the existing release set; they
 do not replace the Linux SDK or binding archives. The signed GitHub Release
 includes `SHA256SUMS` covering every archive, its detached signature
 `SHA256SUMS.asc`, and the public key `libmpq-release-signing-key.asc`.
@@ -43,7 +48,7 @@ includes `SHA256SUMS` covering every archive, its detached signature
 ### Linux
 
 The release set includes the four native Linux glibc and musl SDK archives
-listed above, built and tested on native x86_64 and aarch64 runners. See
+listed above, built and validated on native x86_64 and aarch64 runners. See
 [DEVELOPER.md](DEVELOPER.md#native-c-sdk-packages) for SDK layout and use.
 
 ### macOS
@@ -79,7 +84,8 @@ toolchain or `PATH`.
 
 CLANGARM64 builds use native Clang and LLVM tools from `/clangarm64/bin`.
 Runtime DLLs come only from `/clangarm64`, not `/mingw64`. Both MinGW targets
-run the full C suite and an installed consumer natively. The ARM64 package
+run an installed consumer natively. Ordinary CI runs the C regression suite.
+The ARM64 package
 uses the GNU architecture token `aarch64`; MSVC keeps `arm64`.
 
 Installed consumer smoke tests link against each staged SDK and run with only
@@ -109,11 +115,11 @@ and bundles `mpq_libs/mpq.dll`. Delvewheel uses `--analyze-existing`,
 to bundle required non-system dependencies. No separate libmpq SDK is
 required. Release validation checks the repaired wheel tags and every
 bundled DLL's PE architecture. Native installed-wheel tests clear the
-library override and exclude vcpkg/build paths from `PATH` before importing
-the binding and running the full Python suite.
+library override and exclude vcpkg/build paths from `PATH` before a focused
+import and native-library loading check. Manual registry builds retain pytest.
 
-macOS wheels reuse the native SDK's Apple Clang/SDK and Autotools build,
-including the full C regression suite and Apple-provided `/usr/bin/make`.
+macOS wheels reuse the native SDK's Apple Clang/SDK and Autotools build with
+Apple-provided `/usr/bin/make`. The C regression suite remains in ordinary CI.
 Both architectures preserve its macOS 11.0 baseline, declared once in the
 Python workflow and checked against the actual Mach-O deployment target.
 Homebrew xz supplies headers only; zlib, bzip2, and liblzma resolve to the
@@ -125,8 +131,8 @@ required, and no universal2 wheel is produced.
 Inline macOS wheel checks validate tags, every dylib's architecture,
 signatures, and obvious absolute build/Homebrew runtime paths. Native Intel
 and Apple Silicon jobs install the repaired wheel into a clean virtual
-environment and run all Python tests without build overrides, Homebrew paths,
-or dynamic-library search environment variables.
+environment and smoke-test import and native loading without build overrides,
+Homebrew paths, or dynamic-library search environment variables.
 
 ### D
 
@@ -134,7 +140,7 @@ The D release archive is `libmpq-d-X.Y.Z.zip`. It contains the D source
 package and compiler-specific binary packages for DMD and LDC on Linux x86_64,
 plus LDC on Linux aarch64, with separate glibc and musl variants. DMD remains
 Linux x86_64-only in the existing release toolchains. Linux packages are built
-and tested natively, using Ubuntu 24.04 for glibc and Alpine 3.22 for musl.
+and smoke-tested natively, using Ubuntu 24.04 for glibc and Alpine 3.22 for musl.
 Linux binary archives use
 `libmpq-d-X.Y.Z-<compiler>-linux-<libc>-<architecture>.tar.gz`. Binary
 packages include the precompiled D archive and the complete `libmpq.so` SONAME
@@ -160,8 +166,8 @@ Compiler versions remain selected by `dlang-community/setup-dlang@v2` and
 recorded in each package's `BUILDINFO`.
 
 Windows adds `libmpq-d-X.Y.Z-<compiler>-windows-x86_64.zip` for DMD and LDC on
-`windows-latest`. The existing MSVC x64 CMake/vcpkg shared build runs CTest
-before installation. The Windows SDK helper supplies recursive runtime DLL
+`windows-latest`. The MSVC x64 CMake/vcpkg release build disables native test
+targets. The Windows SDK helper supplies recursive runtime DLL
 discovery, architecture validation, and dependency licenses. Each D package
 contains `bin/mpq.dll` and its non-system dependencies, `lib/libmpq.lib`,
 and the precompiled `lib/libmpq-<compiler>.lib` in MS-COFF format. DUB's
@@ -200,9 +206,10 @@ with an external consumer before uploading it.
 
 ## Release validation
 
-Source packaging uses `make distcheck` followed by `make dist-bzip2` to produce
-gzip and bzip2 archives. It also runs CMake/CTest from an extracted source
-archive as a validation check. Native SDKs follow the
+Source packaging uses `make dist-gzip dist-bzip2` to produce gzip and bzip2
+archives. It builds the production library with CMake from an extracted source
+archive with native test targets disabled. Ordinary CI runs `make distcheck` in
+its native Linux ARM64 job. Native SDKs follow the
 [platform build policy](README.md#building).
 
 ## Source release publication
@@ -221,33 +228,37 @@ detached signature `SHA256SUMS.asc`, and the exported public key
 `libmpq-release-signing-key.asc`.
 
 The maintainer controls the GitHub Release lifecycle through the website. The
-automatic workflow requires an existing matching draft, uploads the 15 validated
-packages, generates or safely reuses the three signing assets, verifies all 18
-assets, and leaves the release unpublished. A matching published release is
-rejected without modification. Existing identical assets can be reused on a
-rerun; conflicting bytes fail without replacement.
+automatic workflow requires the published release to remain mutable, uploads
+the 15 validated packages, generates or safely reuses the three signing assets,
+and verifies all 18 assets. GitHub's immutable-release setting prevents asset
+uploads after publication and is incompatible with this sequence. An upload or
+signing failure can leave partial assets on the public release; safe reruns reuse
+identical bytes and reject conflicts without replacement.
 
 ### Maintainer release procedure
 
 1. Complete ordinary hosted CI qualification for the intended release commit.
-2. On the [GitHub Releases page](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
-   create and **Save draft** for `vX.Y.Z`. Select the qualified release target,
-   enter the title and notes, and confirm the draft appears in the release list.
-3. Create and push the exact `vX.Y.Z` Git tag pointing to the qualified commit.
-   Saving a draft is not evidence that the tag has been pushed. Confirm the
-   remote tag ref and target commit separately before relying on the workflow.
-4. Let the tag-triggered workflow validate the existing draft, build and test
-   the packages, upload them, and verify the signed asset set.
-5. Confirm workflow success and the exact 18 managed assets on the draft.
-6. Publish the completed draft through the GitHub website.
-7. Run the external registry publication workflows separately when required.
+   The release validation job independently requires the latest `ci.yml`
+   branch-push run for that exact peeled commit to have completed successfully.
+2. Ensure the exact `vX.Y.Z` tag points to that qualified commit.
+3. On the [GitHub Releases page](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
+   create and publish the release for that tag, selecting the qualified target.
+   The release must permit asset uploads after publication.
+4. Let the release-event workflow validate the published release and complete
+   all four package builds before any package publisher runs.
+5. Confirm all four publishers and final signing verification succeed, and the
+   published release contains exactly 18 verified managed assets.
+6. Run the external registry publication workflows separately when required.
 
-The draft must be discoverable before the validation job runs. If the
-validation job reports a missing draft, create and save it through the website,
-then rerun the existing failed workflow. Do not delete or recreate the tag for
-this recovery. GitHub's release form offers a new-tag choice and a separate
-**Save draft** action; the workflow independently validates the pushed tag and
-its peeled commit rather than inferring either from the draft's target field.
+If no qualifying CI run exists, or the newest run is incomplete or unsuccessful,
+do not publish packages. Complete or repair ordinary CI for the same commit,
+then use a new website release event referencing the qualified revision; the
+release workflow does not start or poll CI. A workflow rerun alone cannot pick
+up a corrected workflow implementation from a newer revision.
+
+Workflow reruns use the release revision from the original event. If a workflow
+implementation must change, publish a release event referencing the corrected
+revision; rerunning the old workflow alone does not pick up that correction.
 
 ## Registry publication
 
@@ -262,8 +273,9 @@ Both Maven modes create a real Central Portal deployment and wait for
 `VALIDATED`; there is no sandbox. A `validate` deployment is for testing and
 must be dropped in the Central Portal. A `release` deployment remains
 USER_MANAGED until a maintainer manually chooses Publish or Drop.
-Java release packaging and Maven Central validation share one package build
-and consumer-validation script.
+Manual Maven Central deployment first runs the Java package build and consumer
+validation, then `mvn deploy` re-enters Maven's build lifecycle. This repeated
+Maven work is an accepted limitation of the current publication mechanism.
 
 ### DUB
 

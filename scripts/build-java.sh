@@ -42,7 +42,13 @@ build_java_package() (
 	readonly native_library="${native_directory}/libmpq.so"
 	test -e "${native_library}"
 
+	maven_test_options=()
+	if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == false ]]; then
+		# The release package contains the same production JARs and POM.
+		maven_test_options=(-Dmaven.test.skip=true)
+	fi
 	mvn -B -f bindings/java/pom.xml clean package \
+		"${maven_test_options[@]}" \
 		-Dorg.libmpq.library="${native_library}" \
 		-Dlibmpq.sourceDir="${project_root}"
 

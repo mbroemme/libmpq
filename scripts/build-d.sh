@@ -113,14 +113,18 @@ build_d_binary() (
 		dub describe "${dub_options[@]}" --compiler="${LIBMPQ_D_DUB_COMPILER}" |
 			jq -e --arg compiler "${LIBMPQ_D_COMPILER_NAME}" --arg arch "${dub_arch}" \
 				'(.platform | index("windows")) != null and (.architecture - ["arm_hardfloat"]) == [$arch] and .compiler == $compiler'
-		TMPDIR="$(cygpath -am "${temporary}")" \
-		DFLAGS="${build_dflags}" \
-			dub run --config=tests "${dub_options[@]}" --compiler="${LIBMPQ_D_DUB_COMPILER}"
+		if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+			TMPDIR="$(cygpath -am "${temporary}")" \
+			DFLAGS="${build_dflags}" \
+				dub run --config=tests "${dub_options[@]}" --compiler="${LIBMPQ_D_DUB_COMPILER}"
+		fi
 	elif [[ "${LIBMPQ_D_OS}" == macos ]]; then
 		sh autogen.sh
 		./configure --prefix=/usr --enable-shared --disable-static
 		/usr/bin/make -j"${jobs}" V=1
-		/usr/bin/make check
+		if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+			/usr/bin/make check
+		fi
 		export LIBMPQ_NATIVE_ARCHITECTURE="${LIBMPQ_D_ARCHITECTURE}"
 		export LIBMPQ_NATIVE_VERSION="${LIBMPQ_D_VERSION}"
 		export LIBMPQ_NATIVE_BUILD_ENVIRONMENT="macos-$(sw_vers -productVersion)-${LIBMPQ_D_ARCHITECTURE}"
@@ -138,17 +142,21 @@ build_d_binary() (
 		dub describe --compiler="${LIBMPQ_D_DUB_COMPILER}" |
 			jq -e --arg arch "${dub_arch}" \
 				'(.platform | index("osx")) != null and (.architecture - ["arm_hardfloat"]) == [$arch]'
-		dub build --config=tests --compiler="${LIBMPQ_D_DUB_COMPILER}"
-		test "$(lipo -archs libmpq)" = "${LIBMPQ_D_ARCHITECTURE}"
-		/usr/bin/arch -"${LIBMPQ_D_ARCHITECTURE}" \
-			-e "DYLD_LIBRARY_PATH=${LIBRARY_PATH}" ./libmpq
+		if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+			dub build --config=tests --compiler="${LIBMPQ_D_DUB_COMPILER}"
+			test "$(lipo -archs libmpq)" = "${LIBMPQ_D_ARCHITECTURE}"
+			/usr/bin/arch -"${LIBMPQ_D_ARCHITECTURE}" \
+				-e "DYLD_LIBRARY_PATH=${LIBRARY_PATH}" ./libmpq
+		fi
 	else
 		sh autogen.sh
 		./configure --prefix=/usr
 		make -j"${jobs}" V=1
 		export LIBRARY_PATH="${project_root}/src/.libs"
 		export LD_LIBRARY_PATH="${project_root}/src/.libs"
-		bash scripts/test-d.sh native-linux
+		if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+			bash scripts/test-d.sh native-linux
+		fi
 	fi
 	# Bash 3.2 (macOS) treats an empty array as unset under nounset.
 	DFLAGS="${build_dflags}" dub build --config=library \
