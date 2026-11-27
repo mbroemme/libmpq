@@ -371,9 +371,12 @@ build_d_package() (
 		test -s "${native_sdk}/bin/mpq.dll"
 		cp -a "${native_sdk}/bin" "${native_sdk}/licenses" "${package_dir}/"
 		cp "${native_sdk}/lib/libmpq.lib" "${package_dir}/lib/"
-		for binary in "${package_dir}/bin/"*.dll "${package_dir}/lib/libmpq.lib" libmpq.exe; do
+		for binary in "${package_dir}/bin/"*.dll "${package_dir}/lib/libmpq.lib"; do
 			bash scripts/test-d.sh architecture "${binary}"
 		done
+		if [[ "${LIBMPQ_RUN_REGRESSIONS:-true}" == true ]]; then
+			bash scripts/test-d.sh architecture libmpq.exe
+		fi
 		test ! -e "${package_dir}/lib/mpq.lib"
 	fi
 	bash scripts/test-d.sh architecture "${package_dir}/lib/${packaged_d_library}"

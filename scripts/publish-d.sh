@@ -17,8 +17,6 @@
 
 set -euo pipefail
 
-script_directory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly script_directory
 # Manual D release publication relies on DUB's tag discovery.
 publish_d_discovery() {
 	set -euo pipefail
@@ -39,13 +37,9 @@ publish_d_discovery() {
 
 }
 
-if [[ "${1:-github}" == discovery ]]; then
-	: "${LIBMPQ_D_VERSION:?D version is required}"
-	publish_d_discovery
-	exit 0
-fi
-[[ "${1:-github}" == github ]] || {
-	echo 'Unknown D publication mode' >&2
+if [[ "$#" -ne 1 || "${1}" != discovery ]]; then
+	echo 'Usage: publish-d.sh discovery' >&2
 	exit 2
-}
-bash "${script_directory}/release.sh" publish d
+fi
+: "${LIBMPQ_D_VERSION:?D version is required}"
+publish_d_discovery

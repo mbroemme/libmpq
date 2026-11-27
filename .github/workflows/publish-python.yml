@@ -8,17 +8,6 @@
 name: Publish Python bindings
 
 on:
-  workflow_call:
-    inputs:
-      version:
-        type: string
-        required: true
-      release_id:
-        type: string
-        required: true
-      commit:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       target:
@@ -36,37 +25,7 @@ permissions:
   contents: read
 
 jobs:
-  publish-release:
-    if: inputs.version != ''
-    name: Upload Python package to published release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      RELEASE_VERSION: ${{ inputs.version }}
-      RELEASE_ID: ${{ inputs.release_id }}
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-      RELEASE_COMMIT: ${{ inputs.commit }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: libmpq-python-packages
-          path: release/python
-      - run: bash scripts/publish-python.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: libmpq-python-publication-manifest
-          path: publication/python/package-manifest.tsv
-          if-no-files-found: error
-
   admit:
-    if: github.event_name == 'workflow_dispatch'
     name: Validate Python publication ref
     runs-on: ubuntu-latest
     steps:
@@ -80,13 +39,12 @@ jobs:
           fi
 
   validate-packages:
-    if: github.event_name == 'workflow_dispatch'
     name: Build and validate Python distributions
     needs: admit
     uses: ./.github/workflows/build-python.yml
 
   publish-testpypi:
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    if: inputs.target == 'testpypi'
     needs: validate-packages
     runs-on: ubuntu-latest
     environment:
@@ -111,7 +69,7 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
 
   publish-pypi:
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'pypi'
+    if: inputs.target == 'pypi'
     needs: validate-packages
     runs-on: ubuntu-latest
     environment:
@@ -135,7 +93,7 @@ jobs:
           packages-dir: dist
 
   verify-testpypi:
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    if: inputs.target == 'testpypi'
     needs: [validate-packages, publish-testpypi]
     runs-on: ubuntu-latest
     timeout-minutes: 10

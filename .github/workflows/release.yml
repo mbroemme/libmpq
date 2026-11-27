@@ -25,7 +25,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
     outputs:
       version: ${{ steps.release.outputs.version }}
       release_id: ${{ steps.release.outputs.release_id }}
@@ -78,54 +77,43 @@ jobs:
     with:
       run_regressions: false
 
-  publish-c:
-    name: Publish C source and SDK packages
+  publish:
+    name: Publish ${{ matrix.language }} package
     needs: [validate, build-c, build-d, build-java, build-python]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
-    uses: ./.github/workflows/publish-c.yml
-    with:
-      version: ${{ needs.validate.outputs.version }}
-      release_id: ${{ needs.validate.outputs.release_id }}
-      commit: ${{ needs.validate.outputs.commit }}
-
-  publish-d:
-    name: Publish D package
-    needs: [validate, build-c, build-d, build-java, build-python]
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-d.yml
-    with:
-      version: ${{ needs.validate.outputs.version }}
-      release_id: ${{ needs.validate.outputs.release_id }}
-      commit: ${{ needs.validate.outputs.commit }}
-
-  publish-java:
-    name: Publish Java package
-    needs: [validate, build-c, build-d, build-java, build-python]
-    permissions:
-      contents: write
-    uses: ./.github/workflows/publish-java.yml
-    with:
-      version: ${{ needs.validate.outputs.version }}
-      release_id: ${{ needs.validate.outputs.release_id }}
-      commit: ${{ needs.validate.outputs.commit }}
-
-  publish-python:
-    name: Publish Python package
-    needs: [validate, build-c, build-d, build-java, build-python]
-    permissions:
-      contents: write
-      id-token: write
-    uses: ./.github/workflows/publish-python.yml
-    with:
-      version: ${{ needs.validate.outputs.version }}
-      release_id: ${{ needs.validate.outputs.release_id }}
-      commit: ${{ needs.validate.outputs.commit }}
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [c, d, java, python]
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_ID: ${{ needs.validate.outputs.release_id }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.commit }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: libmpq-${{ matrix.language }}-packages
+          path: release/${{ matrix.language }}
+      - name: Upload validated ${{ matrix.language }} package assets
+        run: bash scripts/release.sh publish "${{ matrix.language }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libmpq-${{ matrix.language }}-publication-manifest
+          path: publication/${{ matrix.language }}/package-manifest.tsv
+          if-no-files-found: error
 
   finalize:
     name: Verify and sign published release assets
-    needs: [validate, publish-c, publish-d, publish-java, publish-python]
+    needs: [validate, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

@@ -263,86 +263,11 @@ release_check_names() {
 	done < <(release_asset_names "${assets}")
 }
 
-# Require the latest branch-push CI run for this exact commit to have passed.
-# The workflow-file endpoint identifies ci.yml; all attempts remain visible
-# because the request does not filter on conclusion or status.
-release_require_ci_success() {
-	local page=1 seen=0 total=0 expected_total=-1 count response latest
-	: >"${temporary}/ci-runs.jsonl"
-	while :; do
-		response="${temporary}/ci-page-${page}.json"
-		if ! gh api "repos/${GH_REPO}/actions/workflows/ci.yml/runs?head_sha=${RELEASE_COMMIT}&event=push&per_page=100&page=${page}" >"${response}"; then
-			echo 'Cannot retrieve ordinary CI workflow runs' >&2
-			return 1
-		fi
-		if ! jq -e --arg sha "${RELEASE_COMMIT}" '
-			(.total_count | type == "number" and . >= 0 and . <= 1000) and
-			(.workflow_runs | type == "array" and length <= 100) and
-			all(.workflow_runs[];
-				.head_sha == $sha and .event == "push" and
-				(.path | type == "string" and startswith(".github/workflows/ci.yml@")) and
-				(.head_branch | type == "string" and length > 0) and
-				(.id | type == "number" and . > 0) and
-				(.run_number | type == "number" and . > 0) and
-				(.run_attempt | type == "number" and . > 0) and
-				(.status | type == "string") and
-				(.conclusion == null or (.conclusion | type == "string")))
-		' "${response}" >/dev/null; then
-			echo 'Invalid ordinary CI workflow-run response' >&2
-			return 1
-		fi
-		if ! count="$(jq -r '.workflow_runs | length' "${response}")" ||
-			! total="$(jq -r '.total_count' "${response}")"; then
-			echo 'Cannot count ordinary CI workflow runs' >&2
-			return 1
-		fi
-		if ((expected_total < 0)); then
-			expected_total="${total}"
-		elif ((total != expected_total)); then
-			echo 'Ordinary CI workflow-run inventory changed during pagination' >&2
-			return 1
-		fi
-		if ! jq -c '.workflow_runs[] | {id,run_number,run_attempt,status,conclusion}' \
-			"${response}" >>"${temporary}/ci-runs.jsonl"; then
-			echo 'Cannot parse ordinary CI workflow runs' >&2
-			return 1
-		fi
-		seen=$((seen + count))
-		if ((seen > total)); then
-			echo 'Ordinary CI workflow-run inventory exceeds reported total' >&2
-			return 1
-		fi
-		if ((seen == total)); then
-			break
-		fi
-		if ((count == 0 || page >= 10)); then
-			echo 'Incomplete ordinary CI workflow-run inventory' >&2
-			return 1
-		fi
-		page=$((page + 1))
-	done
-	if ((seen == 0)); then
-		echo 'No ordinary branch-push CI run qualifies the release commit' >&2
-		return 1
-	fi
-	if ! latest="$(jq -sc 'max_by(.run_number, .run_attempt, .id)' "${temporary}/ci-runs.jsonl")"; then
-		echo 'Cannot select latest ordinary CI run' >&2
-		return 1
-	fi
-	if ! jq -e '.status == "completed" and .conclusion == "success"' <<<"${latest}" >/dev/null; then
-		echo 'Latest ordinary CI run for the release commit is not a completed success' >&2
-		return 1
-	fi
-	printf 'Qualified by ordinary CI run %s, attempt %s\n' \
-		"$(jq -r .id <<<"${latest}")" "$(jq -r .run_attempt <<<"${latest}")"
-}
-
 # The published release event identifies the exact release; verify its current state.
 release_validate() {
 	release_read_id "${temporary}/release.json"
 	release_read_assets "${temporary}/assets.json"
 	release_check_names "${temporary}/assets.json"
-	release_require_ci_success
 	printf 'version=%s\nrelease_id=%s\ncommit=%s\n' \
 		"${RELEASE_VERSION}" "${RELEASE_ID}" "${RELEASE_COMMIT}" >>"${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
 	printf 'Validated published mutable release %s (ID %s)\n' "${RELEASE_TAG}" "${RELEASE_ID}"

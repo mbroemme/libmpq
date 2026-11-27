@@ -7,9 +7,11 @@ See [README.md](README.md) for requirements, building, and limitations,
 publication.
 
 The release-event workflow runs after the maintainer publishes a mutable
-GitHub Release. It requires a successful ordinary CI branch-push run for the
-exact release commit, then validates all four package families before uploading
-any assets. Packaging runs focused distribution checks and installed consumers
+GitHub Release. It validates the release tag and commit, then builds all four
+package families before uploading any assets. A four-language publication
+matrix consumes the validated build artifacts and uploads the GitHub Release
+packages; separate manual D, Java and Python workflows handle external
+registries. Packaging runs focused distribution checks and installed consumers
 without repeating the native or binding regression suites; see
 [RELEASING.md](RELEASING.md) for the maintainer procedure.
 
@@ -1097,10 +1099,10 @@ with MSVC shared builds on Windows x64 and ARM64, and with Apple Clang on
 macOS x86-64 and ARM64. A separate Linux x86-64 Clang run enables ASan, UBSan
 and leak checks.
 The scheduled fuzz workflow runs the instrumented fuzz targets daily.
-The CI workflow has no manual validation matrix. Release tags trigger
-artifact validation, including the shared MSVC and MinGW SDKs and the Linux
-glibc and musl packages. Use disk-backed working directories for the
-multi-gigabyte native regressions.
+The CI workflow has no manual validation matrix. Publishing a mutable GitHub
+Release through the website triggers artifact validation, including the shared
+MSVC and MinGW SDKs and the Linux glibc and musl packages. Use disk-backed
+working directories for the multi-gigabyte native regressions.
 
 The primary Linux x86-64 GCC build uses `-O0 -g --coverage` so its one
 native suite also supplies the gcovr reports. Two Automake workers overlap

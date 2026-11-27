@@ -8,17 +8,6 @@
 name: Publish D bindings
 
 on:
-  workflow_call:
-    inputs:
-      version:
-        type: string
-        required: true
-      release_id:
-        type: string
-        required: true
-      commit:
-        type: string
-        required: true
   workflow_dispatch:
     inputs:
       mode:
@@ -36,37 +25,7 @@ permissions:
   contents: read
 
 jobs:
-  publish-release:
-    if: inputs.version != ''
-    name: Upload D package to published release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      RELEASE_VERSION: ${{ inputs.version }}
-      RELEASE_ID: ${{ inputs.release_id }}
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
-      RELEASE_COMMIT: ${{ inputs.commit }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: libmpq-d-packages
-          path: release/d
-      - run: bash scripts/publish-d.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: libmpq-d-publication-manifest
-          path: publication/d/package-manifest.tsv
-          if-no-files-found: error
-
   admit:
-    if: github.event_name == 'workflow_dispatch'
     name: Validate D publication ref
     runs-on: ubuntu-latest
     steps:
@@ -80,13 +39,12 @@ jobs:
           fi
 
   validate-packages:
-    if: github.event_name == 'workflow_dispatch'
     name: Validate D packages
     needs: admit
     uses: ./.github/workflows/build-d.yml
 
   complete-validation:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'validate'
+    if: inputs.mode == 'validate'
     needs: validate-packages
     runs-on: ubuntu-latest
     steps:
@@ -95,7 +53,7 @@ jobs:
           echo 'No registry publication or code.dlang.org discovery check was performed.'
 
   verify-discovery:
-    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'release'
+    if: inputs.mode == 'release'
     needs: validate-packages
     runs-on: ubuntu-latest
     timeout-minutes: 45

@@ -41,7 +41,8 @@ build_c_source() (
 	set -euxo pipefail
 	sh autogen.sh
 	./configure --prefix=/usr
-	make dist-gzip dist-bzip2
+	make dist-gzip
+	make dist-bzip2
 	mkdir -p dist
 	mv "libmpq-${RELEASE_VERSION}.tar.gz" "libmpq-${RELEASE_VERSION}.tar.bz2" dist/
 	for archive in dist/*.tar.*; do

@@ -10,16 +10,20 @@ Publishing a GitHub Release through the website triggers the top-level release
 workflow. It accepts only an existing, published, mutable release with an exact
 `vX.Y.Z` tag matching `AC_INIT` and the CMake project version. It verifies the
 event release ID and tag against the current GitHub release and the peeled tag
-commit, and requires the latest ordinary branch-push CI run for that exact
-commit to be a completed success. Validation uses `contents: read` and
-`actions: read`; all four package builds use `contents: read`. Asset
-upload and signing jobs use `contents: write` through `GITHUB_TOKEN`.
+commit. Validation and all four package builds use `contents: read`. Asset
+upload and signing jobs use `contents: write` through `GITHUB_TOKEN`. The
+automatic release workflow has no OIDC permission. Manual TestPyPI and PyPI
+jobs retain their separate trusted-publishing permissions.
 
 All source, binding, Linux, macOS, and Windows packages must build and pass
 validation before any asset upload begins. A failed, cancelled, or skipped
-required build prevents every automatic publisher from running. The release is
-publicly visible while the builds run. Package builds perform distribution
-integrity and installed-consumer smoke checks, without repeating the C, D, Java,
+required build prevents every entry in the four-language publication matrix
+from running. The matrix downloads the same-run validated C, D, Java, or Python
+artifact and calls `scripts/release.sh publish LANGUAGE` directly; it does not
+rebuild packages or enter the manual registry workflows. The finalizer waits
+for the complete matrix before verifying and signing the uploaded bytes. The
+release is publicly visible while the builds run. Package builds perform
+distribution integrity and installed-consumer smoke checks, without repeating the C, D, Java,
 or Python regression suites. Ordinary CI owns those suites and source
 `make distcheck` qualification. The macOS and Windows SDKs add to the existing release set; they
 do not replace the Linux SDK or binding archives. The signed GitHub Release
@@ -206,10 +210,10 @@ with an external consumer before uploading it.
 
 ## Release validation
 
-Source packaging uses `make dist-gzip dist-bzip2` to produce gzip and bzip2
-archives. It builds the production library with CMake from an extracted source
-archive with native test targets disabled. Ordinary CI runs `make distcheck` in
-its native Linux ARM64 job. Native SDKs follow the
+Source packaging runs `make dist-gzip` and `make dist-bzip2` separately to
+produce gzip and bzip2 archives. It builds the production library with CMake
+from an extracted source archive with native test targets disabled. Ordinary
+CI runs `make distcheck` in its native Linux ARM64 job. Native SDKs follow the
 [platform build policy](README.md#building).
 
 ## Source release publication
@@ -237,24 +241,20 @@ identical bytes and reject conflicts without replacement.
 
 ### Maintainer release procedure
 
-1. Complete ordinary hosted CI qualification for the intended release commit.
-   The release validation job independently requires the latest `ci.yml`
-   branch-push run for that exact peeled commit to have completed successfully.
-2. Ensure the exact `vX.Y.Z` tag points to that qualified commit.
-3. On the [GitHub Releases page](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
-   create and publish the release for that tag, selecting the qualified target.
+1. Ensure the exact `vX.Y.Z` tag points to the intended release commit.
+2. On the [GitHub Releases page](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository),
+   create and publish the release for that tag, selecting the intended target.
    The release must permit asset uploads after publication.
-4. Let the release-event workflow validate the published release and complete
-   all four package builds before any package publisher runs.
-5. Confirm all four publishers and final signing verification succeed, and the
-   published release contains exactly 18 verified managed assets.
-6. Run the external registry publication workflows separately when required.
+3. Let the release-event workflow validate the published release and complete
+   all four package builds before the publication matrix runs.
+4. Confirm all four publication matrix entries and final signing verification
+   succeed, and the published release contains exactly 18 verified managed assets.
+5. Run the external registry publication workflows separately when required.
 
-If no qualifying CI run exists, or the newest run is incomplete or unsuccessful,
-do not publish packages. Complete or repair ordinary CI for the same commit,
-then use a new website release event referencing the qualified revision; the
-release workflow does not start or poll CI. A workflow rerun alone cannot pick
-up a corrected workflow implementation from a newer revision.
+Ordinary CI remains the regression suite for branch pushes and pull requests,
+but its run history is not a prerequisite for release packaging. Publishing the
+release through the website starts the release workflow; pushing a bare tag
+does not start it.
 
 Workflow reruns use the release revision from the original event. If a workflow
 implementation must change, publish a release event referencing the corrected
@@ -290,9 +290,11 @@ signed GitHub Release.
 
 ## Registry publication dispatch
 
-Registry workflows are separate from the signed GitHub Release workflow and
-are dispatched manually. Test Python packaging or Maven Central credentials
-from a branch:
+The `publish-d.yml`, `publish-java.yml`, and `publish-python.yml` workflows
+serve only manual external registry operations. C GitHub assets are uploaded
+through `release.yml`; there is no separate C publisher workflow or script.
+Registry workflows are dispatched manually. Test Python packaging or Maven
+Central credentials from a branch:
 
 ```sh
 gh workflow run publish-python.yml --ref <branch> -f target=testpypi

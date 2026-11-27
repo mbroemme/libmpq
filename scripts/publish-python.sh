@@ -17,8 +17,6 @@
 
 set -euo pipefail
 
-script_directory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly script_directory
 # Manual TestPyPI smoke test uses the exact published version in a clean venv.
 publish_python_verify_testpypi() {
 	set -euo pipefail
@@ -53,13 +51,9 @@ publish_python_verify_testpypi() {
 
 }
 
-if [[ "${1:-github}" == verify-testpypi ]]; then
-	: "${LIBMPQ_PYTHON_VERSION:?Python version is required}"
-	publish_python_verify_testpypi
-	exit 0
-fi
-[[ "${1:-github}" == github ]] || {
-	echo 'Unknown Python publication mode' >&2
+if [[ "$#" -ne 1 || "${1}" != verify-testpypi ]]; then
+	echo 'Usage: publish-python.sh verify-testpypi' >&2
 	exit 2
-}
-bash "${script_directory}/release.sh" publish python
+fi
+: "${LIBMPQ_PYTHON_VERSION:?Python version is required}"
+publish_python_verify_testpypi

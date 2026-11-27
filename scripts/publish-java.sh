@@ -17,8 +17,6 @@
 
 set -euo pipefail
 
-script_directory="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly script_directory
 # Manual Maven Central publication retains its existing environment and policy.
 publish_java_central() {
 	set -euo pipefail
@@ -61,13 +59,9 @@ publish_java_central() {
 
 }
 
-if [[ "${1:-github}" == central ]]; then
-	: "${LIBMPQ_JAVA_PUBLISH_MODE:?manual publication mode is required}"
-	publish_java_central
-	exit 0
-fi
-[[ "${1:-github}" == github ]] || {
-	echo 'Unknown Java publication mode' >&2
+if [[ "$#" -ne 1 || "${1}" != central ]]; then
+	echo 'Usage: publish-java.sh central' >&2
 	exit 2
-}
-bash "${script_directory}/release.sh" publish java
+fi
+: "${LIBMPQ_JAVA_PUBLISH_MODE:?manual publication mode is required}"
+publish_java_central
