@@ -50,9 +50,12 @@ noinst_LTLIBRARIES = libmpq-fuzz-internal.la
 libmpq_fuzz_internal_la_SOURCES = $(GENERAL_SRCS)
 endif
 
-# Library source files.
-GENERAL_SRCS = \
-	mpq-api.c \
+# Public API implementation.
+API_SRCS = \
+	mpq-api.c
+
+# Private native implementation.
+CORE_SRCS = \
 	mpq-attributes.c \
 	mpq-bet.c \
 	mpq-bit.c \
@@ -84,6 +87,9 @@ GENERAL_SRCS = \
 	mpq-verify.c \
 	mpq-wave.c \
 	mpq-writer.c
+
+# Complete library implementation.
+GENERAL_SRCS = $(API_SRCS) $(CORE_SRCS)
 
 # Only this Makefile owns libmpq_la_OBJECTS. Package those existing objects
 # for the focused test, even when the installed static library is disabled.

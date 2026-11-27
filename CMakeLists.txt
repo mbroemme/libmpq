@@ -15,30 +15,81 @@ endif()
 
 option(BUILD_SHARED_LIBS "Build the shared library" ON)
 
-# Reuse GENERAL_SRCS rather than maintaining a second core source list.
-# Match the entire continued assignment, including its final noncontinued line,
-# so an unexpected Makefile format fails instead of silently omitting sources.
+# Parse the canonical public/private source groups from Autotools. Match each
+# complete continued assignment so a malformed line cannot drop a source.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/Makefile.am" source_text)
 string(REPLACE "\r\n" "\n" source_text "${source_text}")
 
-# Assignment header, zero or more continued sources, then the final source.
-string(CONCAT source_pattern
-    "(^|\n)GENERAL_SRCS[ \t]*=[ \t]*\\\\\n"
-    "([ \t]+mpq-[a-z0-9-]+\\.c[ \t]*\\\\\n)*"
-    "[ \t]+mpq-[a-z0-9-]+\\.c[ \t]*(\n|$)"
-)
-string(REGEX MATCH "${source_pattern}" source_block "${source_text}")
-if(NOT source_block)
-    message(FATAL_ERROR "Cannot parse GENERAL_SRCS in src/Makefile.am")
-endif()
-string(REGEX MATCHALL "mpq-[a-z0-9-]+\\.c" sources "${source_block}")
-if(NOT sources OR NOT "mpq-api.c" IN_LIST sources)
-    message(FATAL_ERROR "Missing or incomplete GENERAL_SRCS in src/Makefile.am")
-endif()
-list(TRANSFORM sources PREPEND "src/")
+function(parse_native_sources group result)
+    string(REGEX MATCHALL "(^|\n)${group}[ \t]*=" assignments "${source_text}")
+    list(LENGTH assignments assignment_count)
+    if(NOT assignment_count EQUAL 1)
+        message(FATAL_ERROR "Expected one ${group} assignment in src/Makefile.am")
+    endif()
 
-# Public wrappers belong only to the library target, not the private objects.
-list(REMOVE_ITEM sources src/mpq-api.c)
+    # A backslash continues every line except the final source entry.
+    string(CONCAT source_pattern
+        "(^|\n)${group}[ \t]*=[ \t]*\\\\\n"
+        "([ \t]+mpq-[a-z0-9-]+\\.c[ \t]*\\\\\n)*"
+        "[ \t]+mpq-[a-z0-9-]+\\.c[ \t]*(\n|$)"
+    )
+    string(REGEX MATCH "${source_pattern}" source_block "${source_text}")
+    if(NOT source_block)
+        message(FATAL_ERROR "Cannot parse ${group} in src/Makefile.am")
+    endif()
+
+    # Reject an indented orphan line after an otherwise valid prefix.
+    string(FIND "${source_text}" "${source_block}" block_position)
+    string(LENGTH "${source_block}" block_length)
+    math(EXPR tail_position "${block_position} + ${block_length}")
+    string(SUBSTRING "${source_text}" ${tail_position} -1 source_tail)
+    if(source_tail MATCHES "^[ \t]+[^ \t\n]")
+        message(FATAL_ERROR "Incomplete ${group} assignment in src/Makefile.am")
+    endif()
+
+    string(REGEX MATCHALL "mpq-[a-z0-9-]+\\.c" entries "${source_block}")
+    set(unique_entries "${entries}")
+    list(REMOVE_DUPLICATES unique_entries)
+    if(NOT entries STREQUAL unique_entries)
+        message(FATAL_ERROR "Duplicate source in ${group}")
+    endif()
+    foreach(entry IN LISTS entries)
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${entry}")
+            message(FATAL_ERROR "Missing native source: src/${entry}")
+        endif()
+    endforeach()
+    list(TRANSFORM entries PREPEND "src/")
+    set(${result} "${entries}" PARENT_SCOPE)
+endfunction()
+
+parse_native_sources(API_SRCS api_sources)
+parse_native_sources(CORE_SRCS core_sources)
+list(LENGTH api_sources api_count)
+if(NOT api_count EQUAL 1)
+    message(FATAL_ERROR "API_SRCS must contain one public implementation source")
+endif()
+
+set(all_sources ${api_sources} ${core_sources})
+set(unique_sources ${all_sources})
+list(REMOVE_DUPLICATES unique_sources)
+if(NOT all_sources STREQUAL unique_sources)
+    message(FATAL_ERROR "API_SRCS and CORE_SRCS overlap")
+endif()
+
+# Inventory validation only: targets still consume the explicit Makefile groups.
+file(GLOB native_files RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}" "src/mpq-*.c")
+list(SORT native_files)
+list(SORT unique_sources)
+if(NOT native_files STREQUAL unique_sources)
+    message(FATAL_ERROR "API_SRCS and CORE_SRCS omit a native source")
+endif()
+
+string(REGEX MATCHALL "(^|\n)GENERAL_SRCS[ \t]*=" general_assignments "${source_text}")
+list(LENGTH general_assignments general_count)
+if(NOT general_count EQUAL 1 OR NOT source_text MATCHES
+    "(^|\n)GENERAL_SRCS[ \t]*=[ \t]*\\$\\(API_SRCS\\)[ \t]+\\$\\(CORE_SRCS\\)[ \t]*(\n|$)")
+    message(FATAL_ERROR "GENERAL_SRCS must combine API_SRCS and CORE_SRCS")
+endif()
 
 # Imported targets carry codec include paths and platform-specific libraries.
 find_package(ZLIB REQUIRED)
@@ -63,7 +114,7 @@ endif()
 
 # Tests reuse these production objects to reach hidden helpers without exporting
 # private APIs or compiling a second implementation with test-only definitions.
-add_library(mpq-core OBJECT ${sources})
+add_library(mpq-core OBJECT ${core_sources})
 set_target_properties(mpq-core PROPERTIES
     POSITION_INDEPENDENT_CODE ON
     C_VISIBILITY_PRESET hidden
@@ -72,7 +123,7 @@ target_include_directories(mpq-core PUBLIC include PRIVATE src)
 target_link_libraries(mpq-core PUBLIC ${codec_libraries})
 
 # VERSION supplies libmpq__version(), as config.h does in the Autotools build.
-add_library(mpq src/mpq-api.c $<TARGET_OBJECTS:mpq-core>)
+add_library(mpq ${api_sources} $<TARGET_OBJECTS:mpq-core>)
 target_include_directories(mpq PUBLIC include PRIVATE src)
 target_compile_definitions(mpq PRIVATE VERSION="${PROJECT_VERSION}")
 
@@ -193,7 +244,7 @@ if(BUILD_TESTING)
     add_executable(test-writer-alloc
         tests/test-mpq-writer-alloc.c
         tests/test-mpq-helper.c
-        src/mpq-api.c
+        ${api_sources}
         $<TARGET_OBJECTS:mpq-fault-alloc>
     )
     target_include_directories(test-writer-alloc PRIVATE include src tests)
