@@ -31,6 +31,7 @@ readonly mpqe_output="${output_root}/mpqe-open"
 readonly encrypted_output="${output_root}/encrypted-archive"
 readonly file_read_output="${output_root}/file-read"
 readonly sector_output="${output_root}/sector-decode"
+readonly ext_table_output="${output_root}/ext-table"
 readonly writer_output="${output_root}/writer-roundtrip"
 readonly pkware_output="${output_root}/pkware-decode"
 readonly huffman_output="${output_root}/huffman-decode"
@@ -52,6 +53,7 @@ mkdir -p \
 	"${encrypted_output}" \
 	"${file_read_output}" \
 	"${sector_output}" \
+	"${ext_table_output}" \
 	"${writer_output}" \
 	"${pkware_output}" \
 	"${huffman_output}" \
@@ -63,6 +65,25 @@ mkdir -p \
 
 cp "${project_root}/tests/fixtures/mpq-v1-features.mpq" "${archive_output}/fixture-v1.mpq"
 cp "${project_root}/tests/fixtures/mpq-v2-features.mpq" "${archive_output}/fixture-v2.mpq"
+cp "${project_root}/tests/fixtures/mpq-v3-features.mpq" "${archive_output}/fixture-v3.mpq"
+cp "${project_root}/tests/fixtures/mpq-v3-features-patch.mpq" "${archive_output}/fixture-v3-patch.mpq"
+cp "${project_root}/tests/fixtures/mpq-v4-features.mpq" "${archive_output}/fixture-v4.mpq"
+cp "${project_root}/tests/fixtures/mpq-v4-features-patch.mpq" "${archive_output}/fixture-v4-patch.mpq"
+
+# Already-decoded synthetic tables reach structural parsers without encryption.
+{
+	printf 'HET\x1a\x01\x00\x00\x00\x25\x00\x00\x00'
+	printf '\x25\x00\x00\x00\x02\x00\x00\x00\x03\x00\x00\x00\x40\x00\x00\x00'
+	printf '\x03\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x02\x00\x00\x00'
+	printf '\x80\x81\x00\x08\x00'
+} > "${ext_table_output}/het"
+{
+	printf 'BET\x1a\x01\x00\x00\x00\x4c\x00\x00\x00'
+	printf '\x4c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00'
+	printf '\x00%.0s' {1..40}
+	printf '\x38\x00\x00\x00\x00\x00\x00\x00\x38\x00\x00\x00'
+	printf '\x00%.0s' {1..8}
+} > "${ext_table_output}/bet"
 
 # Prefix each raw attributes payload with the bounded count/self selector bytes.
 printf '\x00\x00\x64\x00\x00\x00\x00\x00\x00\x00' > "${attributes_output}/empty"
@@ -77,6 +98,17 @@ printf '\x01\x01\x64\x00\x00\x00\x01\x00\x00\x00\x78\x56\x34\x12\x00\x00\x00\x00
 	printf '\xd4\x1d\x8c\xd9\x8f\x00\xb2\x04\xe9\x80\x09\x98\xec\xf8\x42\x7e'
 	printf 'XFRM\x0c\x00\x00\x00COPY'
 } > "${patch_output}/empty-copy"
+
+# Frame the existing abc -> abd BSD0 regression with fixed plaintext MD5 values.
+{
+	printf '\x03\x00abcPTCH\x73\x00\x00\x00\x03\x00\x00\x00\x03\x00\x00\x00'
+	printf 'MD5_\x28\x00\x00\x00'
+	printf '\x90\x01\x50\x98\x3c\xd2\x4f\xb0\xd6\x96\x3f\x7d\x28\xe1\x7f\x72'
+	printf '\x49\x11\xe5\x16\xe5\xaa\x21\xd3\x27\x51\x2e\x0c\x8b\x19\x76\x16'
+	printf 'XFRM\x3b\x00\x00\x00BSD0BSDIFF40\x0c\x00\x00\x00\x00\x00\x00\x00'
+	printf '\x03\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00'
+	printf '\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01'
+} > "${patch_output}/abc-bsd0"
 {
 	printf '\x1c\x00\x00\x00\x00\x00\x00\x80\x00\x00\x00\x00'
 	printf '\x00%.0s' {1..16}
@@ -110,9 +142,11 @@ write_v2_header > "${archive_output}/minimal-v2-empty.mpq"
 write_v1_empty_tables_header > "${archive_output}/v1-empty-tables.mpq"
 write_v1_oversized_tables_header > "${archive_output}/v1-oversized-tables.mpq"
 
-# Seed authenticated MPQE parsing with public v1 and v2 regression streams.
+# Seed authenticated MPQE parsing with public synthetic v1/v2/v3/v4 streams.
 cp "${project_root}/tests/fixtures/mpq-v1-features.mpqe" "${mpqe_output}/fixture-v1.mpqe"
 cp "${project_root}/tests/fixtures/mpq-v2-features.mpqe" "${mpqe_output}/fixture-v2.mpqe"
+cp "${project_root}/tests/fixtures/mpq-v3-features.mpqe" "${mpqe_output}/fixture-v3.mpqe"
+cp "${project_root}/tests/fixtures/mpq-v4-features.mpqe" "${mpqe_output}/fixture-v4.mpqe"
 printf '\x00' > "${mpqe_output}/truncated.mpqe"
 dd if=/dev/zero bs=512 count=1 status=none > "${archive_output}/embedded-v1-header.bin"
 write_v1_header >> "${archive_output}/embedded-v1-header.bin"
@@ -133,6 +167,10 @@ printf '\x01\x0d\x02compressed encrypted writer payload' > "${writer_output}/v2-
 printf '\x01\x20\x02lzma writer payload with repeated bytes LLLLLLLLLLLLLLLLL' > \
 	"${writer_output}/v2-lzma"
 printf '\x00\x14\x03bzip2 single writer payload' > "${writer_output}/v1-bzip2-single"
+printf '\x02\x01\x02compressed v3 writer payload VVVVVVVVVVVVVVVVVVVVVVVVVVVV' > \
+	"${writer_output}/v3-zlib"
+printf '\x06\x20\x02mpqe v3 lzma writer payload LLLLLLLLLLLLLLLLLLLLLLLLLLLL' > \
+	"${writer_output}/v3-mpqe-lzma"
 
 # Select encrypted seed header, hash/block table, and known-key mutation offsets.
 printf '\x00' > "${encrypted_output}/unmodified-seed"

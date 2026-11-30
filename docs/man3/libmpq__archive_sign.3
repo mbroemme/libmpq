@@ -14,7 +14,7 @@
 .\" along with this file; if not, see <https://www.gnu.org/licenses/>.
 .TH LIBMPQ__ARCHIVE_SIGN 3 2026-09-18 "The MoPaQ archive library"
 .SH NAME
-libmpq__archive_sign \- configure weak signing before writer close
+libmpq__archive_sign \- configure archive signing before writer close
 .SH SYNOPSIS
 .nf
 .B #include <libmpq/mpq.h>
@@ -27,10 +27,16 @@ libmpq__archive_sign \- configure weak signing before writer close
 .BI ");"
 .fi
 .SH DESCRIPTION
-Configures \fIarchive\fP, an active MPQ v1 or v2 writer, to generate one
+Configures \fIarchive\fP, an active MPQ writer, to generate one
 \fIsignature_type\fP: \fBLIBMPQ_SIGNATURE_WEAK\fP or
 \fBLIBMPQ_SIGNATURE_STRONG\fP. A file writer must not be active. Each
-type may be configured once; ordinary MPQ archives may use both.
+type may be configured once; ordinary MPQ v1, v2, and v3 archives may use both.
+Weak-signature creation is unsupported for MPQ v4 output with raw-chunk MD5
+enabled and returns \fBLIBMPQ_ERROR_FORMAT\fP without modifying the writer.
+Signing would rewrite an already hashed member. Public v4 creation defaults
+to raw chunks. Call libmpq__archive_raw_chunk_size_set(3) with zero before
+signing to permit weak signatures on plain or MPQE v4 output. Successful
+signing locks raw configuration; rejected requests do not lock it.
 Configuration is non-consuming and copies the caller's
 \fIprivate_key\fP. Final signing occurs when
 \fBlibmpq__archive_close\fP(3) finalizes the archive; reopen it to
@@ -46,12 +52,28 @@ product-specific keys are built in.
 .PP
 Weak signing creates an internal \fB(signature)\fP member and consumes a
 file slot. Strong signing appends an external NGIS trailer using the plain
-SHA-1 archive-range variant. MPQE writers support internal weak signing
-but reject external strong signing because no MPQE transport
-representation is defined for it. Both algorithms are legacy
-compatibility mechanisms, not modern trust primitives.
+SHA-1 archive-range variant. MPQE output supports internal weak signing,
+including v4 when raw chunks are disabled. MPQE output rejects external strong signing regardless of
+version because no MPQE transport representation is defined for it. Both
+algorithms are legacy compatibility mechanisms, not modern trust primitives.
+.SH EXAMPLE
+.nf
+/* archive is a writer with no active member.
+ * Use an eligible archive with v4 raw chunks disabled if applicable.
+ * key is the 64\N'45'byte big\N'45'endian modulus followed by the 64\N'45'byte
+ * private exponent. The caller finalizes or discards its own output. */
+int32_t
+configure_archive_weak_signature(
+    mpq_archive_s *archive, const uint8_t key[128]
+)
+{
+    return libmpq__archive_sign(
+        archive, LIBMPQ_SIGNATURE_WEAK, key, 128
+    );
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP after configuration, or a negative libmpq
+Returns \fB0\fP after configuration, or a negative libmpq
 error. A failed request does not consume the writer handle.
 .SH ERRORS
 NULL archive handles return \fBLIBMPQ_ERROR_EXIST\fP; invalid type,

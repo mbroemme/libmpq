@@ -3,16 +3,21 @@ lib_LTLIBRARIES = libmpq.la
 
 # Keep private implementation headers available to in-tree readers and fuzzers.
 noinst_HEADERS = \
-	mpq-archive.h \
+	mpq-api.h \
 	mpq-attributes.h \
+	mpq-bet.h \
+	mpq-bit.h \
 	mpq-block.h \
 	mpq-compression.h \
 	mpq-crypto.h \
 	mpq-endian.h \
 	mpq-entry.h \
+	mpq-ext-table.h \
+	mpq-ext-table-builder.h \
 	mpq-file.h \
 	mpq-hash.h \
 	mpq-header.h \
+	mpq-het.h \
 	mpq-huffman.h \
 	mpq-md5.h \
 	mpq-mpqe.h \
@@ -45,17 +50,26 @@ noinst_LTLIBRARIES = libmpq-fuzz-internal.la
 libmpq_fuzz_internal_la_SOURCES = $(GENERAL_SRCS)
 endif
 
-# Library source files.
-GENERAL_SRCS = \
-	mpq-api.c \
+# Public API implementation.
+API_SRCS = \
+	mpq-api.c
+
+# Private native implementation.
+CORE_SRCS = \
 	mpq-attributes.c \
+	mpq-bet.c \
+	mpq-bit.c \
 	mpq-block.c \
 	mpq-compression.c \
 	mpq-crypto.c \
 	mpq-endian.c \
+	mpq-entry.c \
+	mpq-ext-table.c \
+	mpq-ext-table-builder.c \
 	mpq-file.c \
 	mpq-hash.c \
 	mpq-header.c \
+	mpq-het.c \
 	mpq-huffman.c \
 	mpq-md5.c \
 	mpq-mpqe.c \
@@ -73,3 +87,13 @@ GENERAL_SRCS = \
 	mpq-verify.c \
 	mpq-wave.c \
 	mpq-writer.c
+
+# Complete library implementation.
+GENERAL_SRCS = $(API_SRCS) $(CORE_SRCS)
+
+# Only this Makefile owns libmpq_la_OBJECTS. Package those existing objects
+# for the focused test, even when the installed static library is disabled.
+libmpq-fault-base.a: $(libmpq_la_OBJECTS)
+	$(LIBTOOL) --mode=link $(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(libmpq_la_OBJECTS)
+check-local: libmpq-fault-base.a
+CLEANFILES = libmpq-fault-base.a

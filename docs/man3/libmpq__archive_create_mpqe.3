@@ -28,11 +28,15 @@ libmpq__archive_create_mpqe \- create an MPQE-wrapped MPQ archive
 .BI ");"
 .fi
 .SH DESCRIPTION
-Creates a new MPQE stream at \fImpqe_filename\fP containing an MPQ v1 or v2
+Creates a new MPQE stream at \fImpqe_filename\fP containing an MPQ
 archive. On success, \fI*mpq_archive\fP is a caller-owned writer handle. The caller
 supplies at least 32 authentication-code bytes. Add members using the
 ordinary writer APIs; \fBlibmpq__archive_close\fP() finalizes the archive,
 encrypts it, and atomically publishes the result on success.
+.PP
+V4 creation defaults to 0x4000-byte raw chunks and generates header, table
+and raw-chunk MD5 before MPQE transport encryption. Configure another size
+with libmpq__archive_raw_chunk_size_set(3) before writing or signing. V4 updates preserve the source raw-chunk size.
 .SS "Creation Options"
 NULL \fIoptions\fP uses the built-in archive-creation defaults.
 Compression defaults to STANDARD. Add
@@ -43,8 +47,8 @@ Set options.attributes to a combination of LIBMPQ_ATTRIBUTE_CRC32,
 LIBMPQ_ATTRIBUTE_FILETIME, LIBMPQ_ATTRIBUTE_MD5, and
 LIBMPQ_ATTRIBUTE_PATCH_BIT. Zero disables generation; any nonzero
 combination creates one (attributes) file and consumes one reserved slot.
-Unknown attribute bits are rejected. Version-100 attributes work in both
-MPQ v1 and v2, independently of the archive format version.
+Unknown attribute bits are rejected. Version-100 attributes work in
+MPQ archives independently of the archive format version.
 .PP
 Capacity includes the attributes entry and listfile if enabled; the internal
 attributes name is reserved. Finalization writes the listfile, attributes,
@@ -53,6 +57,10 @@ FILETIME defaults to zero and patch bits are zero. Use
 \fBlibmpq__writer_timestamp\fP() on an active writer for an explicit
 timestamp. Path addition never imports filesystem timestamps.
 .SS "Temporary Storage and Publication"
+MPQ v3 and v4 use the same transport encryption and mixed HET/BET plus
+classic table layout as ordinary creation. For incomplete-name transaction
+restrictions, see libmpq__update_begin(3).
+.PP
 The normal writer first finalizes a private temporary plaintext MPQ in the
 destination directory, then encrypts it for publication. The plaintext
 temporary file is owner-only; the completed MPQE archive uses normal output
@@ -61,8 +69,30 @@ permissions determined by the caller's umask.
 Existing MPQE archives can be modified transactionally with
 \fBlibmpq__update_begin_mpqe\fP(3). Cleanup is best effort, so a
 crash can leave an owner-only plaintext temporary file behind.
+.SH EXAMPLE
+.nf
+/* Use a scratch path and at least 32 authentication\N'45'code bytes.
+ * Discard any output if this function fails. */
+int32_t
+create_wrapped_sample(const uint8_t *code, size_t code_size)
+{
+    const uint8_t data[] = { 1, 2, 3, 4 };
+    mpq_archive_s *archive = NULL;
+    int32_t status = libmpq__archive_create_mpqe(
+        &archive, "wrapped.mpqe", code, code_size, NULL
+    );
+    if (status != 0)
+        return status;
+
+    status = libmpq__archive_add_data(
+        archive, "data/sample.bin", data, sizeof(data), NULL
+    );
+    int32_t close_status = libmpq__archive_close(archive);
+    return status != 0 ? status : close_status;
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP with a writer handle on success. A valid
+Returns \fB0\fP with a writer handle on success. A valid
 \fI*mpq_archive\fP is NULL on failure, which returns a negative libmpq error.
 .SH ERRORS
 NULL output pointers return \fBLIBMPQ_ERROR_EXIST\fP; missing or short

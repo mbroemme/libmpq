@@ -1,0 +1,108 @@
+.\" Copyright (c) 2003-2026 Maik Broemme <mbroemme@libmpq.org>
+.\"
+.\" This manual is free documentation; you can redistribute it and/or
+.\" modify it under the terms of the GNU Lesser General Public License as
+.\" published by the Free Software Foundation; either version 2.1 of
+.\" the License, or (at your option) any later version.
+.\"
+.\" This manual is distributed in the hope that it will be useful,
+.\" but WITHOUT ANY WARRANTY; without even the implied warranty of
+.\" MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+.\" GNU Lesser General Public License for more details.
+.\"
+.\" You should have received a copy of the GNU Lesser General Public License
+.\" along with this file; if not, see <https://www.gnu.org/licenses/>.
+.TH LIBMPQ__STREAM_OPEN_PATCH_IDENTITY 3 2026-11-19 "The MoPaQ archive library"
+.SH NAME
+libmpq__stream_open_patch_identity \- open an exact patched member stream
+.SH SYNOPSIS
+.nf
+#include <libmpq/mpq.h>
+
+.BI "int32_t libmpq__stream_open_patch_identity("
+.BI "        mpq_archive_s *" "base,"
+.BI "        mpq_archive_s *const *" "patch_archives,"
+.BI "        const char *const *" "patch_prefixes,"
+.BI "        size_t " "patch_count,"
+.BI "        const char *" "filename,"
+.BI "        uint16_t " "locale,"
+.BI "        uint16_t " "platform,"
+.BI "        mpq_stream_s **" "stream"
+.BI ");"
+.fi
+.SH DESCRIPTION
+Open one logical member from a read-only base archive and ordered read-only
+patch archives.
+Select exactly the filename, locale and platform tuple after all layers.
+The tuple (0, 0) selects the neutral identity explicitly. There is no fallback.
+.PP
+Layers apply in array order. A NULL prefix vector or element requests
+namespace inference. An empty prefix selects the root explicitly. A
+nonempty prefix selects that namespace. At zero layers both vectors may be NULL.
+.PP
+The selected member and applicable COPY or BSD0 operations are reconstructed
+and verified synchronously. Required structural and namespace metadata may
+be read. Duplicate matching identities and unresolved provenance are
+rejected. Absent and finally deleted members return LIBMPQ_ERROR_EXIST.
+A zero-length ordinary member produces a valid stream at EOF.
+.PP
+The result owns a private spool, seekable from offset zero through its
+logical size, and retains no input handles or callback resources. Keep the
+inputs valid and synchronize their use during the call. After success,
+the caller may close the input archives. Release a caller-owned callback,
+context and backing storage only after every dependent archive, clone and
+ordinary stream has closed. See \fBlibmpq__archive_open_io\fP(3).
+.PP
+A private temporary spool requires writable scratch storage. Peak scratch
+space depends on the current lower result, next result, and expanded BSD0
+transform when needed. A SINGLE member can still require whole-unit decode
+memory. Close consumes the stream and can report a cleanup failure. Success
+verifies applicable selected payloads within the supported integrity rules.
+Unrelated patched payloads may be unread. Use separate checks for broader
+integrity and signature verification.
+.SH EXAMPLE
+.nf
+/* base and layer are open readers for the base and matching patch.
+ * The caller closes *stream on success and still owns both inputs. */
+int32_t
+open_patched_english_sample(
+    mpq_archive_s *base, mpq_archive_s *layer, mpq_stream_s **stream
+)
+{
+    mpq_archive_s *layers[] = { layer };
+    const char *prefixes[] = { "" }; /* Map the layer from its root. */
+
+    return libmpq__stream_open_patch_identity(
+        base, layers, prefixes, sizeof(layers) / sizeof(layers[0]),
+        "docs/sample.txt", 0x0409, 0, stream
+    );
+}
+.fi
+.SH RETURN VALUE
+Return zero on success or a negative libmpq error. Failure clears a valid
+output slot and never publishes a partial stream.
+.SH ERRORS
+LIBMPQ_ERROR_EXIST indicates missing arguments, an unusable input handle
+or a missing selected member. LIBMPQ_ERROR_SIZE indicates an unrepresentable
+count, length or offset. LIBMPQ_ERROR_FORMAT indicates ambiguous identities,
+invalid namespace or patch data, or a digest mismatch. Missing required key
+evidence can return LIBMPQ_ERROR_DECRYPT. Source, decoding, allocation and
+temporary storage errors propagate at open. Subsequent stream operations
+may report backing storage or seek errors.
+.SH SEE ALSO
+.BR libmpq__stream_open_patch (3),
+.BR libmpq__archive_open_patch (3),
+.BR libmpq__archive_open_io (3),
+.BR libmpq__stream_read (3),
+.BR libmpq__stream_seek (3),
+.BR libmpq__stream_close (3)
+.SH AUTHOR
+The libmpq project is maintained by
+.B Maik Broemme <mbroemme@libmpq.org>.
+.SH REPORTING BUGS
+Report bugs to <https://github.com/mbroemme/libmpq/issues>
+.SH COPYRIGHT
+Copyright 2003-2026 Maik Broemme <mbroemme@libmpq.org>.
+.PP
+libmpq is free software, licensed under the GNU Lesser General Public
+License, version 2.1 or later. See COPYING.LESSER for the full license.

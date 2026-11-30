@@ -8,11 +8,14 @@
  */
 package org.libmpq;
 
+import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.ref.Reference;
 import java.nio.file.Path;
 import java.nio.channels.SeekableByteChannel;
+import java.util.List;
 import java.util.Objects;
 import org.libmpq.ffi.LibmpqNative;
 
@@ -20,8 +23,58 @@ import org.libmpq.ffi.LibmpqNative;
  * A closeable handle for an opened or newly created MPQ archive.  Each
  * instance owns one native archive handle; callers must keep it open while
  * querying or modifying the archive and should use try-with-resources.
+ * String name arguments use strict UTF-8. See {@link MpqName} and
+ * {@link NativePath} for byte-exact name and filesystem arguments.
  */
 public final class Archive implements AutoCloseable {
+
+    /** Checksum coverage; member and archive methods use separate flag domains. */
+    public record VerificationResult(int checked, int unavailable, int mismatches) {}
+
+    /** Verify all archive structural and RAW metadata checks. Use verify() for digital signatures. */
+    public VerificationResult verifyEx() throws LibmpqException {
+        return verifyEx(Mpq.VERIFY_METADATA_ALL);
+    }
+
+    /** Verify the requested archive structural and RAW metadata checks. */
+    public VerificationResult verifyEx(int flags) throws LibmpqException {
+        checkOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment checked = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment unavailable = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment mismatches = arena.allocate(ValueLayout.JAVA_INT);
+            Support.check(LibmpqNative.archiveVerifyEx(handle, flags, checked, unavailable, mismatches));
+            return new VerificationResult(checked.get(ValueLayout.JAVA_INT, 0),
+                unavailable.get(ValueLayout.JAVA_INT, 0), mismatches.get(ValueLayout.JAVA_INT, 0));
+        }
+    }
+
+    public VerificationResult verifyFileResult(int number, int flags) throws LibmpqException {
+        return verifyFileResult(number, flags, null);
+    }
+
+    /** Optional filename provides key context for the selected number, not selection. */
+    public VerificationResult verifyFileResult(int number, int flags, String filename)
+            throws LibmpqException {
+        return verifyFileResultBytes(number, flags, Support.optionalName(filename));
+    }
+
+    /** Byte-exact form of {@link #verifyFileResult(int, int, String)}. */
+    public VerificationResult verifyFileResultBytes(int number, int flags, MpqName filename)
+            throws LibmpqException {
+        checkOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment name = Support.nullableName(arena, filename);
+            MemorySegment checked = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment unavailable = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment mismatches = arena.allocate(ValueLayout.JAVA_INT);
+            Support.check(LibmpqNative.fileVerifyEx(handle, number, name, flags, checked,
+                                                    unavailable, mismatches));
+            return new VerificationResult(checked.get(ValueLayout.JAVA_INT, 0),
+                                          unavailable.get(ValueLayout.JAVA_INT, 0),
+                                          mismatches.get(ValueLayout.JAVA_INT, 0));
+        }
+    }
 
     /** Return weak and strong signature presence bits; malformed storage throws. */
     public int signatures() throws LibmpqException {
@@ -85,23 +138,42 @@ public final class Archive implements AutoCloseable {
         }
     }
 
-    /** Verify all available file checksums and return mismatch bits. */
+    /** Compatibility alias for {@link #verifyFile(int)}. */
     public int verify(int number) throws LibmpqException {
-        return verify(number, Mpq.VERIFY_ALL);
+        return verifyFile(number);
     }
 
-    /** Return mismatches as a subset of flags; clear bits mean matched or unavailable.
-     * File checks require attributes; sector-only checks do not. Errors throw. */
+    /** Compatibility alias for {@link #verifyFile(int, int)}. */
     public int verify(int number, int flags) throws LibmpqException {
+        return verifyFile(number, flags);
+    }
+
+    /** Verify member checksums selected by {@link Mpq#VERIFY_ALL} and return mismatch bits. */
+    public int verifyFile(int fileNumber) throws LibmpqException {
+        return verifyFile(fileNumber, Mpq.VERIFY_ALL);
+    }
+
+    /**
+     * Verify the requested member checksums and return mismatch bits.
+     * Clear bits mean matched or unavailable. Zero flags request no checks.
+     * Use {@link #verifyFileResult(int, int)} for availability information.
+     *
+     * @param fileNumber archive member number
+     * @param verifyFlags member checksum flags
+     * @return mismatches as a subset of the requested flags
+     * @throws LibmpqException if native verification fails, including a logical
+     *         checksum request on an archive without attributes
+     */
+    public int verifyFile(int fileNumber, int verifyFlags) throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment mismatches = arena.allocate(ValueLayout.JAVA_INT);
-            Support.check(LibmpqNative.fileVerify(handle, number, flags, mismatches));
+            Support.check(LibmpqNative.fileVerify(handle, fileNumber, verifyFlags, mismatches));
             return mismatches.get(ValueLayout.JAVA_INT, 0);
         }
     }
 
-    /** Return flags, or empty when absent; malformed attributes are still errors. */
+    /** Return archive-wide stored attribute flags, or empty if absent. Malformed metadata still throws. */
     public java.util.OptionalInt attributes() throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
@@ -113,7 +185,14 @@ public final class Archive implements AutoCloseable {
         }
     }
 
-    /** Return owned stored attributes; availability is represented by result flags. */
+    /**
+     * Return owned stored member attributes without verifying them. Result
+     * flags identify the available fields.
+     * @throws LibmpqException if the query fails, including
+     * {@link Mpq#ERROR_FORMAT} when the member lacks a valid classic block-table
+     * row, even if a BET-only member is readable. A valid classic row without
+     * an applicable attributes file yields {@link Mpq#ERROR_EXIST}.
+     */
     public FileAttributes attributes(int number) throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
@@ -128,6 +207,7 @@ public final class Archive implements AutoCloseable {
     }
     private MemorySegment handle;
     private SourceState sourceState;
+    private SinkState sinkState;
 
     /** Wraps a newly returned native archive handle. */
     private Archive(MemorySegment handle) {
@@ -151,9 +231,14 @@ public final class Archive implements AutoCloseable {
      * @throws LibmpqException if the file cannot be opened or is malformed
      */
     public static Archive open(Path path, long offset) throws LibmpqException {
+        return openBytes(NativePath.of(path), offset);
+    }
+
+    /** Byte-exact form of {@link #open(Path, long)}. */
+    public static Archive openBytes(NativePath path, long offset) throws LibmpqException {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
-            Support.check(LibmpqNative.archiveOpen(output, Support.text(arena, path.toString()), offset));
+            Support.check(LibmpqNative.archiveOpen(output, path.marshal(arena), offset));
             return new Archive(LibmpqNative.getAddress(output));
         }
     }
@@ -195,13 +280,19 @@ public final class Archive implements AutoCloseable {
      */
     public static Archive openMpqe(Path path, byte[] authCode, long offset)
         throws LibmpqException {
+        return openMpqeBytes(NativePath.of(path), authCode, offset);
+    }
+
+    /** Byte-exact form of {@link #openMpqe(Path, byte[], long)}. */
+    public static Archive openMpqeBytes(NativePath path, byte[] authCode, long offset)
+        throws LibmpqException {
         Objects.requireNonNull(path, "path");
         Objects.requireNonNull(authCode, "authCode");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
             MemorySegment authCodeSegment = Support.bytes(arena, authCode);
             Support.check(LibmpqNative.archiveOpenMpqe(
-                output, Support.text(arena, path.toString()), offset, authCodeSegment, authCode.length
+                output, path.marshal(arena), offset, authCodeSegment, authCode.length
             ));
             return new Archive(LibmpqNative.getAddress(output));
         }
@@ -213,13 +304,24 @@ public final class Archive implements AutoCloseable {
         return openSource(source, sourceName, -1);
     }
 
-    /** Open a borrowed seekable channel at a standalone or embedded MPQ offset. */
+    /**
+     * Open a borrowed seekable channel at a standalone or embedded MPQ offset.
+     * Each native request is filled exactly using bounded views of its destination.
+     * The channel must not retain those views. It remains caller-owned and must
+     * stay valid until this archive and its dependent clones and streams close.
+     */
     public static Archive openSource(SeekableByteChannel source, String sourceName, long offset)
+        throws LibmpqException {
+        return openSourceBytes(source, Support.optionalName(sourceName), offset);
+    }
+
+    /** Byte-exact form of {@link #openSource(SeekableByteChannel, String, long)}. */
+    public static Archive openSourceBytes(SeekableByteChannel source, MpqName sourceName, long offset)
         throws LibmpqException {
         SourceState state = new SourceState(source);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
-            MemorySegment name = sourceName == null ? MemorySegment.NULL : Support.text(arena, sourceName);
+            MemorySegment name = Support.nullableName(arena, sourceName);
             Support.check(LibmpqNative.archiveOpenIo(output, MemorySegment.NULL, state.callback(),
                                                      state.size(), offset, name));
             return new Archive(LibmpqNative.getAddress(output), state);
@@ -232,11 +334,17 @@ public final class Archive implements AutoCloseable {
     /** Open a borrowed MPQE seekable channel using the supplied authentication code. */
     public static Archive openMpqeSource(SeekableByteChannel source, byte[] authCode,
                                          String sourceName, long offset) throws LibmpqException {
+        return openMpqeSourceBytes(source, authCode, Support.optionalName(sourceName), offset);
+    }
+
+    /** Byte-exact form of {@link #openMpqeSource(SeekableByteChannel, byte[], String, long)}. */
+    public static Archive openMpqeSourceBytes(SeekableByteChannel source, byte[] authCode,
+                                              MpqName sourceName, long offset) throws LibmpqException {
         Objects.requireNonNull(authCode, "authCode");
         SourceState state = new SourceState(source);
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
-            MemorySegment name = sourceName == null ? MemorySegment.NULL : Support.text(arena, sourceName);
+            MemorySegment name = Support.nullableName(arena, sourceName);
             Support.check(LibmpqNative.archiveOpenMpqeIo(
                 output, MemorySegment.NULL, state.callback(), state.size(), offset,
                 Support.bytes(arena, authCode), authCode.length, name
@@ -259,6 +367,11 @@ public final class Archive implements AutoCloseable {
      * @throws LibmpqException if creation or option validation fails
      */
     public static Archive create(Path path, ArchiveCreateOptions options) throws LibmpqException {
+        return createBytes(NativePath.of(path), options);
+    }
+
+    /** Byte-exact form of {@link #create(Path, ArchiveCreateOptions)}. */
+    public static Archive createBytes(NativePath path, ArchiveCreateOptions options) throws LibmpqException {
         if (options == null) {
             options = ArchiveCreateOptions.defaults();
         }
@@ -269,15 +382,115 @@ public final class Archive implements AutoCloseable {
                                             Support.uint32(options.maxFiles(), "maxFiles"),
                                             Support.uint32(options.sectorSize(), "sectorSize"),
                                             options.flags(), options.attributes());
-            Support.check(LibmpqNative.archiveCreate(output, Support.text(arena, path.toString()),
+            Support.check(LibmpqNative.archiveCreate(output, path.marshal(arena),
                                                       nativeOptions));
             return new Archive(LibmpqNative.getAddress(output));
+        }
+    }
+
+    /**
+     * Creates an archive in a borrowed, initially empty seekable channel.
+     * The channel must supply zero-filled gaps. V4 and signing require readBack.
+     * The caller manages flushing and closing the channel.
+     */
+    public static Archive createSink(SeekableByteChannel sink, boolean readBack, ArchiveCreateOptions options)
+        throws LibmpqException {
+        return createSink(sink, readBack, options, null);
+    }
+
+    /**
+     * Performs the caller's final sink operation during native archive close.
+     * The callback runs synchronously after successful output and must not re-enter
+     * the writer. An ordinary exception makes close report {@link Mpq#ERROR_CLOSE}.
+     * Throw {@link LibmpqCallbackException} to report a specific native error.
+     */
+    @FunctionalInterface
+    public interface FlushCallback {
+        /** Flushes or finalizes application-managed sink state. */
+        void flush() throws IOException;
+    }
+
+    /**
+     * Creates an archive in a borrowed, initially empty seekable channel.
+     * The channel must supply zero-filled gaps. V4 and signing require readBack.
+     * Native close invokes a nonnull flush callback once after the final writes
+     * succeed. The caller retains ownership of the channel.
+     */
+    public static Archive createSink(SeekableByteChannel sink, boolean readBack,
+                                     ArchiveCreateOptions options, FlushCallback flush)
+        throws LibmpqException {
+        return createSinkInternal(sink, readBack, options, null, flush);
+    }
+
+    /** Creates an MPQE transport at close. The borrowed channel needs only write access. */
+    public static Archive
+    createMpqeSink(SeekableByteChannel sink, byte[] authCode, ArchiveCreateOptions options)
+        throws LibmpqException
+    {
+        return createMpqeSink(sink, authCode, options, null);
+    }
+
+    /**
+     * Creates an MPQE transport at close over a borrowed write-only channel.
+     * Native close invokes a nonnull flush callback once after successful transport output.
+     * The caller retains ownership of the channel.
+     */
+    public static Archive createMpqeSink(SeekableByteChannel sink, byte[] authCode,
+                                         ArchiveCreateOptions options, FlushCallback flush)
+        throws LibmpqException {
+        return createSinkInternal(sink, false, options, Objects.requireNonNull(authCode, "authCode"),
+                                  flush);
+    }
+
+    private static Archive createSinkInternal(
+        SeekableByteChannel sink, boolean readBack, ArchiveCreateOptions options, byte[] authCode,
+        FlushCallback flush
+    ) throws LibmpqException
+    {
+        if (options == null) {
+            options = ArchiveCreateOptions.defaults();
+        }
+        Archive archive = new Archive(MemorySegment.NULL);
+        SinkState state = new SinkState(sink, readBack, flush);
+        boolean success = false;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment nativeOptions = arena.allocate(LibmpqNative.ARCHIVE_OPTIONS);
+            LibmpqNative.setArchiveOptions(nativeOptions, options.version(),
+                                            Support.uint32(options.maxFiles(), "maxFiles"),
+                                            Support.uint32(options.sectorSize(), "sectorSize"),
+                                            options.flags(), options.attributes());
+            if (authCode == null) {
+                Support.check(LibmpqNative.archiveCreateIo(
+                    output, MemorySegment.NULL, state.read, state.write, state.flush,
+                    nativeOptions
+                ));
+            } else {
+                Support.check(LibmpqNative.archiveCreateMpqeIo(
+                    output, MemorySegment.NULL, MemorySegment.NULL, state.write, state.flush,
+                    Support.bytes(arena, authCode), authCode.length, nativeOptions
+                ));
+            }
+            archive.handle = LibmpqNative.getAddress(output);
+            archive.sinkState = state;
+            success = true;
+            return archive;
+        } finally {
+            if (!success) {
+                state.release();
+            }
         }
     }
 
     /** Creates a new MPQE-wrapped archive using caller-supplied authentication bytes. */
     public static Archive createMpqe(Path path, byte[] authCode,
                                      ArchiveCreateOptions options) throws LibmpqException {
+        return createMpqeBytes(NativePath.of(path), authCode, options);
+    }
+
+    /** Byte-exact form of {@link #createMpqe(Path, byte[], ArchiveCreateOptions)}. */
+    public static Archive createMpqeBytes(NativePath path, byte[] authCode,
+                                          ArchiveCreateOptions options) throws LibmpqException {
         Objects.requireNonNull(path, "path");
         Objects.requireNonNull(authCode, "authCode");
         if (options == null) {
@@ -291,11 +504,152 @@ public final class Archive implements AutoCloseable {
                                             Support.uint32(options.sectorSize(), "sectorSize"),
                                             options.flags(), options.attributes());
             Support.check(LibmpqNative.archiveCreateMpqe(
-                output, Support.text(arena, path.toString()), Support.bytes(arena, authCode),
+                output, path.marshal(arena), Support.bytes(arena, authCode),
                 authCode.length, nativeOptions
             ));
             return new Archive(LibmpqNative.getAddress(output));
         }
+    }
+
+    /**
+     * Materialize borrowed ordered layers as an independently owned read-only archive.
+     * Pass one prefix per layer when supplying prefixes. A null list or entry
+     * requests inference and an empty string selects root. Keep the inputs alive
+     * during the call. The returned archive retains none of their source state.
+     */
+    public static Archive openPatch(Archive base, List<Archive> patches, List<String> prefixes)
+            throws LibmpqException {
+        return openPatchBytes(base, patches, Support.names(prefixes));
+    }
+
+    /** Byte-exact form of {@link #openPatch(Archive, List<Archive>, List<String>)}. */
+    public static Archive openPatchBytes(Archive base, List<Archive> patches, List<MpqName> prefixes)
+            throws LibmpqException {
+        Objects.requireNonNull(base, "base");
+        PatchInputs inputs = base.patchInputs(patches, prefixes);
+        try (Arena arena = Arena.ofConfined()) {
+            PatchPointers pointers = inputs.marshal(arena);
+            MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
+            Support.check(LibmpqNative.archiveOpenPatch(output, base.handle, pointers.handles(),
+                                                       pointers.prefixes(), inputs.layers().length));
+            MemorySegment result = LibmpqNative.getAddress(output);
+            try {
+                return new Archive(result);
+            } catch (RuntimeException | Error failure) {
+                LibmpqNative.archiveClose(result);
+                throw failure;
+            }
+        } finally {
+            Reference.reachabilityFence(base);
+            Reference.reachabilityFence(inputs);
+        }
+    }
+
+    private PatchInputs patchInputs(List<Archive> patches, List<MpqName> prefixes)
+            throws LibmpqException {
+        Archive[] layers = Objects.requireNonNull(patches, "patches").toArray(Archive[]::new);
+        MpqName[] names = prefixes == null ? null : prefixes.toArray(MpqName[]::new);
+        if (names != null && names.length != layers.length) {
+            throw new IllegalArgumentException("prefix count must match patch count");
+        }
+        checkOpen();
+        for (Archive layer : layers) {
+            Objects.requireNonNull(layer, "patch layer").checkOpen();
+        }
+        return new PatchInputs(layers, names);
+    }
+
+    private record PatchPointers(MemorySegment handles, MemorySegment prefixes) {}
+
+    private record PatchInputs(Archive[] layers, MpqName[] names) {
+        PatchPointers marshal(Arena arena) {
+            MemorySegment handles = layers.length == 0 ? MemorySegment.NULL
+                : arena.allocate(ValueLayout.ADDRESS, layers.length);
+            MemorySegment nativeNames = names == null || names.length == 0 ? MemorySegment.NULL
+                : arena.allocate(ValueLayout.ADDRESS, names.length);
+            for (int i = 0; i < layers.length; i++) {
+                handles.setAtIndex(ValueLayout.ADDRESS, i, layers[i].handle);
+                if (names != null) {
+                    nativeNames.setAtIndex(ValueLayout.ADDRESS, i,
+                        Support.nullableName(arena, names[i]));
+                }
+            }
+            return new PatchPointers(handles, nativeNames);
+        }
+    }
+
+    /**
+     * Open a stream using ordinary lookup in the final patched view.
+     * Prefixes follow {@link #openPatch(Archive, List, List)}. Opening
+     * synchronously reconstructs and verifies the member in private scratch
+     * storage. After success the inputs can close. Stream close releases
+     * the private storage.
+     */
+    public MpqStream openPatchStream(String filename, List<Archive> patches, List<String> prefixes)
+            throws LibmpqException {
+        return openPatchStreamBytes(MpqName.ofUtf8(filename), patches, Support.names(prefixes));
+    }
+
+    /** Byte-exact form of {@link #openPatchStream(String, List<Archive>, List<String>)}. */
+    public MpqStream openPatchStreamBytes(MpqName filename, List<Archive> patches, List<MpqName> prefixes)
+            throws LibmpqException {
+        return openPatchStream(filename, patches, prefixes, false, (short) 0, (short) 0);
+    }
+
+    /**
+     * Open the exact patched filename and tuple, including neutral (0, 0).
+     * No fallback is applied. The detached stream owns its scratch storage.
+     * Prefixes follow {@link #openPatch(Archive, List, List)}.
+     */
+    public MpqStream openPatchStream(String filename, int locale, int platform,
+                                     List<Archive> patches, List<String> prefixes)
+            throws LibmpqException {
+        return openPatchStreamBytes(MpqName.ofUtf8(filename), locale, platform, patches,
+                                    Support.names(prefixes));
+    }
+
+    /** Byte-exact form of {@link #openPatchStream(String, int, int, List<Archive>, List<String>)}. */
+    public MpqStream openPatchStreamBytes(MpqName filename, int locale, int platform,
+                                          List<Archive> patches, List<MpqName> prefixes)
+            throws LibmpqException {
+        return openPatchStream(filename, patches, prefixes, true, identitySelector(locale),
+                               identitySelector(platform));
+    }
+
+    private MpqStream openPatchStream(MpqName filename, List<Archive> patches,
+                                      List<MpqName> prefixes, boolean exact, short locale, short platform)
+            throws LibmpqException {
+        Objects.requireNonNull(filename, "filename");
+        if (filename.isEmpty()) {
+            throw new IllegalArgumentException("filename must be nonempty");
+        }
+        PatchInputs inputs = patchInputs(patches, prefixes);
+        try (Arena arena = Arena.ofConfined()) {
+            PatchPointers pointers = inputs.marshal(arena);
+            MemorySegment out = arena.allocate(ValueLayout.ADDRESS);
+            MemorySegment name = filename.marshal(arena);
+            long count = inputs.layers().length;
+            Support.check(exact
+                ? LibmpqNative.streamOpenPatchIdentity(handle, pointers.handles(), pointers.prefixes(),
+                                                      count, name, locale, platform, out)
+                : LibmpqNative.streamOpenPatch(handle, pointers.handles(), pointers.prefixes(),
+                                              count, name, out));
+            MemorySegment stream = LibmpqNative.getAddress(out);
+            try {
+                return new MpqStream(stream);
+            } catch (RuntimeException | Error failure) {
+                LibmpqNative.streamClose(stream);
+                throw failure;
+            }
+        } finally {
+            Reference.reachabilityFence(this);
+            Reference.reachabilityFence(inputs);
+        }
+    }
+
+    /** Materialize layers using inferred prefixes. */
+    public static Archive openPatch(Archive base, List<Archive> patches) throws LibmpqException {
+        return openPatch(base, patches, null);
     }
 
     /**
@@ -325,7 +679,7 @@ public final class Archive implements AutoCloseable {
         return archiveLong(true);
     }
 
-    /** Returns the archive header offset in its backing file. */
+    /** Returns the archive origin in its backing source, which can be nonzero for embedded MPQs. */
     public long offset() throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
@@ -335,16 +689,31 @@ public final class Archive implements AutoCloseable {
         }
     }
 
+    /** Set the v4 raw policy before member begin, signing or finalization. */
+    public void setRawChunkSize(long size) throws LibmpqException {
+        checkOpen();
+        Support.check(LibmpqNative.archiveSetRawChunkSize(handle, Support.uint32(size, "rawChunkSize")));
+    }
+
+    /** Return configured/loaded raw size, or zero for older generations. */
+    public long getRawChunkSize() throws LibmpqException {
+        checkOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment output = arena.allocate(ValueLayout.JAVA_INT);
+            Support.check(LibmpqNative.archiveGetRawChunkSize(handle, output));
+            return Integer.toUnsignedLong(output.get(ValueLayout.JAVA_INT, 0));
+        }
+    }
+
     /**
-     * Returns the public archive format version, normally one for v1 and two
-     * for v2.  This differs from the zero/one creation selectors in
-     * {@link ArchiveCreateOptions}.
+     * Returns the MPQ generation (1 through 4). Creation uses selectors
+     * 0 through 3 in {@link ArchiveCreateOptions}.
      */
     public long version() throws LibmpqException {
         return archiveUint(false);
     }
 
-    /** Returns the number of public file entries, excluding internal tables. */
+    /** Returns the count of live canonical entries, including stored internal members where present. */
     public long fileCount() throws LibmpqException {
         return archiveUint(true);
     }
@@ -358,28 +727,103 @@ public final class Archive implements AutoCloseable {
         return new ArchiveMetadata(packedSize(), unpackedSize(), offset(), version(), fileCount());
     }
 
+    /** Enumerate stored identities in native slot order; provenance is not a storage flag. */
+    public List<FileIdentity> variants(String name) throws LibmpqException {
+        return variantsBytes(MpqName.ofUtf8(name));
+    }
+
+    /** Byte-exact form of {@link #variants(String)}. */
+    public List<FileIdentity> variantsBytes(MpqName name) throws LibmpqException {
+        checkOpen();
+        var result = new java.util.ArrayList<FileIdentity>();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment encoded = name.marshal(arena);
+            MemorySegment output = arena.allocate(LibmpqNative.FILE_IDENTITY);
+            for (long ordinal = 0; ordinal <= 0xffffffffL; ordinal++) {
+                int status = LibmpqNative.fileIdentity(handle, encoded, (int) ordinal, output);
+                if (status == Mpq.ERROR_EXIST) return List.copyOf(result);
+                Support.check(status);
+                result.add(new FileIdentity(output.get(ValueLayout.JAVA_INT, 0),
+                    output.get(ValueLayout.JAVA_INT, 4), Short.toUnsignedInt(output.get(ValueLayout.JAVA_SHORT, 8)),
+                    Short.toUnsignedInt(output.get(ValueLayout.JAVA_SHORT, 10))));
+            }
+        }
+        throw new IllegalStateException("too many identities");
+    }
+
     /**
-     * Resolves an MPQ filename through the native hash tables.
+     * Select the exact locale/platform tuple using classic and supported
+     * HET/BET identities. A HET/BET-only identity accepts only {@code (0, 0)}.
+     * No selector fallback is applied.
+     */
+    public int fileNumber(String name, int locale, int platform) throws LibmpqException {
+        return fileNumberBytes(MpqName.ofUtf8(name), locale, platform);
+    }
+
+    /** Byte-exact form of {@link #fileNumber(String, int, int)}. */
+    public int fileNumberBytes(MpqName name, int locale, int platform) throws LibmpqException {
+        checkOpen();
+        short l = identitySelector(locale), p = identitySelector(platform);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment output = arena.allocate(ValueLayout.JAVA_INT);
+            Support.check(LibmpqNative.fileNumberFromIdentity(handle, name.marshal(arena), l, p, output));
+            return output.get(ValueLayout.JAVA_INT, 0);
+        }
+    }
+
+    /** Open the exact tuple on an owned clone sharing any caller-owned source. */
+    public MpqStream openStream(String name, int locale, int platform) throws LibmpqException {
+        return openStreamBytes(MpqName.ofUtf8(name), locale, platform);
+    }
+
+    /** Byte-exact form of {@link #openStream(String, int, int)}. */
+    public MpqStream openStreamBytes(MpqName name, int locale, int platform) throws LibmpqException {
+        checkOpen();
+        short l = identitySelector(locale), p = identitySelector(platform);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
+            Support.check(LibmpqNative.streamOpenNameIdentity(handle, name.marshal(arena), l, p, output));
+            return new MpqStream(LibmpqNative.getAddress(output), sourceState);
+        }
+    }
+
+    private static short identitySelector(int value) {
+        if (value < 0 || value > 65535) throw new IllegalArgumentException("identity selector must fit uint16");
+        return (short) value;
+    }
+
+    /**
+     * Resolves an MPQ filename through HET/BET when present, falling back to
+     * classic lookup on a miss.
      *
-     * @param filename exact archive filename, including any path components
+     * @param filename archive filename, including any path components
      * @return zero-based public file number
-     * @throws LibmpqException if the name is absent or the archive is closed
+     * @throws LibmpqException if lookup fails, including an absent name,
+     * malformed metadata, or a closed archive
      */
     public int fileNumber(String filename) throws LibmpqException {
+        return fileNumberBytes(MpqName.ofUtf8(filename));
+    }
+
+    /** Byte-exact form of {@link #fileNumber(String)}. */
+    public int fileNumberBytes(MpqName filename) throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment result = arena.allocate(ValueLayout.JAVA_INT);
-            Support.check(LibmpqNative.fileNumber(handle, Support.text(arena, filename), result));
+            Support.check(LibmpqNative.fileNumber(handle, filename.marshal(arena), result));
             return LibmpqNative.getInt(result);
         }
     }
 
     /**
-     * Resolves precomputed Storm hashes without hashing the filename again.
+     * Resolves precomputed Storm hashes using only the classic hash table.
+     * HET/BET requires the filename to compute a separate hash. Use
+     * {@link #fileNumber(String)} for filename-aware lookup.
      *
      * @param hash three values previously returned by {@link Mpq#fileHash}
      * @return zero-based public file number
-     * @throws LibmpqException if the hash is absent or the archive is closed
+     * @throws LibmpqException if lookup fails, including a missing classic
+     * table, an unmatched hash, or a closed archive
      */
     public int fileNumber(Mpq.StormHash hash) throws LibmpqException {
         checkOpen();
@@ -401,7 +845,7 @@ public final class Archive implements AutoCloseable {
         return fileLong(number, true, false);
     }
 
-    /** Returns one entry's payload offset relative to the archive file. */
+    /** Returns one entry's stored payload offset relative to the start of the MPQ. */
     public long fileOffset(int number) throws LibmpqException {
         return fileLong(number, false, true);
     }
@@ -465,7 +909,98 @@ public final class Archive implements AutoCloseable {
         }
     }
 
-    /** Open an independent incremental logical-member stream by file number. */
+    /**
+     * Reads and verifies a whole member into caller-owned writable native memory.
+     * The destination must hold the expected logical size. Keep it accessible
+     * and unchanged by other threads until this synchronous call returns.
+     * A native error can leave bytes in the destination.
+     *
+     * @return the actual number of decoded bytes
+     */
+    public long readFile(int number, MemorySegment destination) throws LibmpqException {
+        checkOpen();
+        Support.checkNativeBuffer(destination, true);
+        long capacity = destination.byteSize();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment transferred = arena.allocate(ValueLayout.JAVA_LONG);
+            // A zero-length SINGLE block can still use the caller's output address.
+            MemorySegment output = capacity == 0 ? arena.allocate(1) : destination;
+            Support.check(LibmpqNative.fileRead(handle, number, output, capacity, transferred));
+            return Support.transferred(transferred, capacity);
+        }
+    }
+
+    /** Return decoded PTCH size, distinct from the final patched target size. */
+    public long patchPayloadSize(int number) throws LibmpqException {
+        checkOpen();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment size = arena.allocate(ValueLayout.JAVA_LONG);
+            Support.check(LibmpqNative.patchPayloadSize(handle, number, size));
+            return size.get(ValueLayout.JAVA_LONG, 0);
+        }
+    }
+
+    /** Read validated PTCH bytes without applying the patch or including its prefix.
+     * filename may be null when encryption does not need a name-derived key.
+     * The returned array is caller-owned; native errors throw LibmpqException.
+     */
+    public byte[] readPatchPayload(int number, String filename) throws LibmpqException {
+        return readPatchPayloadBytes(number, Support.optionalName(filename));
+    }
+
+    /** Byte-exact form of {@link #readPatchPayload(int, String)}. */
+    public byte[] readPatchPayloadBytes(int number, MpqName filename) throws LibmpqException {
+        long size = patchPayloadSize(number);
+        int capacity = Support.checkedArraySize(size);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment output = arena.allocate(capacity == 0 ? 1 : capacity, 1);
+            MemorySegment transferred = arena.allocate(ValueLayout.JAVA_LONG);
+            Support.check(LibmpqNative.patchPayloadRead(handle, number,
+                    Support.nullableName(arena, filename),
+                    capacity == 0 ? MemorySegment.NULL : output, size, transferred));
+            long count = transferred.get(ValueLayout.JAVA_LONG, 0);
+            if (count < 0 || count > size) {
+                throw new IllegalArgumentException("Invalid native PTCH byte count");
+            }
+            byte[] result = new byte[Support.checkedArraySize(count)];
+            Support.copyTo(output, result);
+            return result;
+        }
+    }
+
+    /**
+     * Reads validated decoded PTCH bytes into writable native memory and
+     * returns the transferred length. The optional filename supplies key
+     * context. Use {@link #patchPayloadSize(int)} for the destination size.
+     */
+    public long readPatchPayload(int number, String filename, MemorySegment destination)
+            throws LibmpqException {
+        return readPatchPayloadBytes(number, Support.optionalName(filename), destination);
+    }
+
+    /**
+     * Byte-exact form of {@link #readPatchPayload(int, String, MemorySegment)}.
+     * The destination is borrowed for the synchronous call.
+     */
+    public long readPatchPayloadBytes(int number, MpqName filename, MemorySegment destination)
+            throws LibmpqException {
+        checkOpen();
+        Support.checkNativeBuffer(destination, true);
+        long capacity = destination.byteSize();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment transferred = arena.allocate(ValueLayout.JAVA_LONG);
+            Support.check(LibmpqNative.patchPayloadRead(handle, number,
+                    Support.nullableName(arena, filename), destination, capacity, transferred));
+            return Support.transferred(transferred, capacity);
+        }
+    }
+
+    /** Read a payload that does not require an explicit encryption filename. */
+    public byte[] readPatchPayload(int number) throws LibmpqException {
+        return readPatchPayload(number, null);
+    }
+
+    /** Open by file number on an owned clone sharing any caller-owned source. */
     public MpqStream openStream(int number) throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
@@ -475,12 +1010,17 @@ public final class Archive implements AutoCloseable {
         }
     }
 
-    /** Open an independent incremental logical-member stream by plaintext filename. */
+    /** Open by ordinary filename lookup with the source lifetime of {@link #openStream(int)}. */
     public MpqStream openStream(String name) throws LibmpqException {
+        return openStreamBytes(MpqName.ofUtf8(name));
+    }
+
+    /** Byte-exact form of {@link #openStream(String)}. */
+    public MpqStream openStreamBytes(MpqName name) throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
-            Support.check(LibmpqNative.streamOpenName(handle, Support.text(arena, name), output));
+            Support.check(LibmpqNative.streamOpenName(handle, name.marshal(arena), output));
             return new MpqStream(LibmpqNative.getAddress(output), sourceState);
         }
     }
@@ -505,8 +1045,13 @@ public final class Archive implements AutoCloseable {
         }
     }
 
-    /** Return one block's unpacked size. */
+    /** Compatibility alias for {@link #blockSizeUnpacked(int, int)}. */
     public long blockSize(int number, int block) throws LibmpqException {
+        return blockSizeUnpacked(number, block);
+    }
+
+    /** Returns the expected logical size of one block from metadata. */
+    public long blockSizeUnpacked(int number, int block) throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment result = arena.allocate(ValueLayout.JAVA_LONG);
@@ -515,19 +1060,55 @@ public final class Archive implements AutoCloseable {
         }
     }
 
-    /** Reads one decoded sector; native code manages the offset cache. */
+    /**
+     * Returns the bytes actually decoded for one block. The array can be
+     * shorter than the expected logical size from {@link #blockSizeUnpacked(int, int)}.
+     * Use {@link #blockSizePacked(int, int)} for the stored size.
+     */
     public byte[] readBlock(int number, int block) throws LibmpqException {
         checkOpen();
         try (Arena arena = Arena.ofConfined()) {
-            long size = blockSize(number, block);
+            long size = blockSizeUnpacked(number, block);
             byte[] result = new byte[Support.checkedArraySize(size)];
             MemorySegment output = arena.allocate(result.length == 0 ? 1 : result.length, 1);
             MemorySegment transferred = arena.allocate(ValueLayout.JAVA_LONG);
             Support.check(LibmpqNative.blockRead(handle, number, block,
                                                  result.length == 0 ? MemorySegment.NULL : output,
                                                  size, transferred));
+            long count = LibmpqNative.getLong(transferred);
+            if (count < 0 || count > result.length) {
+                throw new IllegalArgumentException("Invalid native block byte count");
+            }
+            if (count != result.length) {
+                result = new byte[(int) count];
+            }
             Support.copyTo(output, result);
             return result;
+        }
+    }
+
+    /**
+     * Decodes one block into caller-owned writable native memory. Capacity must
+     * cover the expected unpacked size, and native block and decoder limits apply.
+     * The segment must stay alive and free from concurrent access until return.
+     * This operation uses block decoding without implicit checksum verification.
+     *
+     * @param number public file number
+     * @param block block index within the member
+     * @param destination destination segment, including a zero-length segment for an empty block
+     * @return actual decoded byte count, which can be smaller than the expected size
+     * @throws LibmpqException if native block reading fails
+     */
+    public long readBlock(int number, int block, MemorySegment destination) throws LibmpqException {
+        checkOpen();
+        Support.checkNativeBuffer(destination, true);
+        long capacity = destination.byteSize();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment transferred = arena.allocate(ValueLayout.JAVA_LONG);
+            // The empty SINGLE decoder can still use a non-null output address.
+            MemorySegment output = destination.address() == 0 ? arena.allocate(1) : destination;
+            Support.check(LibmpqNative.blockRead(handle, number, block, output, capacity, transferred));
+            return Support.transferred(transferred, capacity);
         }
     }
 
@@ -541,14 +1122,78 @@ public final class Archive implements AutoCloseable {
      * @param options storage options, or {@code null} for raw storage
      */
     public void add(String name, byte[] data, FileOptions options) throws LibmpqException {
+        addBytes(MpqName.ofUtf8(name), data, options);
+    }
+
+    /** Byte-exact form of {@link #add(String, byte[], FileOptions)}. */
+    public void addBytes(MpqName name, byte[] data, FileOptions options) throws LibmpqException {
         checkOpen();
         if (options == null) {
             options = FileOptions.raw();
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment nativeOptions = fileOptions(arena, options);
-            Support.check(LibmpqNative.archiveAddData(handle, Support.text(arena, name),
+            Support.check(LibmpqNative.archiveAddData(handle, name.marshal(arena),
                                                 Support.bytes(arena, data), data.length, nativeOptions));
+        }
+    }
+
+    /**
+     * Adds a complete member from a Java array.
+     * {@link #add(String, byte[], FileOptions)} is the compatibility alias.
+     *
+     * @param name archive filename
+     * @param data logical file bytes
+     * @param options storage options, or {@code null} for raw storage
+     * @throws LibmpqException if native writing fails
+     */
+    public void addData(String name, byte[] data, FileOptions options) throws LibmpqException {
+        add(name, data, options);
+    }
+
+    /**
+     * Adds a complete member from an array with a byte-exact filename.
+     * {@link #addBytes(MpqName, byte[], FileOptions)} is the compatibility alias.
+     *
+     * @param name byte-exact archive filename
+     * @param data logical file bytes
+     * @param options storage options, or {@code null} for raw storage
+     * @throws LibmpqException if native writing fails
+     */
+    public void addDataBytes(MpqName name, byte[] data, FileOptions options) throws LibmpqException {
+        addBytes(name, data, options);
+    }
+
+    /**
+     * Adds a complete member in one native call from caller-owned native memory.
+     * Empty and read-only input segments are supported. Keep the segment alive
+     * and unchanged until return. Native member and archive size limits apply.
+     *
+     * @param name archive filename
+     * @param data native segment containing the logical file bytes
+     * @param options storage options, or {@code null} for raw storage
+     * @throws LibmpqException if native writing fails
+     */
+    public void addDataSegment(String name, MemorySegment data, FileOptions options) throws LibmpqException {
+        addDataSegmentBytes(MpqName.ofUtf8(name), data, options);
+    }
+
+    /**
+     * Byte-exact form of {@link #addDataSegment(String, MemorySegment, FileOptions)}.
+     *
+     * @param name byte-exact archive filename
+     * @param data native segment containing the logical file bytes
+     * @param options storage options, or {@code null} for raw storage
+     * @throws LibmpqException if native writing fails
+     */
+    public void addDataSegmentBytes(MpqName name, MemorySegment data, FileOptions options)
+            throws LibmpqException {
+        checkOpen();
+        Support.checkNativeBuffer(data, false);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment nativeOptions = fileOptions(arena, options == null ? FileOptions.raw() : options);
+            Support.check(LibmpqNative.archiveAddData(handle, name.marshal(arena),
+                    data, data.byteSize(), nativeOptions));
         }
     }
 
@@ -561,13 +1206,18 @@ public final class Archive implements AutoCloseable {
      * @param options storage options, or {@code null} for raw storage
      */
     public void addPath(String name, Path source, FileOptions options) throws LibmpqException {
+        addPathBytes(MpqName.ofUtf8(name), NativePath.of(source), options);
+    }
+
+    /** Byte-exact form of {@link #addPath(String, Path, FileOptions)}. */
+    public void addPathBytes(MpqName name, NativePath source, FileOptions options) throws LibmpqException {
         checkOpen();
         if (options == null) {
             options = FileOptions.raw();
         }
         try (Arena arena = Arena.ofConfined()) {
-            Support.check(LibmpqNative.archiveAddPath(handle, Support.text(arena, name),
-                                                   Support.text(arena, source.toString()),
+            Support.check(LibmpqNative.archiveAddPath(handle, name.marshal(arena),
+                                                   source.marshal(arena),
                                                    fileOptions(arena, options)));
         }
     }
@@ -583,6 +1233,11 @@ public final class Archive implements AutoCloseable {
      * @return a closeable writer for the new entry
      */
     public MpqFileWriter begin(String name, long size, FileOptions options) throws LibmpqException {
+        return beginBytes(MpqName.ofUtf8(name), size, options);
+    }
+
+    /** Byte-exact form of {@link #begin(String, long, FileOptions)}. */
+    public MpqFileWriter beginBytes(MpqName name, long size, FileOptions options) throws LibmpqException {
         checkOpen();
         if (size < 0) {
             throw new IllegalArgumentException("size must not be negative");
@@ -592,9 +1247,9 @@ public final class Archive implements AutoCloseable {
         }
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment output = arena.allocate(ValueLayout.ADDRESS);
-            Support.check(LibmpqNative.writerBegin(handle, Support.text(arena, name), size,
+            Support.check(LibmpqNative.writerBegin(handle, name.marshal(arena), size,
                                                   fileOptions(arena, options), output));
-            return new MpqFileWriter(LibmpqNative.getAddress(output), size);
+            return new MpqFileWriter(this, LibmpqNative.getAddress(output), size);
         }
     }
 
@@ -612,11 +1267,19 @@ public final class Archive implements AutoCloseable {
         try {
             Support.check(LibmpqNative.archiveClose(current));
         } finally {
+            if (sinkState != null) {
+                sinkState.release();
+                sinkState = null;
+            }
             if (sourceState != null) {
                 sourceState.release();
                 sourceState = null;
             }
         }
+    }
+
+    boolean isOpenForWriter() {
+        return handle != null && !handle.equals(MemorySegment.NULL);
     }
 
     /** Returns the live native handle for package-private writer operations. */

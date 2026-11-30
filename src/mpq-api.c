@@ -28,12 +28,13 @@
 
 #include <libmpq/mpq.h>
 
-#include "mpq-archive.h"
+#include "mpq-api.h"
 #include "mpq-attributes.h"
 #include "mpq-block.h"
 #include "mpq-compression.h"
 #include "mpq-crypto.h"
 #include "mpq-endian.h"
+#include "mpq-patch-reader.h"
 #include "mpq-patch-writer.h"
 #include "mpq-reader.h"
 #include "mpq-rsa.h"
@@ -52,10 +53,10 @@
  * C99-compatible compile-time checks of native public value layouts.
  * These describe host-side structs, not the little-endian disk format.
  */
-#define LIBMPQ_ABI_SIZE(type, bytes)                                                               \
+#define LIBMPQ_ABI_SIZE(type, bytes) \
     typedef char type##_size_check[sizeof(type) == (bytes) ? 1 : -1]
-#define LIBMPQ_ABI_FIELD(type, field, offset, bytes)                                               \
-    typedef char type##_##field##_layout_check                                                     \
+#define LIBMPQ_ABI_FIELD(type, field, offset, bytes) \
+    typedef char type##_##field##_layout_check       \
         [offsetof(type, field) == (offset) && sizeof(((type *)0)->field) == (bytes) ? 1 : -1]
 
 LIBMPQ_ABI_SIZE(mpq_archive_create_options_s, 20);
@@ -64,6 +65,13 @@ LIBMPQ_ABI_FIELD(mpq_archive_create_options_s, max_files, 4, 4);
 LIBMPQ_ABI_FIELD(mpq_archive_create_options_s, sector_size, 8, 4);
 LIBMPQ_ABI_FIELD(mpq_archive_create_options_s, flags, 12, 4);
 LIBMPQ_ABI_FIELD(mpq_archive_create_options_s, attributes, 16, 4);
+
+LIBMPQ_ABI_SIZE(mpq_file_identity_s, 16);
+LIBMPQ_ABI_FIELD(mpq_file_identity_s, file_number, 0, 4);
+LIBMPQ_ABI_FIELD(mpq_file_identity_s, flags, 4, 4);
+LIBMPQ_ABI_FIELD(mpq_file_identity_s, locale, 8, 2);
+LIBMPQ_ABI_FIELD(mpq_file_identity_s, platform, 10, 2);
+LIBMPQ_ABI_FIELD(mpq_file_identity_s, reserved, 12, 4);
 
 LIBMPQ_ABI_SIZE(mpq_file_options_s, 16);
 LIBMPQ_ABI_FIELD(mpq_file_options_s, flags, 0, 4);
@@ -134,6 +142,16 @@ libmpq__archive_verify(
     return libmpq__signature_verify(archive, flags, key, key_size, mismatches);
 }
 
+/* Metadata coverage is independent of digital signature verification. */
+int32_t
+libmpq__archive_verify_ex(
+    mpq_archive_s *archive, uint32_t flags, uint32_t *checked, uint32_t *unavailable,
+    uint32_t *mismatches
+)
+{
+    return libmpq__verify_archive_ex(archive, flags, checked, unavailable, mismatches);
+}
+
 int32_t
 libmpq__archive_sign(mpq_archive_s *archive, uint32_t type, const uint8_t *key, size_t key_size)
 {
@@ -177,10 +195,17 @@ libmpq__file_attributes(mpq_archive_s *archive, uint32_t number, mpq_file_attrib
         return LIBMPQ_ERROR_NOT_INITIALIZED;
     if (libmpq__reader_validate_file_number(archive, number) != 0)
         return LIBMPQ_ERROR_EXIST;
+    if ((archive->mpq_entry[archive->mpq_map[number].entry_index].source_mask &
+         LIBMPQ_ENTRY_SOURCE_CLASSIC) == 0 ||
+        archive->mpq_entry[archive->mpq_map[number].entry_index].classic_source_index >=
+            archive->mpq_header.block_table_count)
+        return LIBMPQ_ERROR_FORMAT;
     result = libmpq__archive_attributes(archive, &flags);
     if (result == 0)
         libmpq__attributes_get(
-            archive->attributes, archive->mpq_map[number].block_table_indices, attributes
+            archive->attributes,
+            archive->mpq_entry[archive->mpq_map[number].entry_index].classic_source_index,
+            attributes
         );
     return result;
 }
@@ -192,6 +217,17 @@ libmpq__file_verify(
 )
 {
     return libmpq__verify_file(archive, file_number, verify_flags, mismatches);
+}
+
+int32_t
+libmpq__file_verify_ex(
+    mpq_archive_s *archive, uint32_t file_number, const char *filename, uint32_t verify_flags,
+    uint32_t *checked, uint32_t *unavailable, uint32_t *mismatches
+)
+{
+    return libmpq__verify_file_ex(
+        archive, file_number, filename, verify_flags, checked, unavailable, mismatches, malloc
+    );
 }
 
 /* Explicitly verify one sector and return its stored checksum. */
@@ -222,14 +258,14 @@ libmpq__writer_timestamp(mpq_writer_s *writer, uint64_t filetime)
 const char *
 libmpq__strerror(int32_t return_code)
 {
+    uint32_t index = 0u - (uint32_t)return_code;
 
     /* Only negative libmpq error codes and zero are valid table indexes. */
-    if (-return_code < 0 ||
-        (size_t)-return_code >= sizeof(libmpq_error_strings) / sizeof(libmpq_error_strings[0]))
+    if (return_code > 0 || index >= sizeof(libmpq_error_strings) / sizeof(libmpq_error_strings[0]))
         return NULL;
 
     /* Return the static string owned by the library. */
-    return libmpq_error_strings[-return_code];
+    return libmpq_error_strings[index];
 }
 
 /*
@@ -243,6 +279,29 @@ libmpq__archive_create(
 )
 {
     return libmpq__writer_archive_create(out, path, options);
+}
+
+/* Create a fresh MPQ through the shared writer using caller-owned I/O. */
+int32_t
+libmpq__archive_create_io(
+    mpq_archive_s **archive, void *context, libmpq_read_at_fn read_at, libmpq_write_at_fn write_at,
+    libmpq_flush_fn flush, const mpq_archive_create_options_s *options
+)
+{
+    return libmpq__writer_archive_create_io(archive, context, read_at, write_at, flush, options);
+}
+
+/* Transform the private MPQ stage into borrowed output during close. */
+int32_t
+libmpq__archive_create_mpqe_io(
+    mpq_archive_s **archive, void *context, libmpq_read_at_fn read_at, libmpq_write_at_fn write_at,
+    libmpq_flush_fn flush, const uint8_t *code, size_t code_size,
+    const mpq_archive_create_options_s *options
+)
+{
+    return libmpq__writer_archive_create_mpqe_io(
+        archive, context, read_at, write_at, flush, code, code_size, options
+    );
 }
 
 /* Create an MPQE-wrapped archive through the normal writer and private final transform. */
@@ -287,6 +346,26 @@ libmpq__update_begin_mpqe(
 }
 
 int32_t
+libmpq__update_add_data(
+    mpq_update_s *update, const char *filename, const uint8_t *data, libmpq__off_t size,
+    const mpq_file_options_s *options
+)
+{
+    return libmpq__update_transaction_add(update, filename, data, size, NULL, options);
+}
+
+int32_t
+libmpq__update_add_path(
+    mpq_update_s *update, const char *filename, const char *source_path,
+    const mpq_file_options_s *options
+)
+{
+    if (source_path == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    return libmpq__update_transaction_add(update, filename, NULL, 0, source_path, options);
+}
+
+int32_t
 libmpq__update_replace_data(
     mpq_update_s *update, const char *filename, const uint8_t *data, libmpq__off_t size,
     const mpq_file_options_s *options
@@ -295,13 +374,65 @@ libmpq__update_replace_data(
     return libmpq__update_transaction_replace(update, filename, data, size, NULL, options);
 }
 
+/* Select only the explicitly requested identity, without fallback. */
+int32_t
+libmpq__update_replace_data_identity(
+    mpq_update_s *update, const char *name, uint16_t locale, uint16_t platform, const uint8_t *data,
+    libmpq__off_t size, const mpq_file_options_s *options
+)
+{
+    return libmpq__update_transaction_replace_identity(
+        update, name, locale, platform, data, size, NULL, options
+    );
+}
+
 int32_t
 libmpq__update_replace_path(
     mpq_update_s *update, const char *filename, const char *source_path,
     const mpq_file_options_s *options
 )
 {
+    if (source_path == NULL)
+        return LIBMPQ_ERROR_EXIST;
     return libmpq__update_transaction_replace(update, filename, NULL, 0, source_path, options);
+}
+
+/* Select only the explicitly requested identity, without fallback. */
+int32_t
+libmpq__update_replace_path_identity(
+    mpq_update_s *update, const char *name, uint16_t locale, uint16_t platform, const char *path,
+    const mpq_file_options_s *options
+)
+{
+    if (path == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    return libmpq__update_transaction_replace_identity(
+        update, name, locale, platform, NULL, 0, path, options
+    );
+}
+
+/* Use the same first-hit lookup as ordinary replacement. */
+int32_t
+libmpq__update_replace_ranges(
+    mpq_update_s *update, const char *filename, const mpq_update_replace_range_s *ranges,
+    size_t range_count
+)
+{
+    return libmpq__update_transaction_replace_ranges(
+        update, filename, 0, 0, 0, ranges, range_count
+    );
+}
+
+/* Select an exact locale/platform tuple before applying the same range engine. */
+int32_t
+libmpq__update_replace_ranges_identity(
+    mpq_update_s *update, const char *filename, uint16_t locale, uint16_t platform,
+    const mpq_update_replace_range_s *ranges, size_t range_count
+)
+{
+    return libmpq__update_transaction_replace_ranges(
+        update, filename, 1, locale, platform, ranges, range_count
+    );
 }
 
 int32_t
@@ -310,10 +441,63 @@ libmpq__update_remove(mpq_update_s *update, const char *filename)
     return libmpq__update_transaction_remove(update, filename);
 }
 
+/* Select only the explicitly requested identity, without fallback. */
+int32_t
+libmpq__update_remove_identity(
+    mpq_update_s *update, const char *name, uint16_t locale, uint16_t platform
+)
+{
+    return libmpq__update_transaction_remove_identity(update, name, locale, platform);
+}
+
 int32_t
 libmpq__update_rename(mpq_update_s *update, const char *old_filename, const char *new_filename)
 {
     return libmpq__update_transaction_rename(update, old_filename, new_filename);
+}
+
+/* Select only the explicitly requested identity, without fallback. */
+int32_t
+libmpq__update_rename_identity(
+    mpq_update_s *update, const char *name, const char *new_name, uint16_t locale, uint16_t platform
+)
+{
+    return libmpq__update_transaction_rename_identity(update, name, new_name, locale, platform);
+}
+
+/* Sign the current private stage; commit remains the only publication operation. */
+int32_t
+libmpq__update_sign(mpq_update_s *update, uint32_t type, const uint8_t *key, size_t key_size)
+{
+    return libmpq__update_transaction_sign(update, type, key, key_size);
+}
+
+/* Change an existing row timestamp without changing its stored payload. */
+int32_t
+libmpq__update_timestamp(mpq_update_s *update, const char *filename, uint64_t filetime)
+{
+    return libmpq__update_transaction_timestamp(update, filename, filetime, 0, 0, 0);
+}
+
+int32_t
+libmpq__update_timestamp_identity(
+    mpq_update_s *update, const char *filename, uint16_t locale, uint16_t platform,
+    uint64_t filetime
+)
+{
+    return libmpq__update_transaction_timestamp(update, filename, filetime, 1, locale, platform);
+}
+
+/* Change only an exact staged identity's locale/platform tuple. */
+int32_t
+libmpq__update_change_identity(
+    mpq_update_s *update, const char *filename, uint16_t old_locale, uint16_t old_platform,
+    uint16_t new_locale, uint16_t new_platform
+)
+{
+    return libmpq__update_transaction_change_identity(
+        update, filename, old_locale, old_platform, new_locale, new_platform
+    );
 }
 
 int32_t
@@ -350,6 +534,24 @@ libmpq__patch_begin(mpq_patch_s **patch, const char *base_archive, const char *o
     return libmpq__patch_writer_begin(patch, base_archive, output_patch);
 }
 
+/* Keep public payload entry points in the Windows DLL-exporting translation unit. */
+int32_t
+libmpq__patch_payload_size(mpq_archive_s *archive, uint32_t file_number, libmpq__off_t *size)
+{
+    return libmpq__patch_reader_payload_size(archive, file_number, size);
+}
+
+int32_t
+libmpq__patch_payload_read(
+    mpq_archive_s *archive, uint32_t file_number, const char *filename, uint8_t *buffer,
+    libmpq__off_t capacity, libmpq__off_t *transferred
+)
+{
+    return libmpq__patch_reader_payload_read(
+        archive, file_number, filename, buffer, capacity, transferred
+    );
+}
+
 int32_t
 libmpq__patch_begin_mpqe(
     mpq_patch_s **patch, const char *base_archive, const char *output_patch,
@@ -361,12 +563,43 @@ libmpq__patch_begin_mpqe(
     );
 }
 
+/* Query the patch's owned writer without exposing its private archive. */
+int32_t
+libmpq__patch_raw_chunk_size_get(mpq_patch_s *patch, uint32_t *raw_chunk_size)
+{
+    return libmpq__patch_writer_get_raw_chunk_size(patch, raw_chunk_size);
+}
+
+int32_t
+libmpq__patch_raw_chunk_size_set(mpq_patch_s *patch, uint32_t raw_chunk_size)
+{
+    return libmpq__patch_writer_set_raw_chunk_size(patch, raw_chunk_size);
+}
+
 int32_t
 libmpq__patch_sign(
     mpq_patch_s *patch, uint32_t signature_type, const uint8_t *private_key, size_t private_key_size
 )
 {
     return libmpq__patch_writer_sign(patch, signature_type, private_key, private_key_size);
+}
+
+int32_t
+libmpq__patch_add_data(
+    mpq_patch_s *patch, const char *filename, const uint8_t *data, libmpq__off_t size,
+    const mpq_file_options_s *options
+)
+{
+    return libmpq__patch_writer_add(patch, filename, data, size, options);
+}
+
+int32_t
+libmpq__patch_add_path(
+    mpq_patch_s *patch, const char *filename, const char *source_path,
+    const mpq_file_options_s *options
+)
+{
+    return libmpq__patch_writer_add_path(patch, filename, source_path, options);
 }
 
 int32_t
@@ -517,6 +750,40 @@ libmpq__archive_open_mpqe_io(
     );
 }
 
+/* Share the same private policy for ordinary and patch archive creation. */
+int32_t
+libmpq__archive_raw_chunk_size_set(mpq_archive_s *archive, uint32_t raw_chunk_size)
+{
+    return libmpq__writer_set_raw_chunk_size(archive, raw_chunk_size);
+}
+
+int32_t
+libmpq__archive_raw_chunk_size_get(mpq_archive_s *archive, uint32_t *raw_chunk_size)
+{
+    if (raw_chunk_size == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    *raw_chunk_size = 0;
+    if (archive == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    if (archive->mpq_header.version > LIBMPQ_ARCHIVE_VERSION_4)
+        return LIBMPQ_ERROR_FORMAT;
+    if (archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4)
+        *raw_chunk_size = archive->mpq_header_v4.raw_chunk_size;
+    return 0;
+}
+
+/* Compose already-open inputs without extending their source lifetimes. */
+int32_t
+libmpq__archive_open_patch(
+    mpq_archive_s **archive, mpq_archive_s *base, mpq_archive_s *const *patch_archives,
+    const char *const *patch_prefixes, size_t patch_count
+)
+{
+    return libmpq__patch_reader_open_archives(
+        archive, base, patch_archives, patch_prefixes, patch_count
+    );
+}
+
 /*
  * Reopen an archive with independent file I/O, metadata, and lazy caches.
  * Cloning rejects writer handles and verifies a path-backed source still
@@ -559,6 +826,7 @@ libmpq__archive_close(mpq_archive_s *mpq_archive)
         if (mpq_archive->fp != NULL && fclose(mpq_archive->fp) < 0 && result == 0)
             result = LIBMPQ_ERROR_CLOSE;
         libmpq__writer_mpqe_cleanup(mpq_archive);
+        free(mpq_archive->write_io);
         libmpq__rsa_clear(
             mpq_archive->write_signature_key, sizeof(mpq_archive->write_signature_key)
         );
@@ -567,11 +835,14 @@ libmpq__archive_close(mpq_archive_s *mpq_archive)
         );
         for (i = 0; i < mpq_archive->write_capacity; i++)
             free(mpq_archive->write_names ? mpq_archive->write_names[i] : NULL);
+        libmpq__writer_identity_free(mpq_archive);
         free(mpq_archive->write_names);
         free(mpq_archive->write_locales);
         free(mpq_archive->write_platforms);
         libmpq__attributes_free(mpq_archive);
         free(mpq_archive->mpq_hash);
+        free(mpq_archive->mpq_entry);
+        free(mpq_archive->classic_entry_indices);
         free(mpq_archive->mpq_block);
         free(mpq_archive->mpq_block_ex);
         free(mpq_archive->filename);
@@ -583,7 +854,7 @@ libmpq__archive_close(mpq_archive_s *mpq_archive)
 
     result = libmpq__source_close(mpq_archive->source);
 
-    for (i = 0; i < mpq_archive->mpq_header.block_table_count; i++) {
+    for (i = 0; i < mpq_archive->entry_count; i++) {
         if (mpq_archive->mpq_file[i] != NULL) {
             free(mpq_archive->mpq_file[i]->packed_offset);
             free(mpq_archive->mpq_file[i]);
@@ -591,9 +862,15 @@ libmpq__archive_close(mpq_archive_s *mpq_archive)
     }
 
     free(mpq_archive->mpq_map);
+    libmpq__raw_index_release(mpq_archive);
     libmpq__attributes_free(mpq_archive);
     free(mpq_archive->mpq_file);
     free(mpq_archive->mpq_hash);
+    free(mpq_archive->mpq_entry);
+    free(mpq_archive->classic_entry_indices);
+    free(mpq_archive->bet_entry_indices);
+    free(mpq_archive->het_data);
+    free(mpq_archive->bet_data);
     free(mpq_archive->mpq_block);
     free(mpq_archive->mpq_block_ex);
     free(mpq_archive->filename);
@@ -613,11 +890,21 @@ libmpq__archive_size_packed(mpq_archive_s *mpq_archive, libmpq__off_t *packed_si
 
     /* Running total across all block-table entries. */
     uint32_t i;
+    libmpq__off_t total;
 
+    if (mpq_archive == NULL || packed_size == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    total = *packed_size;
     for (i = 0; i < mpq_archive->files; i++) {
-        *packed_size +=
-            mpq_archive->mpq_block[mpq_archive->mpq_map[i].block_table_indices].packed_size;
+        uint64_t amount;
+        if (libmpq__reader_validate_file_number(mpq_archive, i) != 0)
+            return LIBMPQ_ERROR_EXIST;
+        amount = mpq_archive->mpq_entry[mpq_archive->mpq_map[i].entry_index].packed_size;
+        if (amount > INT64_MAX || total > INT64_MAX - (libmpq__off_t)amount)
+            return LIBMPQ_ERROR_SIZE;
+        total += (libmpq__off_t)amount;
     }
+    *packed_size = total;
 
     return 0;
 }
@@ -633,11 +920,21 @@ libmpq__archive_size_unpacked(mpq_archive_s *mpq_archive, libmpq__off_t *unpacke
 
     /* Running total across all block-table entries. */
     uint32_t i;
+    libmpq__off_t total;
 
+    if (mpq_archive == NULL || unpacked_size == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    total = *unpacked_size;
     for (i = 0; i < mpq_archive->files; i++) {
-        *unpacked_size +=
-            mpq_archive->mpq_block[mpq_archive->mpq_map[i].block_table_indices].unpacked_size;
+        uint64_t amount;
+        if (libmpq__reader_validate_file_number(mpq_archive, i) != 0)
+            return LIBMPQ_ERROR_EXIST;
+        amount = mpq_archive->mpq_entry[mpq_archive->mpq_map[i].entry_index].unpacked_size;
+        if (amount > INT64_MAX || total > INT64_MAX - (libmpq__off_t)amount)
+            return LIBMPQ_ERROR_SIZE;
+        total += (libmpq__off_t)amount;
     }
+    *unpacked_size = total;
 
     return 0;
 }
@@ -649,6 +946,8 @@ libmpq__archive_size_unpacked(mpq_archive_s *mpq_archive, libmpq__off_t *unpacke
 int32_t
 libmpq__archive_offset(mpq_archive_s *mpq_archive, libmpq__off_t *offset)
 {
+    if (mpq_archive == NULL || offset == NULL)
+        return LIBMPQ_ERROR_EXIST;
     *offset = mpq_archive->archive_offset;
 
     return 0;
@@ -662,6 +961,8 @@ libmpq__archive_offset(mpq_archive_s *mpq_archive, libmpq__off_t *offset)
 int32_t
 libmpq__archive_version(mpq_archive_s *mpq_archive, uint32_t *version)
 {
+    if (mpq_archive == NULL || version == NULL)
+        return LIBMPQ_ERROR_EXIST;
     *version = mpq_archive->mpq_header.version + 1;
 
     return 0;
@@ -674,15 +975,17 @@ libmpq__archive_version(mpq_archive_s *mpq_archive, uint32_t *version)
 int32_t
 libmpq__archive_files(mpq_archive_s *mpq_archive, uint32_t *files)
 {
+    if (mpq_archive == NULL || files == NULL)
+        return LIBMPQ_ERROR_EXIST;
     *files = mpq_archive->files;
 
     return 0;
 }
 
 /*
- * Return the packed size of a file entry by block-table number.
+ * Return the packed size of a canonical entry by public file number.
  * The public file number is validated and translated through the compact map
- * before reading the corresponding block-table entry.
+ * before reading the corresponding canonical entry.
  */
 int32_t
 libmpq__file_size_packed(
@@ -694,13 +997,13 @@ libmpq__file_size_packed(
     }
 
     *packed_size =
-        mpq_archive->mpq_block[mpq_archive->mpq_map[file_number].block_table_indices].packed_size;
+        mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index].packed_size;
 
     return 0;
 }
 
 /*
- * Return the unpacked size of a file entry by block-table number.
+ * Return the unpacked size of a canonical entry by public file number.
  * Invalid compact file numbers are rejected before any archive metadata is
  * accessed.
  */
@@ -714,7 +1017,7 @@ libmpq__file_size_unpacked(
     }
 
     *unpacked_size =
-        mpq_archive->mpq_block[mpq_archive->mpq_map[file_number].block_table_indices].unpacked_size;
+        mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index].unpacked_size;
 
     return 0;
 }
@@ -731,11 +1034,7 @@ libmpq__file_offset(mpq_archive_s *mpq_archive, uint32_t file_number, libmpq__of
         return LIBMPQ_ERROR_EXIST;
     }
 
-    *offset = mpq_archive->mpq_block[mpq_archive->mpq_map[file_number].block_table_indices].offset +
-              (((long long)mpq_archive
-                    ->mpq_block_ex[mpq_archive->mpq_map[file_number].block_table_indices]
-                    .offset_high)
-               << 32);
+    *offset = mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index].offset;
 
     return 0;
 }
@@ -748,16 +1047,25 @@ libmpq__file_offset(mpq_archive_s *mpq_archive, uint32_t file_number, libmpq__of
 int32_t
 libmpq__file_blocks(mpq_archive_s *mpq_archive, uint32_t file_number, uint32_t *blocks)
 {
-    if (libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
+    if (blocks != NULL)
+        *blocks = 0;
+    if (mpq_archive == NULL || blocks == NULL ||
+        libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
         return LIBMPQ_ERROR_EXIST;
     }
+
+    /* The sector reader cannot consume lengths beyond its 32-bit offset domain. */
+    const mpq_entry_s *entry =
+        &mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index];
+    if (entry->packed_size > UINT32_MAX || entry->unpacked_size > UINT32_MAX)
+        return LIBMPQ_ERROR_SIZE;
 
     *blocks = libmpq__reader_count_file_blocks(mpq_archive, file_number);
 
     return 0;
 }
 
-/* Return stored block-table flags without reading or modifying payload data. */
+/* Return canonical entry flags without reading or modifying payload data. */
 int32_t
 libmpq__file_flags(mpq_archive_s *archive, uint32_t file_number, uint32_t *flags)
 {
@@ -767,7 +1075,7 @@ libmpq__file_flags(mpq_archive_s *archive, uint32_t file_number, uint32_t *flags
     if (archive == NULL || libmpq__reader_validate_file_number(archive, file_number) < 0)
         return LIBMPQ_ERROR_EXIST;
 
-    *flags = archive->mpq_block[archive->mpq_map[file_number].block_table_indices].flags;
+    *flags = archive->mpq_entry[archive->mpq_map[file_number].entry_index].flags;
     return 0;
 }
 
@@ -799,7 +1107,10 @@ libmpq__file_number_from_hash(
     uint32_t i;
     uint32_t ht_count;
     uint32_t block_table_index;
+    uint32_t entry_index;
 
+    if (mpq_archive == NULL || number == NULL)
+        return LIBMPQ_ERROR_EXIST;
     ht_count = mpq_archive->mpq_header.hash_table_count;
     if (ht_count == 0) {
         return LIBMPQ_ERROR_EXIST;
@@ -810,14 +1121,17 @@ libmpq__file_number_from_hash(
     /* The first hash selects the initial probe slot; collisions use linear probing. */
     for (i = hash1; mpq_archive->mpq_hash[i].block_table_index != LIBMPQ_HASH_FREE;
          i = (i + 1) % ht_count) {
-        if (mpq_archive->mpq_hash[i].hash_a == hash2 && mpq_archive->mpq_hash[i].hash_b == hash3) {
+        if (mpq_archive->mpq_hash[i].block_table_index != LIBMPQ_HASH_DELETED &&
+            mpq_archive->mpq_hash[i].hash_a == hash2 && mpq_archive->mpq_hash[i].hash_b == hash3) {
             block_table_index = mpq_archive->mpq_hash[i].block_table_index;
-            if (block_table_index >= mpq_archive->mpq_header.block_table_count ||
-                (mpq_archive->mpq_block[block_table_index].flags & LIBMPQ_FLAG_EXISTS) == 0) {
+            if (libmpq__entry_index_from_classic(mpq_archive, block_table_index, &entry_index) !=
+                    0 ||
+                (mpq_archive->mpq_entry[entry_index].flags & LIBMPQ_FLAG_EXISTS) == 0) {
                 return LIBMPQ_ERROR_FORMAT;
             }
-            *number = block_table_index - mpq_archive->mpq_map[block_table_index].block_table_diff;
-            if (*number >= mpq_archive->files) {
+            *number = mpq_archive->mpq_entry[entry_index].file_number;
+            if (*number >= mpq_archive->files ||
+                mpq_archive->mpq_map[*number].entry_index != entry_index) {
                 return LIBMPQ_ERROR_FORMAT;
             }
 
@@ -832,8 +1146,46 @@ libmpq__file_number_from_hash(
     return LIBMPQ_ERROR_EXIST;
 }
 
+/* Select one row from the shared strict name qualifier. */
+static int32_t
+api_identity_lookup(
+    mpq_archive_s *archive, const char *name, uint32_t ordinal, uint16_t locale, uint16_t platform,
+    uint8_t exact, mpq_file_identity_s *out
+)
+{
+    mpq_named_identity_s *rows;
+    uint32_t count;
+    int32_t result = libmpq__reader_name_identities(archive, name, &rows, &count);
+    if (result != 0)
+        return result;
+    result = LIBMPQ_ERROR_EXIST;
+    for (uint32_t i = 0; i < count; ++i) {
+        const mpq_file_identity_s *id = &rows[i].identity;
+        if (exact ? id->locale == locale && id->platform == platform : i == ordinal) {
+            *out = *id;
+            result = 0;
+            break;
+        }
+    }
+    free(rows);
+    return result;
+}
+
+/* Return one indexed identity without changing ordinary name lookup. */
+int32_t
+libmpq__file_identity(
+    mpq_archive_s *archive, const char *filename, uint32_t identity_index,
+    mpq_file_identity_s *identity
+)
+{
+    if (identity == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    memset(identity, 0, sizeof(*identity));
+    return api_identity_lookup(archive, filename, identity_index, 0, 0, 0, identity);
+}
+
 /*
- * Resolve an MPQ file name to its block-table number through the hash table.
+ * Resolve a name through validated HET/BET first, with classic fallback on a miss.
  * The name is hashed with all three Storm phases before the collision-aware
  * lookup is delegated to the precomputed-hash helper.
  */
@@ -843,9 +1195,50 @@ libmpq__file_number(mpq_archive_s *mpq_archive, const char *filename, uint32_t *
     uint32_t hash1;
     uint32_t hash2;
     uint32_t hash3;
+    int32_t result;
+    if (mpq_archive == NULL || filename == NULL || number == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    if (mpq_archive->het_data != NULL) {
+        uint64_t bet_index;
+        uint32_t index;
+        result = libmpq__het_lookup(
+            &mpq_archive->mpq_het, filename, mpq_archive->mpq_bet.header.entry_count,
+            libmpq__reader_bet_match, mpq_archive, &bet_index
+        );
+        if (result == 0) {
+            result = libmpq__entry_index_from_bet(mpq_archive, bet_index, &index);
+            if (result != 0)
+                return result;
+            *number = mpq_archive->mpq_entry[index].file_number;
+            if (*number >= mpq_archive->files || mpq_archive->mpq_map[*number].entry_index != index)
+                return LIBMPQ_ERROR_FORMAT;
+            return 0;
+        }
+        if (result != LIBMPQ_ERROR_EXIST)
+            return result;
+    }
 
     libmpq__file_hash(filename, &hash1, &hash2, &hash3);
     return libmpq__file_number_from_hash(mpq_archive, hash1, hash2, hash3, number);
+}
+
+/* Select only the explicitly requested identity, without fallback. */
+int32_t
+libmpq__file_number_from_identity(
+    mpq_archive_s *archive, const char *filename, uint16_t locale, uint16_t platform,
+    uint32_t *number
+)
+{
+    mpq_file_identity_s identity = { 0 };
+    int32_t result;
+
+    if (number == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    *number = 0;
+    result = api_identity_lookup(archive, filename, 0, locale, platform, 1, &identity);
+    if (result == 0)
+        *number = identity.file_number;
+    return result;
 }
 
 /* Complete reads scope their offset cache inside the reader. */
@@ -867,7 +1260,63 @@ libmpq__stream_open(mpq_archive_s *archive, uint32_t file_number, mpq_stream_s *
 int32_t
 libmpq__stream_open_name(mpq_archive_s *archive, const char *filename, mpq_stream_s **stream)
 {
-    return libmpq__reader_stream_open_name(archive, filename, stream);
+    return libmpq__reader_stream_open_name(archive, filename, stream, 0, 0, 0);
+}
+
+/* Select only the explicitly requested identity, without fallback. */
+int32_t
+libmpq__stream_open_name_identity(
+    mpq_archive_s *archive, const char *filename, uint16_t locale, uint16_t platform,
+    mpq_stream_s **stream
+)
+{
+    return libmpq__reader_stream_open_name(archive, filename, stream, 1, locale, platform);
+}
+
+/* Resolve once and execute synchronously while the source handles are borrowed. */
+static int32_t
+stream_open_patch(
+    mpq_archive_s *base, mpq_archive_s *const *patches, const char *const *prefixes, size_t count,
+    const char *filename, uint8_t exact, uint16_t locale, uint16_t platform, mpq_stream_s **stream
+)
+{
+    if (stream == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    *stream = NULL;
+    mpq_patch_selection_s selection;
+    int32_t status = libmpq__patch_select(
+        &selection, base, patches, prefixes, count, filename, exact, locale, platform
+    );
+    if (status == 0) {
+        status = libmpq__patch_execute(&selection, base, patches, count, stream);
+        libmpq__patch_selection_free(&selection);
+    }
+    return status;
+}
+
+/* Use ordinary lookup in the final patched view. */
+int32_t
+libmpq__stream_open_patch(
+    mpq_archive_s *base, mpq_archive_s *const *patch_archives, const char *const *patch_prefixes,
+    size_t patch_count, const char *filename, mpq_stream_s **stream
+)
+{
+    return stream_open_patch(
+        base, patch_archives, patch_prefixes, patch_count, filename, 0, 0, 0, stream
+    );
+}
+
+/* Resolve one exact tuple through the same selection and execution path. */
+int32_t
+libmpq__stream_open_patch_identity(
+    mpq_archive_s *base, mpq_archive_s *const *patch_archives, const char *const *patch_prefixes,
+    size_t patch_count, const char *filename, uint16_t locale, uint16_t platform,
+    mpq_stream_s **stream
+)
+{
+    return stream_open_patch(
+        base, patch_archives, patch_prefixes, patch_count, filename, 1, locale, platform, stream
+    );
 }
 
 int32_t
@@ -921,26 +1370,24 @@ libmpq__block_size_unpacked(
         return LIBMPQ_ERROR_EXIST;
     }
 
-    if ((mpq_archive->mpq_block[mpq_archive->mpq_map[file_number].block_table_indices].flags &
+    if ((mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index].flags &
          LIBMPQ_FLAG_SINGLE) != 0) {
 
         /* A single-unit entry has one logical block containing the whole file. */
         *unpacked_size =
-            mpq_archive->mpq_block[mpq_archive->mpq_map[file_number].block_table_indices]
-                .unpacked_size;
+            mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index].unpacked_size;
     }
 
-    if ((mpq_archive->mpq_block[mpq_archive->mpq_map[file_number].block_table_indices].flags &
+    if ((mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index].flags &
          LIBMPQ_FLAG_SINGLE) == 0) {
 
         /* Every non-final sector is full-sized; only the tail uses a remainder. */
         if (block_number < libmpq__reader_count_file_blocks(mpq_archive, file_number) - 1) {
             *unpacked_size = mpq_archive->block_size;
         } else {
-            *unpacked_size =
-                mpq_archive->mpq_block[mpq_archive->mpq_map[file_number].block_table_indices]
-                    .unpacked_size -
-                mpq_archive->block_size * block_number;
+            *unpacked_size = mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index]
+                                 .unpacked_size -
+                             mpq_archive->block_size * block_number;
         }
     }
 
@@ -975,4 +1422,18 @@ libmpq__block_read(
     return libmpq__reader_block_read(
         archive, file_number, block_number, out_buf, out_size, transferred, NULL, NULL, NULL
     );
+}
+
+/* Immediately stage validated physical compaction without publishing. */
+int32_t
+libmpq__update_compact(mpq_update_s *update)
+{
+    return libmpq__update_transaction_compact(update, NULL, 0);
+}
+
+/* Supply borrowed spellings to the same immediate compaction engine. */
+int32_t
+libmpq__update_compact_ex(mpq_update_s *update, const char *const *filenames, size_t filename_count)
+{
+    return libmpq__update_transaction_compact(update, filenames, filename_count);
 }

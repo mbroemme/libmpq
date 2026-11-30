@@ -25,12 +25,23 @@ permissions:
   contents: read
 
 jobs:
+  admit:
+    name: Validate D publication ref
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a version tag for release mode
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.mode }}" == release && "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo 'Release mode requires a v* Git tag ref.' >&2
+            exit 1
+          fi
+
   validate-packages:
     name: Validate D packages
-    uses: ./.github/workflows/release-d.yml
-    with:
-      mode: ${{ inputs.mode }}
-      assemble_release: false
+    needs: admit
+    uses: ./.github/workflows/build-d.yml
 
   complete-validation:
     if: inputs.mode == 'validate'
@@ -47,23 +58,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Wait for code.dlang.org tag discovery
         env:
           LIBMPQ_D_VERSION: ${{ needs.validate-packages.outputs.package_version }}
-        run: |
-          set -euo pipefail
-          version="${LIBMPQ_D_VERSION}"
-          page_url="https://code.dlang.org/packages/libmpq"
-          response="$(mktemp)"
-          trap 'rm -f -- "${response}"' EXIT
-          for _ in $(seq 1 40); do
-            if curl --fail --silent --show-error --location "${page_url}" > "${response}" &&
-                grep -Fq -- "/packages/libmpq/${version}\"" "${response}"
-            then
-              echo "code.dlang.org exposes libmpq version ${version}."
-              exit 0
-            fi
-            sleep 60
-          done
-          echo "code.dlang.org did not expose libmpq version ${version} within the allowed time: ${page_url}" >&2
-          exit 1
+        run: bash scripts/publish-d.sh discovery

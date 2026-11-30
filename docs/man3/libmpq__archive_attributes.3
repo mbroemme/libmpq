@@ -30,11 +30,24 @@ CRC32 (1), FILETIME (2), MD5 (4), and PATCH_BIT (8). A successful zero
 mask is distinct from an absent file. The output is zeroed on failure.
 .PP
 The query lazily loads (attributes) through ordinary MPQ file reading.
-Its payload version is 100, independent of archive format v1 or v2.
+Its payload version is 100, independent of archive format v1, v2, or v3.
 Malformed optional metadata does not prevent opening or ordinary extraction;
 it fails an explicit query. No patch application is performed.
+.SH EXAMPLE
+.nf
+/* archive is an open reader. present concerns the archive\N'45'wide array. */
+int32_t
+archive_has_crc32(mpq_archive_s *archive, int *present)
+{
+    uint32_t flags;
+    int32_t status = libmpq__archive_attributes(archive, &flags);
+    if (status == 0)
+        *present = (flags & LIBMPQ_ATTRIBUTE_CRC32) != 0;
+    return status;
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP with the stored header flags on success,
+Returns \fB0\fP with the stored header flags on success,
 or a negative libmpq error. A non-NULL output is zero on failure.
 .SH ERRORS
 \fBLIBMPQ_ERROR_EXIST\fP means a required argument or the

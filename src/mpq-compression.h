@@ -36,8 +36,9 @@
 #define LIBMPQ_LZMA_HEADER_SIZE 14u
 #define LIBMPQ_LZMA_TOTAL_OVERHEAD 15u
 
-/* Reject raw-LZMA1 properties that require more than 64 MiB to decode. */
-#define LIBMPQ_LZMA_DECODER_MEMORY_MAX (64u * 1024u * 1024u)
+/* Bound the LZMA1 dictionary and estimated decoder memory separately. */
+#define LIBMPQ_LZMA_DICTIONARY_SIZE_MAX (64u * 1024u * 1024u)
+#define LIBMPQ_LZMA_DECODER_MEMORY_MAX (65u * 1024u * 1024u)
 
 /*
  * Codec callback signature used by the multi-compression dispatcher. The
@@ -105,16 +106,19 @@ extern int32_t libmpq__compression_decompress_wave_stereo(
  * stages; each stage receives the previous stage's complete output, and the
  * final result is copied to out_buf. Unknown combinations and undersized
  * output buffers are rejected with a negative libmpq error. format_version
- * is the serialized MPQ header version: 0=v1, 1=v2.
+ * is the serialized MPQ header version: 0=v1, 1=v2, 2=v3.
  */
 extern int32_t libmpq__compression_decompress_multi(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t format_version
 );
 
-/* Validate a writer policy and mask for the serialized MPQ version (0=v1, 1=v2). */
+/* Validate a writer policy and mask for the serialized MPQ version (0=v1, 1=v2, 2=v3). */
 int32_t libmpq__compression_allowed(
     uint32_t format_version, uint32_t mask, libmpq_compression_policy_t policy
 );
+
+/* Check one stage's candidate arithmetic and native codec capacities before allocation. */
+int32_t libmpq__compression_candidate_size(size_t input_size, uint32_t mask, size_t *capacity);
 
 /*
  * Encode one sector through the requested codec chain.
@@ -138,6 +142,11 @@ int32_t libmpq__compression_encode_sector(
 int32_t libmpq__compression_decompress_block(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size,
     uint32_t compression_type, uint32_t format_version
+);
+
+/* Table-only dispatch: additionally reject trailing input in framed zlib/bzip2 stages. */
+int32_t libmpq__compression_decompress_table(
+    uint8_t *input, uint32_t input_size, uint8_t *output, uint32_t output_size, uint32_t version
 );
 
 #endif /* LIBMPQ_COMPRESSION_H */

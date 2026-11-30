@@ -33,13 +33,13 @@ typedef struct
     unsigned fail_after;
 } memory_source_s;
 
-#define REQUIRE(condition)                                                                         \
-    do {                                                                                           \
-        if (!(condition)) {                                                                        \
-            test_failure(__FILE__, __LINE__, #condition);                                          \
-            failed = 1;                                                                            \
-            goto done;                                                                             \
-        }                                                                                          \
+#define REQUIRE(condition)                                \
+    do {                                                  \
+        if (!(condition)) {                               \
+            test_failure(__FILE__, __LINE__, #condition); \
+            failed = 1;                                   \
+            goto done;                                    \
+        }                                                 \
     } while (0)
 
 /* Implement the exact read-at callback contract over caller-owned memory. */
@@ -101,7 +101,7 @@ done:
 static int
 test_archive_calls(void)
 {
-    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_ONE, 8, 4096, 0, 0 };
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096, 0, 0 };
     mpq_file_options_s file_options = { 0, 0, 0, 0, 0 };
     uint8_t expected[8192];
     uint8_t actual[sizeof(expected)];

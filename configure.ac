@@ -1,13 +1,13 @@
 # Initialize the Autoconf package metadata.
-AC_INIT([libmpq],[0.8.1],[mbroemme@libmpq.org],[libmpq])
-AC_SUBST(LIBMPQ_ABI, [5:0:1])
+AC_INIT([libmpq], [0.9.0], [mbroemme@libmpq.org], [libmpq])
+AC_SUBST(LIBMPQ_ABI, [6:0:2])
 
 # Detect the canonical host and target build environments.
 AC_CANONICAL_TARGET
 
 # Initialize Autoconf and Automake.
-AM_INIT_AUTOMAKE([no-dependencies])
-AC_CONFIG_HEADERS([config.h:config.h.in])
+AM_INIT_AUTOMAKE([foreign])
+AC_CONFIG_HEADERS([config.h])
 
 # Keep libFuzzer targets opt-in so normal developer and release builds do not
 # require a compiler with the libFuzzer runtime.
@@ -27,6 +27,13 @@ AM_CONDITIONAL([ENABLE_FUZZING], [test "x$enable_fuzzing" = xyes])
 # Check for the required build tools.
 AC_USE_SYSTEM_EXTENSIONS
 AC_PROG_CC
+
+# On Linux, select the wide filesystem ABI for every source and test object,
+# including translation units that do not use the generated config.h.
+AS_CASE([$host_os], [linux*], [
+	AS_IF([test "x$enable_largefile" != xno],
+		[CPPFLAGS="$CPPFLAGS -D_FILE_OFFSET_BITS=64"])
+])
 AC_SYS_LARGEFILE
 
 # Use C99 by default while allowing callers to select a newer C dialect.
@@ -38,8 +45,11 @@ esac
 # Initialize Libtool and disable static-library builds.
 LT_INIT([win32-dll disable-static])
 
-# Check the Windows RNG and security APIs used by the filesystem helpers.
+# Keep the MinGW development library names and link an unversioned runtime DLL.
 AS_CASE([$host_os], [mingw*], [
+	soname_spec='${libname#lib}$shared_ext'
+
+	# Check the Windows RNG and security APIs used by the filesystem helpers.
 	AC_CHECK_LIB([bcrypt], [BCryptGenRandom], [], [AC_MSG_ERROR([*** bcrypt is required on Windows])])
 	AC_CHECK_LIB([advapi32], [OpenProcessToken], [], [AC_MSG_ERROR([*** advapi32 is required on Windows])])
 ])
@@ -87,17 +97,17 @@ AC_CONFIG_FILES([libmpq-config],[chmod +x libmpq-config])
 
 # Generate the remaining package build files.
 AC_CONFIG_FILES([
-Makefile
-include/libmpq/Makefile
-src/Makefile
-bindings/Makefile
-bindings/d/Makefile
-bindings/java/Makefile
-bindings/python/Makefile
-docs/man1/Makefile
-docs/man3/Makefile
-tests/Makefile
-fuzz/Makefile
+	Makefile
+	include/libmpq/Makefile
+	src/Makefile
+	bindings/Makefile
+	bindings/d/Makefile
+	bindings/java/Makefile
+	bindings/python/Makefile
+	docs/man1/Makefile
+	docs/man3/Makefile
+	tests/Makefile
+	fuzz/Makefile
 ])
 
 # Complete the configuration process.

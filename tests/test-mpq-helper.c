@@ -21,7 +21,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "test-mpq-helper.h"
-#include "../src/mpq-archive.h"
+#include "../src/mpq-api.h"
 #include "../src/mpq-block.h"
 #include "../src/mpq-source.h"
 
@@ -193,17 +193,26 @@ test_temp_path(char *path, size_t path_size, const char *tag)
     return result > 0 && (size_t)result < path_size ? 0 : -1;
 }
 
-/* Read a complete regular file into newly allocated caller-owned memory. */
+#ifdef _WIN32
+#define TEST_FSEEK _fseeki64
+#define TEST_FTELL _ftelli64
+#else
+#define TEST_FSEEK fseeko
+#define TEST_FTELL ftello
+#endif
+
+/* Measure with wide offsets before allocating a small fixture buffer. */
 int
 test_read_path(const char *path, uint8_t **data, size_t *size)
 {
     FILE *stream = fopen(path, "rb");
-    long length;
+    libmpq__off_t length;
     uint8_t *buffer = NULL;
     if (stream == NULL)
         return -1;
-    if (fseek(stream, 0, SEEK_END) != 0 || (length = ftell(stream)) < 0 ||
-        fseek(stream, 0, SEEK_SET) != 0) {
+    if (TEST_FSEEK(stream, 0, SEEK_END) != 0 || (length = TEST_FTELL(stream)) < 0 ||
+        length > 64 * INT64_C(1024) * 1024 || (uintmax_t)length >= SIZE_MAX ||
+        TEST_FSEEK(stream, 0, SEEK_SET) != 0) {
         fclose(stream);
         return -1;
     }
@@ -366,7 +375,7 @@ test_offsets_operation(
         (uint64_t)size > SIZE_MAX)
         return -1;
     snapshot.count = blocks + 1U;
-    if (archive->mpq_block[archive->mpq_map[number].block_table_indices].flags & LIBMPQ_FLAG_CRC)
+    if (archive->mpq_entry[archive->mpq_map[number].entry_index].flags & LIBMPQ_FLAG_CRC)
         ++snapshot.count;
     snapshot.offsets = calloc(snapshot.count, sizeof(uint32_t));
     buffer = verify_flags == 0 ? malloc(size == 0 ? 1 : (size_t)size) : NULL;
@@ -378,11 +387,8 @@ test_offsets_operation(
     snapshot.archive = archive;
     snapshot.number = number;
     snapshot.blocks = blocks;
-    snapshot.file_base =
-        (uint64_t)archive->archive_offset +
-        archive->mpq_block[archive->mpq_map[number].block_table_indices].offset +
-        ((uint64_t)archive->mpq_block_ex[archive->mpq_map[number].block_table_indices].offset_high
-         << 32);
+    snapshot.file_base = (uint64_t)archive->archive_offset +
+                         archive->mpq_entry[archive->mpq_map[number].entry_index].offset;
     snapshot.read_at = archive->source->backend.read_at;
     snapshot.context = context;
     snapshot.acquired = 0;
@@ -462,4 +468,28 @@ test_getcwd(void)
 #else
     return getcwd(NULL, 0);
 #endif
+}
+
+/* Named streaming supplies the basename key even for encrypted tiny units. */
+int
+test_archive_check_name(
+    mpq_archive_s *archive, const char *name, const uint8_t *expected, size_t size
+)
+{
+    mpq_stream_s *stream = NULL;
+    uint8_t *actual = malloc(size ? size : 1);
+    libmpq__off_t transferred = 0;
+    int32_t result =
+        actual == NULL ? LIBMPQ_ERROR_MALLOC : libmpq__stream_open_name(archive, name, &stream);
+    if (result == 0)
+        result = libmpq__stream_read(stream, actual, (libmpq__off_t)size, &transferred);
+    if (result == 0 && (transferred != (libmpq__off_t)size || memcmp(actual, expected, size) != 0))
+        result = LIBMPQ_ERROR_READ;
+    if (stream != NULL) {
+        int32_t closed = libmpq__stream_close(stream);
+        if (result == 0)
+            result = closed;
+    }
+    free(actual);
+    return result;
 }

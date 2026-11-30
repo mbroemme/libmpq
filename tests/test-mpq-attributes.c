@@ -18,7 +18,7 @@
  */
 
 /* Optional attributes, explicit metadata, and physical block indexing. */
-#include "mpq-archive.h"
+#include "mpq-api.h"
 #include "mpq-attributes.h"
 #include "mpq-block.h"
 #include "mpq-endian.h"
@@ -28,13 +28,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define REQUIRE(condition)                                                                         \
-    do {                                                                                           \
-        if (!(condition)) {                                                                        \
-            test_failure(__FILE__, __LINE__, #condition);                                          \
-            result = 1;                                                                            \
-            goto cleanup;                                                                          \
-        }                                                                                          \
+#define REQUIRE(condition)                                \
+    do {                                                  \
+        if (!(condition)) {                               \
+            test_failure(__FILE__, __LINE__, #condition); \
+            result = 1;                                   \
+            goto cleanup;                                 \
+        }                                                 \
     } while (0)
 
 static const uint8_t code[] = "LIBMPQ-MPQE-TEST-AUTH-CODE-00001";
@@ -164,7 +164,7 @@ test_roundtrip(uint32_t version, uint32_t flags, int mpqe)
         status = libmpq__archive_open(&archive, path, -1);
     REQUIRE(status == 0);
     REQUIRE(libmpq__archive_attributes(archive, &found) == (flags ? 0 : LIBMPQ_ERROR_EXIST));
-    if (version == LIBMPQ_ARCHIVE_VERSION_ONE && flags != 0)
+    if (version == LIBMPQ_ARCHIVE_VERSION_1 && flags != 0)
         REQUIRE(archive->mpq_header.hash_table_offset > archive->mpq_header.header_size);
     REQUIRE(found == flags);
     REQUIRE(libmpq__file_number(archive, "digits.txt", &number) == 0);
@@ -186,8 +186,21 @@ test_roundtrip(uint32_t version, uint32_t flags, int mpqe)
         (flags ? 0 : LIBMPQ_ERROR_EXIST)
     );
     REQUIRE(found == 0);
+    {
+        uint32_t checked;
+        uint32_t unavailable;
+        uint32_t expected = ((flags & 1) ? LIBMPQ_VERIFY_FILE_CRC32 : 0) |
+                            ((flags & 4) ? LIBMPQ_VERIFY_FILE_MD5 : 0);
+        REQUIRE(
+            libmpq__file_verify_ex(
+                archive, number, NULL, LIBMPQ_VERIFY_ALL, &checked, &unavailable, &found
+            ) == 0
+        );
+        REQUIRE(checked == expected && unavailable == (LIBMPQ_VERIFY_ALL & ~expected));
+        REQUIRE(found == 0);
+    }
     REQUIRE(libmpq__file_verify(archive, number, 0, &found) == 0 && found == 0);
-    REQUIRE(libmpq__file_verify(archive, number, 8, &found) == LIBMPQ_ERROR_FORMAT && found == 0);
+    REQUIRE(libmpq__file_verify(archive, number, 16, &found) == LIBMPQ_ERROR_FORMAT && found == 0);
     REQUIRE(libmpq__file_read(archive, number, output, sizeof(output), &transferred) == 0);
     REQUIRE(transferred == 9 && memcmp(output, "123456789", 9) == 0);
     REQUIRE(libmpq__file_number(archive, "empty.txt", &number) == 0);
@@ -280,6 +293,18 @@ test_manual(int malformed, uint32_t storage)
         (malformed ? LIBMPQ_ERROR_FORMAT : 0)
     );
     REQUIRE(flags == (malformed ? 0 : LIBMPQ_VERIFY_FILE_CRC32));
+    {
+        uint32_t checked = UINT32_MAX;
+        uint32_t unavailable = UINT32_MAX;
+        REQUIRE(
+            libmpq__file_verify_ex(
+                archive, number, NULL, LIBMPQ_VERIFY_ALL, &checked, &unavailable, &flags
+            ) == (malformed ? LIBMPQ_ERROR_FORMAT : 0)
+        );
+        REQUIRE(checked == (malformed ? 0 : LIBMPQ_VERIFY_FILE_CRC32));
+        REQUIRE(unavailable == (malformed ? 0 : (LIBMPQ_VERIFY_ALL & ~checked)));
+        REQUIRE(flags == (malformed ? 0 : LIBMPQ_VERIFY_FILE_CRC32));
+    }
     REQUIRE(
         libmpq__file_read(archive, number, output, 3, &transferred) ==
         (malformed ? 0 : LIBMPQ_ERROR_READ)
@@ -357,7 +382,7 @@ test_verify(uint32_t version, uint32_t storage, uint32_t corrupt)
     if (storage == 0 || (storage & LIBMPQ_FILE_FLAG_SINGLE) != 0) {
 
         /* A CRC flag alone does not create a table for raw or single-unit files. */
-        archive->mpq_block[archive->mpq_map[number].block_table_indices].flags |= LIBMPQ_FLAG_CRC;
+        archive->mpq_entry[archive->mpq_map[number].entry_index].flags |= LIBMPQ_FLAG_CRC;
         bits = UINT32_MAX;
         REQUIRE(libmpq__file_verify(archive, number, LIBMPQ_VERIFY_SECTOR_CRC, &bits) == 0);
         REQUIRE(bits == 0);
@@ -382,7 +407,7 @@ test_verify(uint32_t version, uint32_t storage, uint32_t corrupt)
     );
 
     /* An I/O failure must leave the result zero. */
-    archive->mpq_block[archive->mpq_map[number].block_table_indices].offset = UINT32_MAX;
+    archive->mpq_entry[archive->mpq_map[number].entry_index].offset = UINT32_MAX;
     bits = UINT32_MAX;
     REQUIRE(
         libmpq__file_verify(
@@ -403,7 +428,7 @@ cleanup:
 static int
 test_zero_md5_placeholder(void)
 {
-    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_ONE, 4, 512, 0,
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 4, 512, 0,
                                              LIBMPQ_ATTRIBUTE_CRC32 | LIBMPQ_ATTRIBUTE_MD5 };
     mpq_archive_s *archive = NULL;
     mpq_file_attributes_s attributes;
@@ -431,6 +456,17 @@ test_zero_md5_placeholder(void)
     REQUIRE(libmpq__file_attributes(archive, number, &attributes) == 0);
     REQUIRE(attributes.flags == LIBMPQ_ATTRIBUTE_CRC32);
     REQUIRE(memcmp(attributes.md5, zero, sizeof(zero)) == 0);
+    {
+        uint32_t checked;
+        uint32_t unavailable;
+        REQUIRE(
+            libmpq__file_verify_ex(
+                archive, number, NULL, LIBMPQ_VERIFY_ALL, &checked, &unavailable, &mismatches
+            ) == 0
+        );
+        REQUIRE(checked == LIBMPQ_VERIFY_FILE_CRC32);
+        REQUIRE(unavailable == (LIBMPQ_VERIFY_ALL & ~checked) && mismatches == 0);
+    }
     mismatches = UINT32_MAX;
     REQUIRE(libmpq__file_verify(archive, number, LIBMPQ_VERIFY_ALL, &mismatches) == 0);
     REQUIRE(mismatches == 0);

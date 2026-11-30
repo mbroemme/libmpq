@@ -17,8 +17,9 @@
  *  along with this file; if not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "mpq-archive.h"
+#include "mpq-api.h"
 #include "mpq-block.h"
+#include "mpq-crypto.h"
 #include "mpq-endian.h"
 #include "mpq-md5.h"
 #include "mpq-reader.h"
@@ -588,12 +589,25 @@ high_read(void *context, uint64_t offset, uint8_t *buffer, size_t size)
     return LIBMPQ_ERROR_READ;
 }
 
+/* Return a synthetic high-offset trailer, then fail the first digest read. */
+static int32_t
+high_strong_read(void *context, uint64_t offset, uint8_t *buffer, size_t size)
+{
+    static const uint8_t marker[4] = { 'N', 'G', 'I', 'S' };
+    int32_t result = high_read(context, offset, buffer, size);
+    if (result == 0 && size == LIBMPQ_STRONG_TRAILER_SIZE)
+        memcpy(buffer, marker, sizeof(marker));
+    return result;
+}
+
 static int
 test_logical_extent(void)
 {
     mpq_archive_s archive = { 0 };
     mpq_block_s block = { 0 };
     mpq_block_ex_s high = { 0 };
+    mpq_entry_s entries[2] = { 0 };
+    uint32_t entry_index = 1;
     mpq_hash_s hash = { 0 };
     mpq_source_s source = { 0 };
     uint64_t extent = 99;
@@ -601,7 +615,7 @@ test_logical_extent(void)
     uint32_t signatures;
     uint32_t mismatches;
     size_t digest_read = 0;
-    archive.mpq_header.version = LIBMPQ_ARCHIVE_VERSION_TWO;
+    archive.mpq_header.version = LIBMPQ_ARCHIVE_VERSION_2;
     archive.mpq_header.header_size = 44;
     archive.mpq_header.archive_size = 136;
     archive.mpq_header.hash_table_offset = 44;
@@ -612,6 +626,9 @@ test_logical_extent(void)
     archive.mpq_hash = &hash;
     archive.mpq_block = &block;
     archive.mpq_block_ex = &high;
+    archive.mpq_entry = entries;
+    archive.entry_count = 2;
+    archive.classic_entry_indices = &entry_index;
     archive.file_size = UINT64_MAX;
     archive.source = &source;
     source.size = UINT64_MAX;
@@ -623,6 +640,7 @@ test_logical_extent(void)
     block.packed_size = block.unpacked_size = 72;
     block.flags = LIBMPQ_FLAG_EXISTS;
     high.offset_high = 1;
+    libmpq__entry_from_classic(&entries[1], &block, &high, 0);
     TEST_CHECK(libmpq__archive_signature_extent(&archive, &extent) == 0);
     TEST_CHECK(extent == (UINT64_C(1) << 32) + 136);
     TEST_CHECK(libmpq__archive_signatures(&archive, &signatures) == 0);
@@ -634,6 +652,35 @@ test_logical_extent(void)
         ) == LIBMPQ_ERROR_READ
     );
     TEST_CHECK(digest_read == 16384 && mismatches == 0);
+
+    /* V3 uses its full-width extent, including high-offset weak and strong files. */
+    archive.mpq_header.version = LIBMPQ_ARCHIVE_VERSION_3;
+    archive.mpq_header.header_size = 68;
+    archive.mpq_header_v3.archive_size = (UINT64_C(1) << 32) + 136;
+    source.backend.read_at = high_strong_read;
+    TEST_CHECK(libmpq__archive_signature_extent(&archive, &extent) == 0);
+    TEST_CHECK(extent == archive.mpq_header_v3.archive_size);
+    TEST_CHECK(libmpq__archive_signatures(&archive, &signatures) == 0);
+    TEST_CHECK(signatures == (LIBMPQ_SIGNATURE_WEAK | LIBMPQ_SIGNATURE_STRONG));
+    digest_read = 0;
+    TEST_CHECK(
+        libmpq__archive_verify(
+            &archive, LIBMPQ_SIGNATURE_WEAK, test_signature_public_key,
+            sizeof(test_signature_public_key), &mismatches
+        ) == LIBMPQ_ERROR_READ
+    );
+    TEST_CHECK(digest_read == 16384 && mismatches == 0);
+    digest_read = 0;
+    TEST_CHECK(
+        libmpq__archive_verify(
+            &archive, LIBMPQ_SIGNATURE_STRONG, test_strong_signature_public_key,
+            sizeof(test_strong_signature_public_key), &mismatches
+        ) == LIBMPQ_ERROR_READ
+    );
+    TEST_CHECK(digest_read == 16384 && mismatches == 0);
+    archive.mpq_header.version = LIBMPQ_ARCHIVE_VERSION_2;
+    archive.mpq_header.header_size = 44;
+    source.backend.read_at = high_read;
 
     archive.mpq_header_ex.hash_table_offset_high = 2;
     TEST_CHECK(libmpq__archive_signature_extent(&archive, &extent) == 0);
@@ -663,6 +710,7 @@ test_logical_extent(void)
     block.packed_size = 0;
     block.unpacked_size = 0;
     high.offset_high = UINT16_MAX;
+    libmpq__entry_from_classic(&entries[1], &block, &high, 0);
     TEST_CHECK(libmpq__archive_required_extent(&archive, &extent) == 0);
     TEST_CHECK(extent == 152);
     return 0;
@@ -732,7 +780,7 @@ test_strong_writer_signatures(void)
     static const uint8_t payload[] = "strong writer signature";
     static const uint8_t auth[] = "LIBMPQ-MPQE-TEST-AUTH-CODE-00001";
     mpq_archive_s *archive = NULL;
-    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_ONE, 8, 4096, 0, 0 };
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096, 0, 0 };
     mpq_file_options_s raw_options = { 0, 0, 0, 0, 0 };
     uint8_t strong_private[LIBMPQ_RSA_STRONG_KEY_SIZE];
     uint8_t invalid[LIBMPQ_RSA_STRONG_KEY_SIZE];
@@ -745,7 +793,7 @@ test_strong_writer_signatures(void)
 
     test_strong_signature_private_key(strong_private);
     TEST_CHECK(test_temp_path(path, sizeof(path), "strong-writer") == 0);
-    for (version = LIBMPQ_ARCHIVE_VERSION_ONE; version <= LIBMPQ_ARCHIVE_VERSION_TWO; ++version) {
+    for (version = LIBMPQ_ARCHIVE_VERSION_1; version <= LIBMPQ_ARCHIVE_VERSION_3; ++version) {
         options.version = version;
         TEST_CHECK(libmpq__archive_create(&archive, path, &options) == 0);
         TEST_CHECK(
@@ -765,13 +813,13 @@ test_strong_writer_signatures(void)
         );
         TEST_CHECK(libmpq__archive_close(archive) == 0);
         archive = NULL;
-        if (version == LIBMPQ_ARCHIVE_VERSION_ONE) {
+        if (version == LIBMPQ_ARCHIVE_VERSION_1) {
             TEST_CHECK(test_temp_path(renamed, sizeof(renamed), "strong-writer-renamed") == 0);
             TEST_CHECK(rename(path, renamed) == 0);
         }
         TEST_CHECK(
             libmpq__archive_open(
-                &archive, version == LIBMPQ_ARCHIVE_VERSION_ONE ? renamed : path, 0
+                &archive, version == LIBMPQ_ARCHIVE_VERSION_1 ? renamed : path, 0
             ) == 0
         );
         TEST_CHECK(libmpq__archive_signatures(archive, &signatures) == 0);
@@ -786,11 +834,11 @@ test_strong_writer_signatures(void)
         TEST_CHECK(mismatches == 0);
         TEST_CHECK(libmpq__archive_close(archive) == 0);
         archive = NULL;
-        if (version == LIBMPQ_ARCHIVE_VERSION_ONE)
+        if (version == LIBMPQ_ARCHIVE_VERSION_1)
             TEST_CHECK(remove(renamed) == 0);
     }
 
-    options.version = LIBMPQ_ARCHIVE_VERSION_ONE;
+    options.version = LIBMPQ_ARCHIVE_VERSION_1;
     TEST_CHECK(libmpq__archive_create(&archive, path, &options) == 0);
     TEST_CHECK(
         libmpq__archive_sign(
@@ -881,7 +929,7 @@ int
 main(void)
 {
     mpq_archive_s *a = NULL;
-    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_ONE, 8, 4096,
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096,
                                              LIBMPQ_ARCHIVE_CREATE_LISTFILE,
                                              LIBMPQ_ATTRIBUTE_CRC32 | LIBMPQ_ATTRIBUTE_MD5 };
     mpq_file_options_s raw_options = { 0, 0, 0, 0, 0 };
@@ -900,7 +948,7 @@ main(void)
     uint32_t mismatch = 99;
     uint32_t types = 99;
     uint32_t flags;
-    uint32_t saved_offset;
+    uint64_t saved_offset;
     uint32_t i;
     uint64_t signature_offset;
     uint64_t required_extent;
@@ -974,15 +1022,15 @@ main(void)
     TEST_CHECK(
         libmpq__archive_verify(a, 1, NULL, 128, &mismatch) == LIBMPQ_ERROR_FORMAT && mismatch == 0
     );
-    index = a->mpq_map[number].block_table_indices;
+    index = a->mpq_map[number].entry_index;
     for (i = 71; i <= 73; i += 2) {
-        a->mpq_block[index].unpacked_size = i;
+        a->mpq_entry[index].unpacked_size = i;
         TEST_CHECK(libmpq__archive_signatures(a, &types) == LIBMPQ_ERROR_FORMAT && types == 0);
     }
-    a->mpq_block[index].unpacked_size = 72;
-    flags = a->mpq_block[index].flags;
+    a->mpq_entry[index].unpacked_size = 72;
+    flags = a->mpq_entry[index].flags;
     TEST_CHECK(flags == LIBMPQ_FLAG_EXISTS);
-    a->mpq_block[index].flags |= LIBMPQ_FLAG_SINGLE;
+    a->mpq_entry[index].flags |= LIBMPQ_FLAG_SINGLE;
     TEST_CHECK(
         libmpq__archive_verify(a, 1, test_signature_public_key, 128, &mismatch) == 0 &&
         mismatch == 0
@@ -990,25 +1038,25 @@ main(void)
     for (i = 0; i < 3; ++i) {
         static const uint32_t invalid_flags[] = { LIBMPQ_FLAG_COMPRESS_MULTI, LIBMPQ_FLAG_ENCRYPTED,
                                                   LIBMPQ_FLAG_CRC };
-        a->mpq_block[index].flags = flags | invalid_flags[i];
+        a->mpq_entry[index].flags = flags | invalid_flags[i];
         TEST_CHECK(
             libmpq__archive_verify(a, 1, test_signature_public_key, 128, &mismatch) ==
                 LIBMPQ_ERROR_FORMAT &&
             mismatch == 0
         );
     }
-    a->mpq_block[index].flags = flags;
-    a->mpq_block[index].packed_size = 71;
+    a->mpq_entry[index].flags = flags;
+    a->mpq_entry[index].packed_size = 71;
     TEST_CHECK(libmpq__archive_signatures(a, &types) == LIBMPQ_ERROR_FORMAT);
-    a->mpq_block[index].packed_size = 72;
+    a->mpq_entry[index].packed_size = 72;
     saved_offset = a->mpq_header.hash_table_offset;
     a->mpq_header.hash_table_offset = a->mpq_header.archive_size;
     TEST_CHECK(libmpq__archive_signatures(a, &types) == LIBMPQ_ERROR_FORMAT && types == 0);
     a->mpq_header.hash_table_offset = saved_offset;
-    saved_offset = a->mpq_block[0].offset;
-    a->mpq_block[0].offset = a->mpq_header.archive_size;
+    saved_offset = a->mpq_entry[0].offset;
+    a->mpq_entry[0].offset = a->mpq_header.archive_size;
     TEST_CHECK(libmpq__archive_signatures(a, &types) == LIBMPQ_ERROR_FORMAT && types == 0);
-    a->mpq_block[0].offset = saved_offset;
+    a->mpq_entry[0].offset = saved_offset;
     a->source->backend.read_at = failed_read;
     TEST_CHECK(
         libmpq__archive_verify(a, 1, test_signature_public_key, 128, &mismatch) ==
@@ -1021,6 +1069,34 @@ main(void)
     padded_size = archive_size + 16;
     padded_data = malloc(padded_size);
     TEST_CHECK(padded_data != NULL);
+
+    /* Change the encrypted block table, then sign the changed archive bytes. */
+    for (i = 0; i < 2; ++i) {
+        uint32_t table_offset = libmpq__load_le32(archive_data + 20);
+        uint32_t table_count = libmpq__load_le32(archive_data + 28);
+        uint32_t table_size = table_count * LIBMPQ_BLOCK_ENTRY_WIRE_SIZE;
+        uint32_t key = libmpq__crypto_hash_string("(block table)", 0x300);
+        uint8_t *table;
+        uint32_t block;
+
+        TEST_CHECK(table_offset <= archive_size && table_size <= archive_size - table_offset);
+        memcpy(padded_data, archive_data, archive_size);
+        table = padded_data + table_offset;
+        TEST_CHECK(libmpq__crypto_decrypt_block(table, table_size, key) == 0);
+        for (block = 0; block < table_count; ++block)
+            if (libmpq__load_le32(table + block * LIBMPQ_BLOCK_ENTRY_WIRE_SIZE) == signature_offset)
+                break;
+        TEST_CHECK(block < table_count);
+        libmpq__store_le32(
+            table + block * LIBMPQ_BLOCK_ENTRY_WIRE_SIZE + 12,
+            LIBMPQ_FLAG_EXISTS | LIBMPQ_FLAG_SIGNATURE | (i ? LIBMPQ_FLAG_SINGLE : 0)
+        );
+        TEST_CHECK(libmpq__crypto_encrypt_block(table, table_size, key) == 0);
+        TEST_CHECK(sign_padded_v1_archive(padded_data, archive_size, signature_offset) == 0);
+        TEST_CHECK(write_bytes(changed, padded_data, archive_size, 256) == 0);
+        TEST_CHECK(check_archive(changed, 256, 0) == 0);
+    }
+
     memcpy(padded_data, archive_data, archive_size);
     memset(padded_data + archive_size, 0xa5, padded_size - archive_size);
     TEST_CHECK(sign_padded_v1_archive(padded_data, padded_size, signature_offset) == 0);
@@ -1057,7 +1133,7 @@ main(void)
     TEST_CHECK(check_archive(changed, 0, 1) == 0);
     free(archive_data);
 
-    options.version = LIBMPQ_ARCHIVE_VERSION_TWO;
+    options.version = LIBMPQ_ARCHIVE_VERSION_2;
     options.attributes = 0;
     TEST_CHECK(libmpq__archive_create(&a, changed, &options) == 0);
     TEST_CHECK(libmpq__archive_sign(a, 1, test_signature_private_key, 128) == 0);

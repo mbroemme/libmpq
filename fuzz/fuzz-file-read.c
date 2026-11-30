@@ -41,7 +41,7 @@ static int
 create_seed_archive(void)
 {
     mpq_archive_s *archive = NULL;
-    mpq_archive_create_options_s archive_options = { LIBMPQ_ARCHIVE_VERSION_ONE, 16, 4096,
+    mpq_archive_create_options_s archive_options = { LIBMPQ_ARCHIVE_VERSION_1, 16, 4096,
                                                      LIBMPQ_ARCHIVE_CREATE_LISTFILE, 0 };
     mpq_file_options_s raw = { 0, 0, 0, 0, 0 };
     mpq_file_options_s compressed = { LIBMPQ_FILE_FLAG_COMPRESS, LIBMPQ_COMPRESSION_ZLIB,
@@ -139,6 +139,21 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         if (output != NULL) {
             (void)libmpq__file_read(archive, number, output, unpacked_size, &transferred);
             free(output);
+        }
+    }
+
+    {
+        mpq_file_identity_s identity;
+        mpq_stream_s *stream = NULL;
+        uint16_t locale = size >= 3 ? (uint16_t)(data[1] | ((uint16_t)data[2] << 8)) : 0;
+        uint16_t platform = size >= 5 ? (uint16_t)(data[3] | ((uint16_t)data[4] << 8)) : 0;
+        uint8_t bytes[64];
+
+        (void)libmpq__file_identity(archive, name, size > 1 ? data[1] : 0, &identity);
+        (void)libmpq__file_number_from_identity(archive, name, locale, platform, &number);
+        if (libmpq__stream_open_name_identity(archive, name, locale, platform, &stream) == 0) {
+            (void)libmpq__stream_read(stream, bytes, sizeof(bytes), &transferred);
+            (void)libmpq__stream_close(stream);
         }
     }
 

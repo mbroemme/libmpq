@@ -24,13 +24,12 @@ MPQ is a proprietary archive format created by Mike O'Brien in 1996. It is
 used by Blizzard games including Diablo, Diablo II, StarCraft, Warcraft II:
 Battle.net Edition, Warcraft III, and World of Warcraft.
 
-libmpq provides a C API for applications that need to inspect, create, modify,
-and extract MPQ archives. Creation supports seekable v1 and v2 archives,
-streaming or buffer/path file addition, encrypted tables and payloads,
-optional listfiles,
-raw and single-unit files, PKWARE implode, multi-compression sectors using
-Huffman, zlib, PKWARE, bzip2, or mono/stereo WAVE ADPCM, and the exclusive
-MPQ v2+ LZMA method.
+libmpq reads, creates, and modifies MPQ v1–v4 archives, including
+HET/BET extended tables, MPQE wrapping, compression, encryption, and
+signatures. Its C API supports transactional add, replace, remove, and rename
+operations and patch archive creation. Internal patch views apply ordered
+multi-layer patch chains. Python, Java, and D bindings expose the public C
+API.
 
 ## Features
 
@@ -40,31 +39,27 @@ MPQ v2+ LZMA method.
   file buffer.
 * Open MPQ and MPQE archives from filesystem paths or caller-provided
   random-access I/O callbacks.
-* Create seekable MPQ v1 and v2 archives with configurable file-table capacity,
-  sector size, optional `(listfile)` and `(attributes)` metadata, encrypted
-  tables, and encrypted file payloads.
+* Create seekable archives with configurable capacity, sector size, optional
+  listfiles and attributes, and encrypted file payloads.
 * Add raw, single-unit, sectorized, and multi-sector files through streaming,
   memory-buffer, and filesystem-path APIs.
-* Modify filesystem MPQs, embedded MPQ containers, and authenticated MPQE
-  archives transactionally with named-file replace, remove, and rename operations.
+* Modify filesystem MPQs, embedded MPQ containers, and MPQE-wrapped
+  archives transactionally with named-file add, replace, remove, and rename.
 * Create MPQ or MPQE-wrapped replacement and deletion patch archives without
-  changing the base MPQ; optionally sign patches with caller-supplied keys.
+  changing the base MPQ; apply COPY/BSD0 multi-layer chains through internal
+  patch views.
 * Read and create MPQE-wrapped MPQ archives using a caller-supplied
   authentication code.
+* Replace arbitrary fixed-size ranges within existing archive members,
+  including encrypted and compressed files, through transactional updates.
 * Read and write PKWARE implode, Huffman, zlib, bzip2, SPARSE, and mono or
-  stereo WAVE ADPCM compression. MPQ v2+ also supports the exclusive LZMA
-  method, and readers accept Blizzard multi-compression payloads.
-* Provide STANDARD and EXTENDED writer compression policies to balance
-  interoperability with broader implemented compression combinations.
+  stereo WAVE ADPCM compression, plus LZMA and multi-compression payloads.
 * Inspect archive, file, and block metadata, including names, sizes, flags,
   packed block sizes, compression methods, and stored attributes.
-* Read and create version-100 `(attributes)` metadata with CRC32, explicit
-  FILETIME, MD5, and PATCH_BIT information.
-* Generate and explicitly verify sector Adler-32 checksums and file-level
-  CRC32/MD5 attributes. Complete reads automatically verify available sector
-  checksums and, for lossless data, available CRC32/MD5 attributes.
+* Read and create attributes, including CRC32, MD5 and timestamps; generate
+  and verify sector checksums and file integrity metadata.
 * Detect, verify, and create weak MD5/RSA-512 internal signatures and strong
-  SHA-1/RSA-2048 external `NGIS` signatures using caller-supplied keys. Both
+  SHA-1/RSA-2048 external signatures using caller-supplied keys. Both
   mechanisms are legacy compatibility features, not modern authenticity
   protection.
 * Support little- and big-endian hosts through explicit little-endian MPQ
@@ -76,9 +71,10 @@ MPQ v2+ LZMA method.
 See the [developer guide](DEVELOPER.md) for API examples, optional metadata,
 checksum verification, archive signatures, and writer compression policies.
 
-For lossy WAVE ADPCM members, automatic file-level `(attributes)` CRC32/MD5
-comparison is intentionally skipped: decoded PCM cannot reproduce the original
-source bytes byte-for-byte. Packed-sector integrity checks remain available.
+Security note: MPQE creation and updates use private plaintext staging files.
+Cleanup is best effort; abnormal process or system termination may leave them
+behind. See [transactional modification](DEVELOPER.md#transactional-modification)
+for staging and publication details.
 
 ## Requirements
 
@@ -104,6 +100,15 @@ API, and uses an externally supplied native library. See the binding-specific
 documentation below for build, test, and library-loading instructions.
 
 ## Building
+
+Use Autotools for release builds on Linux (glibc and musl), macOS (x86_64
+and ARM64), and Windows with MinGW-w64. Use CMake for native Windows builds
+with MSVC (x64 and ARM64). CMake builds with other toolchains are for
+development and validation. Linux release shared libraries use Libtool
+versioning and carry the SONAME `libmpq.so.4`.
+
+Linux i686 and ARMv7 hard-float source builds use glibc. See the
+[ILP32 qualification and toolchain requirements](DEVELOPER.md#linux-ilp32-qualification).
 
 ### Unix (Autotools)
 
@@ -228,11 +233,14 @@ archives do not bundle private copies of these codec libraries.
 
 ### Windows
 
-The native C library supports MSVC x64 and ARM64 through CMake. Native CI
-runners build both architectures, run the C regression suite through CTest,
-and compile and execute installed consumers. Autotools remains the POSIX and
-MinGW-w64 build frontend, including native aarch64 via MSYS2 CLANGARM64.
-Windows language bindings are not included in this support.
+The native C library supports MSVC x64 and ARM64 through CMake. Regular CI
+runs the CTest suite on both architectures. Release packaging also
+checks installed SDK consumers. Autotools remains the POSIX and MinGW-w64
+build frontend, including native aarch64 via MSYS2 CLANGARM64.
+
+Both Windows C SDKs provide `mpq.dll`. For Windows binding packages
+and requirements, see the [Python](bindings/python/README.md),
+[Java](bindings/java/README.md), and [D](bindings/d/README.md) guides.
 
 #### MSVC (CMake)
 
@@ -275,9 +283,9 @@ For ARM64, use an MSYS2 CLANGARM64 shell on Windows ARM64. Install
 `--host=aarch64-w64-mingw32`; compiler and binary tools must resolve from
 `/clangarm64/bin`. This uses native Clang/LLVM, not a cross compiler.
 
-Provide MinGW-built zlib, bzip2, and lzma libraries, not Unix libraries. For
-cross-builds, set dependency include/library search paths as needed and run
-`make check LOG_COMPILER=wine` with the DLL directories in `WINEPATH`.
+Provide MinGW-built zlib, bzip2, and lzma libraries. For cross-builds, set the
+include and library search paths for the target dependencies. Run the full
+`make check` suite on Microsoft Windows.
 For a static-only build use `--disable-shared --enable-static`; the generated
 `libmpq-config --cflags --libs` supplies the include path and required libraries.
 
@@ -312,12 +320,12 @@ available through `man 3 libmpq`.
 ## Native C SDK packages
 
 Individual release downloads provide prebuilt native C SDKs for Linux glibc
-and musl (both x86_64 and aarch64), macOS arm64 and x86_64, Windows MSVC
-x64 and ARM64, and Windows MinGW-w64 x86_64 and aarch64 (MSYS2 CLANGARM64).
-Each SDK includes public headers, a shared library, platform-appropriate
-import libraries or development
-metadata, licenses, and documentation. The macOS SDKs are relocatable,
-architecture-specific `.tar.gz` development archives, not application installers.
+and musl (both x86_64 and aarch64), macOS arm64 and x86_64, Windows MSVC x64
+and ARM64, and Windows MinGW-w64 x86_64 and aarch64 (MSYS2 CLANGARM64). Each
+SDK includes public headers, a shared library, platform-appropriate import
+libraries or development metadata, licenses, and documentation. The macOS SDKs
+are relocatable, architecture-specific `.tar.gz` development archives, not
+application installers.
 
 Linux and macOS SDKs use their relevant system runtime and codec dependencies.
 Windows SDK ZIPs bundle the required non-system runtime DLLs under `bin/`;
@@ -346,21 +354,8 @@ required to use libmpq.
 
 See the [developer guide](DEVELOPER.md) for API integration and the
 [release guide](RELEASING.md) for release workflows. For an
-implementation-oriented overview of MPQ v1 through v4
-headers, tables, encryption, sectors, and compression, see the
-[MPQ format guide](MPQ.md).
-
-## Limitations
-
-* Archive creation is currently limited to seekable MPQ v1 and v2 archives.
-  MPQ v3/v4, HET/BET tables, and related format extensions are not supported.
-* Encrypted random-access writing is not supported. MPQE modification uses
-  transactional decoding and re-encryption instead.
-* MPQE creation and updates use private plaintext staging files. Cleanup is
-  best effort, so abnormal process or system termination may leave one behind.
-
-See [MPQ.md](MPQ.md) for MPQE signatures and patch namespace format behavior,
-and [DEVELOPER.md](DEVELOPER.md) for authentication and prefix-discovery policy.
+implementation-oriented overview of MPQ headers, tables,
+encryption, sectors, and compression, see the [MPQ format guide](MPQ.md).
 
 ## Contributing
 
@@ -395,7 +390,7 @@ Thanks to the contributors whose earlier work helped make libmpq possible:
 ## Licensing
 
 libmpq is licensed under the GNU Lesser General Public License, version 2.1
-or later. See [`COPYING.LESSER`](COPYING.LESSER) for the library license and
-[`COPYING`](COPYING) for the corresponding GNU GPL license text. The
+or later. See [COPYING.LESSER](COPYING.LESSER) for the library license and
+[COPYING](COPYING) for the corresponding GNU GPL license text. The
 relicensing history and approval record are available in
-[`RELICENSING.md`](RELICENSING.md).
+[RELICENSING.md](RELICENSING.md).

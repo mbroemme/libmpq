@@ -40,8 +40,22 @@ public final class Mpq {
     public static final int VERIFY_FILE_CRC32 = 0x2;
     /** Request comparison of the stored MD5, or report its mismatch. */
     public static final int VERIFY_FILE_MD5 = 0x4;
-    /** Request all implemented file checksum comparisons. */
-    public static final int VERIFY_ALL = VERIFY_SECTOR_CRC | VERIFY_FILE_CRC32 | VERIFY_FILE_MD5;
+    /** Request raw stored MPQ v4 member chunk MD5 comparison. */
+    public static final int VERIFY_RAW_MD5 = 0x8;
+    /** Request comparison of the stored archive-header MD5. */
+    public static final int VERIFY_METADATA_HEADER_MD5 = 0x00000100;
+    public static final int VERIFY_METADATA_HASH_MD5 = 0x00000200;
+    public static final int VERIFY_METADATA_BLOCK_MD5 = 0x00000400;
+    public static final int VERIFY_METADATA_HI_BLOCK_MD5 = 0x00000800;
+    public static final int VERIFY_METADATA_HET_MD5 = 0x00001000;
+    public static final int VERIFY_METADATA_BET_MD5 = 0x00002000;
+    public static final int VERIFY_METADATA_HET_RAW_MD5 = 0x00004000;
+    public static final int VERIFY_METADATA_BET_RAW_MD5 = 0x00008000;
+    /** Request all archive structural and table RAW MD5 checks (0xFF00). */
+    public static final int VERIFY_METADATA_ALL = 0x0000ff00;
+    /** Request all member checks (0xF), including RAW MD5 as of v0.9.0. */
+    public static final int VERIFY_ALL =
+        VERIFY_SECTOR_CRC | VERIFY_FILE_CRC32 | VERIFY_FILE_MD5 | VERIFY_RAW_MD5;
     public static final int SIGNATURE_WEAK = 0x00000001;
     public static final int SIGNATURE_STRONG = 0x00000002;
     /** Native failure while opening or creating a file. */
@@ -70,9 +84,17 @@ public final class Mpq {
     public static final int ERROR_UNPACK = -12;
 
     /** Creation selector for the MPQ v1 archive layout. */
-    public static final int ARCHIVE_VERSION_ONE = 0;
+    public static final int ARCHIVE_VERSION_1 = 0;
     /** Creation selector for the MPQ v2 archive layout. */
-    public static final int ARCHIVE_VERSION_TWO = 1;
+    public static final int ARCHIVE_VERSION_2 = 1;
+    /** Creation selector for the mixed HET/BET and classic MPQ v3 layout. */
+    public static final int ARCHIVE_VERSION_3 = 2;
+    /** Creation selector for MPQ v4 with stored-table and raw-chunk MD5 digests. */
+    public static final int ARCHIVE_VERSION_4 = 3;
+    /** Compatibility alias for the v0.8.1 MPQ v1 selector. */
+    public static final int ARCHIVE_VERSION_ONE = ARCHIVE_VERSION_1;
+    /** Compatibility alias for the v0.8.1 MPQ v2 selector. */
+    public static final int ARCHIVE_VERSION_TWO = ARCHIVE_VERSION_2;
     /** Creation flag requesting a generated {@code (listfile)} entry. */
     public static final int ARCHIVE_CREATE_LISTFILE = 0x00000001;
     /** Select EXTENDED compression in archive creation flags; zero defaults to STANDARD. */
@@ -85,8 +107,17 @@ public final class Mpq {
     public static final int FILE_FLAG_IMPLODE = 0x00000100;
     /** MPQ flag for multi-compression storage. */
     public static final int FILE_FLAG_COMPRESS = 0x00000200;
+    /** The filename identity is stored in the classic hash table. */
+    public static final int IDENTITY_CLASSIC = 0x00000001;
+    /** The filename identity has reconciled HET/BET provenance. */
+    public static final int IDENTITY_BET = 0x00000002;
     /** MPQ flag for encrypted storage. */
     public static final int FILE_FLAG_ENCRYPTED = 0x00010000;
+    public static final int FILE_FLAG_KEY = 0x00020000;
+    /** Member stores a PTCH payload rather than final target bytes. */
+    public static final int FILE_FLAG_PATCH_FILE = 0x00100000;
+    /** Member deletes a file in a patch view. */
+    public static final int FILE_FLAG_DELETE_MARKER = 0x02000000;
     /** MPQ flag for single-unit, non-sectorized storage. */
     public static final int FILE_FLAG_SINGLE = 0x01000000;
     /** Generate checksums for sectorized compressed/imploded files. */
@@ -136,16 +167,22 @@ public final class Mpq {
     }
 
     /**
-     * Calculates the three Storm hash values used to locate a UTF-8 MPQ
-     * filename.  The returned values are stored in Java {@code int}s but must
+     * Calculates the three classic Storm hash values for a UTF-8 MPQ
+     * filename. The input must be valid UTF-16 and contain no NUL. The
+     * returned values are stored in Java {@code int}s but must
      * be treated as unsigned 32-bit values when serialized or compared.
      *
      * @param filename MPQ filename using the archive's Storm hashing rules
-     * @return the hash-name, hash-extension, and hash-table values
+     * @return the initial-slot hash and the two stored comparison hashes, in that order
      */
     public static StormHash fileHash(String filename) {
+        return fileHashBytes(MpqName.ofUtf8(filename));
+    }
+
+    /** Byte-exact form of {@link #fileHash(String)}. */
+    public static StormHash fileHashBytes(MpqName filename) {
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment name = Support.text(arena, filename);
+            MemorySegment name = filename.marshal(arena);
             MemorySegment hash1 = arena.allocate(java.lang.foreign.ValueLayout.JAVA_INT);
             MemorySegment hash2 = arena.allocate(java.lang.foreign.ValueLayout.JAVA_INT);
             MemorySegment hash3 = arena.allocate(java.lang.foreign.ValueLayout.JAVA_INT);
@@ -155,6 +192,6 @@ public final class Mpq {
         }
     }
 
-    /** Three unsigned 32-bit Storm hashes for one MPQ filename. */
+    /** Three unsigned 32-bit Storm hashes for classic lookup of one MPQ filename. */
     public record StormHash(int hash1, int hash2, int hash3) { }
 }

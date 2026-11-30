@@ -22,16 +22,18 @@ public final class MpqFileWriter implements AutoCloseable {
 
     /** Set Windows FILETIME bits, not Unix time, without importing filesystem metadata. */
     public void timestamp(long filetime) throws LibmpqException {
-        if (handle == null || handle.equals(MemorySegment.NULL))
+        if (!archive.isOpenForWriter() || handle == null || handle.equals(MemorySegment.NULL))
             throw new IllegalStateException("Writer is finished");
         Support.check(LibmpqNative.writerTimestamp(handle, filetime));
     }
+    private final Archive archive;
     private MemorySegment handle;
     private final long expected;
     private long written;
 
     /** Wraps the native writer handle and records its declared size. */
-    MpqFileWriter(MemorySegment handle, long expected) {
+    MpqFileWriter(Archive archive, MemorySegment handle, long expected) {
+        this.archive = archive;
         this.handle = handle;
         this.expected = expected;
     }
@@ -46,16 +48,47 @@ public final class MpqFileWriter implements AutoCloseable {
      * @throws IllegalStateException if the writer has already been finished
      */
     public void write(byte[] data) throws LibmpqException {
-        if (handle == null || handle.equals(MemorySegment.NULL)) {
+        requireActive();
+        checkWriteSize(data.length);
+        try (Arena arena = Arena.ofConfined()) {
+            writeNative(Support.bytes(arena, data), data.length);
+        }
+    }
+
+    /**
+     * Appends bytes from caller-owned native memory in one native call.
+     * Keep the segment alive and unchanged until return. Empty and read-only
+     * inputs are supported. Native output errors can occur after some bytes have
+     * been accepted and can latch on the parent archive.
+     *
+     * @param data native segment containing the bytes to append
+     * @throws LibmpqException if native writing fails
+     * @throws IllegalArgumentException if the segment is invalid or exceeds the declared size
+     * @throws IllegalStateException if the writer or its parent has closed
+     */
+    public void writeSegment(MemorySegment data) throws LibmpqException {
+        requireActive();
+        Support.checkNativeBuffer(data, false);
+        long length = data.byteSize();
+        checkWriteSize(length);
+        writeNative(data, length);
+    }
+
+    private void requireActive() {
+        if (!archive.isOpenForWriter() || handle == null || handle.equals(MemorySegment.NULL)) {
             throw new IllegalStateException("Writer is finished");
         }
-        if (data.length > expected - written) {
+    }
+
+    private void checkWriteSize(long length) {
+        if (length > expected - written) {
             throw new IllegalArgumentException("write exceeds declared file size");
         }
-        try (Arena arena = Arena.ofConfined()) {
-            Support.check(LibmpqNative.writerWrite(handle, Support.bytes(arena, data), data.length));
-        }
-        written += data.length;
+    }
+
+    private void writeNative(MemorySegment data, long length) throws LibmpqException {
+        Support.check(LibmpqNative.writerWrite(handle, data, length));
+        written += length;
     }
 
     /**
@@ -68,7 +101,7 @@ public final class MpqFileWriter implements AutoCloseable {
      */
     public void finish() throws LibmpqException {
         MemorySegment current = handle;
-        if (current == null || current.equals(MemorySegment.NULL)) {
+        if (!archive.isOpenForWriter() || current == null || current.equals(MemorySegment.NULL)) {
             return;
         }
         handle = MemorySegment.NULL;

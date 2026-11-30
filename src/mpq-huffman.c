@@ -211,7 +211,7 @@ static const uint8_t huffman_initial_weights[] = {
 };
 
 #define HUFFMAN_INITIAL_WEIGHT_BLOCK_SIZE 258U
-#define HUFFMAN_INITIAL_WEIGHT_TYPES                                                               \
+#define HUFFMAN_INITIAL_WEIGHT_TYPES \
     (sizeof(huffman_initial_weights) / HUFFMAN_INITIAL_WEIGHT_BLOCK_SIZE)
 
 /*
@@ -1193,5 +1193,7 @@ libmpq__huffman_encode(
     }
     while (os->out_pos < 4)
         os->out_buf[os->out_pos++] = 0;
+    if (os->out_pos > INT32_MAX)
+        return LIBMPQ_ERROR_SIZE;
     return (int32_t)os->out_pos;
 }

@@ -18,7 +18,7 @@
  */
 
 #include "mpq-signature.h"
-#include "mpq-archive.h"
+#include "mpq-api.h"
 #include "mpq-block.h"
 #include "mpq-crypto.h"
 #include "mpq-file.h"
@@ -55,27 +55,34 @@ locate(mpq_archive_s *a, uint64_t *offset, uint64_t *extent, uint8_t payload[LIB
     uint64_t table;
     uint64_t table_size;
     int32_t result;
+    if (a->het_data != NULL) {
+        uint32_t number;
+        result = libmpq__file_number(a, LIBMPQ_SIGNATURE_NAME, &number);
+        if (result != 0)
+            return result;
+        index = a->mpq_map[number].entry_index;
+    }
     libmpq__file_hash(LIBMPQ_SIGNATURE_NAME, &h1, &h2, &h3);
-    for (i = 0; i < a->mpq_header.hash_table_count; ++i) {
+    for (i = 0; a->het_data == NULL && i < a->mpq_header.hash_table_count; ++i) {
         const mpq_hash_s *entry = &a->mpq_hash[i];
         if (entry->block_table_index >= LIBMPQ_HASH_DELETED || entry->hash_a != h2 ||
             entry->hash_b != h3)
             continue;
         if (index != UINT32_MAX || entry->locale != 0 || entry->platform != 0 ||
-            entry->block_table_index >= a->mpq_header.block_table_count)
+            libmpq__entry_index_from_classic(a, entry->block_table_index, &index) != 0)
             return LIBMPQ_ERROR_FORMAT;
-        index = entry->block_table_index;
     }
     if (index == UINT32_MAX)
         return LIBMPQ_ERROR_EXIST;
     result = libmpq__archive_signature_extent(a, &size);
     if (result != 0)
         return result;
-    if (a->mpq_block[index].unpacked_size != LIBMPQ_SIGNATURE_SIZE ||
-        a->mpq_block[index].packed_size != LIBMPQ_SIGNATURE_SIZE ||
-        (a->mpq_block[index].flags & ~LIBMPQ_FLAG_SINGLE) != LIBMPQ_FLAG_EXISTS)
+    if (a->mpq_entry[index].unpacked_size != LIBMPQ_SIGNATURE_SIZE ||
+        a->mpq_entry[index].packed_size != LIBMPQ_SIGNATURE_SIZE ||
+        (a->mpq_entry[index].flags & ~(LIBMPQ_FLAG_SINGLE | LIBMPQ_FLAG_SIGNATURE)) !=
+            LIBMPQ_FLAG_EXISTS)
         return LIBMPQ_ERROR_FORMAT;
-    pos = a->mpq_block[index].offset | ((uint64_t)a->mpq_block_ex[index].offset_high << 32);
+    pos = a->mpq_entry[index].offset;
     if (a->archive_offset < 0 || size < a->mpq_header.header_size ||
         pos < a->mpq_header.header_size || pos > size || size - pos < LIBMPQ_SIGNATURE_SIZE ||
         (uint64_t)a->archive_offset > a->file_size ||
@@ -96,11 +103,19 @@ locate(mpq_archive_s *a, uint64_t *offset, uint64_t *extent, uint8_t payload[LIB
     if (table != 0 &&
         (table > size || table_size > size - table || overlaps(table, table_size, pos)))
         return LIBMPQ_ERROR_FORMAT;
-    for (i = 0; i < a->mpq_header.block_table_count; ++i) {
-        uint64_t other = a->mpq_block[i].offset | ((uint64_t)a->mpq_block_ex[i].offset_high << 32);
-        if ((a->mpq_block[i].flags & LIBMPQ_FLAG_EXISTS) && a->mpq_block[i].packed_size != 0) {
-            if (other > size || a->mpq_block[i].packed_size > size - other ||
-                (i != index && overlaps(other, a->mpq_block[i].packed_size, pos)))
+    if (a->het_data != NULL) {
+        uint64_t het_size;
+        uint64_t bet_size;
+        if (libmpq__reader_ext_table_sizes(a, &het_size, &bet_size) != 0 ||
+            overlaps(a->mpq_header_v3.het_table_offset, het_size, pos) ||
+            overlaps(a->mpq_header_v3.bet_table_offset, bet_size, pos))
+            return LIBMPQ_ERROR_FORMAT;
+    }
+    for (i = 0; i < a->entry_count; ++i) {
+        uint64_t other = a->mpq_entry[i].offset;
+        if ((a->mpq_entry[i].flags & LIBMPQ_FLAG_EXISTS) && a->mpq_entry[i].packed_size != 0) {
+            if (other > size || a->mpq_entry[i].packed_size > size - other ||
+                (i != index && overlaps(other, a->mpq_entry[i].packed_size, pos)))
                 return LIBMPQ_ERROR_FORMAT;
         }
     }
@@ -212,7 +227,7 @@ signature_hash_range(mpq_archive_s *a, uint64_t extent, uint64_t *start, uint64_
 }
 
 static int32_t
-strong_digest_base(mpq_archive_s *a, uint64_t start, uint64_t size, mpq_sha1_s *context)
+strong_digest_base(mpq_source_s *source, uint64_t start, uint64_t size, mpq_sha1_s *context)
 {
     uint8_t buffer[16384];
     uint64_t pos = 0;
@@ -220,7 +235,7 @@ strong_digest_base(mpq_archive_s *a, uint64_t start, uint64_t size, mpq_sha1_s *
     libmpq__sha1_init(context);
     while (pos < size) {
         size_t count = size - pos < sizeof(buffer) ? (size_t)(size - pos) : sizeof(buffer);
-        result = libmpq__source_read_at(a->source, start + pos, buffer, count);
+        result = libmpq__source_read_at(source, start + pos, buffer, count);
         if (result != 0)
             return result;
         libmpq__sha1_update(context, buffer, count);
@@ -308,7 +323,7 @@ strong_verify(mpq_archive_s *a, const uint8_t *key, size_t key_size, uint32_t *m
     result = libmpq__rsa_strong_public_operation(key, input, actual);
     if (result != 0)
         return result;
-    result = strong_digest_base(a, start, size, &base);
+    result = strong_digest_base(a->source, start, size, &base);
     if (result != 0)
         return result;
     for (variant = 0; variant < 3; ++variant) {
@@ -418,16 +433,27 @@ libmpq__signature_configure(mpq_archive_s *a, uint32_t type, const uint8_t *key,
     int32_t result;
     if (a == NULL)
         return LIBMPQ_ERROR_EXIST;
+    if ((a->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4 || a->write_io != NULL) &&
+        a->write_error != 0)
+        return a->write_error;
     if (!a->write_mode || a->write_finalized || a->write_current)
         return LIBMPQ_ERROR_NOT_INITIALIZED;
     if (type == LIBMPQ_SIGNATURE_STRONG) {
         if (a->write_mpqe || a->write_strong_signature ||
             libmpq__rsa_strong_key_validate(key, key_size) != 0)
             return LIBMPQ_ERROR_FORMAT;
+        if (a->fp == NULL && a->write_io != NULL && a->write_io->read_at == NULL)
+            return LIBMPQ_ERROR_EXIST;
         memcpy(a->write_strong_signature_key, key, LIBMPQ_RSA_STRONG_KEY_SIZE);
         a->write_strong_signature = 1;
+        a->write_raw_locked = 1;
         return 0;
     }
+
+    /* Weak signing rewrites a member after its raw digests have been stored. */
+    if (type == LIBMPQ_SIGNATURE_WEAK && a->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4 &&
+        a->mpq_header_v4.raw_chunk_size != 0)
+        return LIBMPQ_ERROR_FORMAT;
     if (type != LIBMPQ_SIGNATURE_WEAK || a->write_signature ||
         libmpq__rsa_weak_key_validate(key, key_size) != 0)
         return LIBMPQ_ERROR_FORMAT;
@@ -438,103 +464,152 @@ libmpq__signature_configure(mpq_archive_s *a, uint32_t type, const uint8_t *key,
             a->mpq_hash[i].hash_b == h3)
             return LIBMPQ_ERROR_FORMAT;
     }
+    if (a->fp == NULL && a->write_io != NULL && a->write_io->read_at == NULL)
+        return LIBMPQ_ERROR_EXIST;
     result = libmpq__writer_file_add(a, LIBMPQ_SIGNATURE_NAME, zero, sizeof(zero), &options);
     if (result != 0)
         return result;
     if (a->write_attributes != NULL)
         memset(&a->write_attributes[index], 0, sizeof(*a->write_attributes));
-    a->write_signature_offset = a->mpq_block[index].offset;
+    a->write_signature_offset =
+        a->mpq_block[index].offset | ((uint64_t)a->mpq_block_ex[index].offset_high << 32);
     memcpy(a->write_signature_key, key, LIBMPQ_RSA_KEY_SIZE);
     a->write_signature = 1;
+    a->write_raw_locked = 1;
     return 0;
 }
 
+/* Share encoding and bounded hashing between zero-origin writers and finalized stages. */
 static int32_t
-strong_finish(mpq_archive_s *a, uint64_t size)
+signature_write(
+    mpq_source_s *source, FILE *file, mpq_archive_s *writer, uint32_t type, const uint8_t *key,
+    uint64_t start, uint64_t size, uint64_t offset
+)
 {
-    static const uint8_t marker[LIBMPQ_STRONG_SIGNATURE_MARKER_SIZE] = { 'N', 'G', 'I', 'S' };
-    mpq_source_s source = { 0 };
-    mpq_sha1_s context;
-    uint8_t buffer[16384];
+    static const uint8_t marker[4] = { 'N', 'G', 'I', 'S' };
     uint8_t digest[LIBMPQ_SHA1_SIZE];
-    uint8_t encoded[LIBMPQ_STRONG_SIGNATURE_SIZE];
-    uint8_t signature[LIBMPQ_STRONG_SIGNATURE_SIZE];
-    uint8_t reversed[LIBMPQ_STRONG_SIGNATURE_SIZE];
-    uint64_t pos = 0;
-    size_t i;
-    int32_t result = 0;
-
-    if (!a->write_strong_signature)
-        return 0;
-    result = libmpq__source_borrow_file(&source, a->fp, size);
-    libmpq__sha1_init(&context);
-    while (result == 0 && pos < size) {
-        size_t count = size - pos < sizeof(buffer) ? (size_t)(size - pos) : sizeof(buffer);
-        result = libmpq__source_read_at(&source, pos, buffer, count);
-        if (result != 0)
-            break;
-        libmpq__sha1_update(&context, buffer, count);
-        pos += count;
+    uint8_t encoded[LIBMPQ_RSA_MAX_SIZE];
+    uint8_t signature[LIBMPQ_RSA_MAX_SIZE];
+    uint8_t reversed[LIBMPQ_RSA_MAX_SIZE];
+    size_t width = type == LIBMPQ_SIGNATURE_WEAK ? LIBMPQ_RSA_SIZE : LIBMPQ_RSA_STRONG_SIZE;
+    uint64_t position = offset;
+    int32_t result;
+    if (type == LIBMPQ_SIGNATURE_WEAK) {
+        if (offset < start || offset > (uint64_t)INT64_MAX - LIBMPQ_SIGNATURE_PREFIX_SIZE)
+            return LIBMPQ_ERROR_FORMAT;
+        result = digest_archive(source, start, size, offset - start, digest);
+        if (result == 0) {
+            libmpq__rsa_md5_encode(digest, encoded);
+            result = libmpq__rsa_weak_operation(key, encoded, signature);
+        }
+        position += LIBMPQ_SIGNATURE_PREFIX_SIZE;
+    } else {
+        mpq_sha1_s context;
+        result = strong_digest_base(source, start, size, &context);
+        if (result == 0) {
+            libmpq__sha1_final(&context, digest);
+            strong_encoded(digest, encoded);
+            result = libmpq__rsa_strong_private_operation(key, encoded, signature);
+        }
+        libmpq__rsa_clear(&context, sizeof(context));
     }
     if (result == 0) {
-        libmpq__sha1_final(&context, digest);
-        strong_encoded(digest, encoded);
-        result =
-            libmpq__rsa_strong_private_operation(a->write_strong_signature_key, encoded, signature);
-    }
-    if (result == 0) {
-        for (i = 0; i < sizeof(reversed); ++i)
-            reversed[i] = signature[sizeof(reversed) - 1 - i];
-        if (libmpq__file_seek(a->fp, (libmpq__off_t)size, SEEK_SET) < 0)
+        for (size_t i = 0; i < width; ++i)
+            reversed[i] = signature[width - 1 - i];
+        if (writer != NULL) {
+            if (type == LIBMPQ_SIGNATURE_STRONG) {
+                if (position > (uint64_t)INT64_MAX - sizeof(marker) - width)
+                    result = LIBMPQ_ERROR_SIZE;
+                else
+                    result =
+                        libmpq__writer_output_write_at(writer, position, marker, sizeof(marker));
+                position += sizeof(marker);
+            }
+            if (result == 0)
+                result = libmpq__writer_output_write_at(writer, position, reversed, width);
+        } else if (position > (uint64_t)INT64_MAX ||
+                   libmpq__file_seek(file, (libmpq__off_t)position, SEEK_SET) != 0)
             result = LIBMPQ_ERROR_SEEK;
-        else if (fwrite(marker, 1, sizeof(marker), a->fp) != sizeof(marker) ||
-                 fwrite(reversed, 1, sizeof(reversed), a->fp) != sizeof(reversed) ||
-                 fflush(a->fp) != 0)
+        else if ((type == LIBMPQ_SIGNATURE_STRONG &&
+                  fwrite(marker, 1, sizeof(marker), file) != sizeof(marker)) ||
+                 fwrite(reversed, 1, width, file) != width || fflush(file) != 0)
             result = LIBMPQ_ERROR_WRITE;
     }
-    libmpq__rsa_clear(a->write_strong_signature_key, sizeof(a->write_strong_signature_key));
+    libmpq__rsa_clear(digest, sizeof(digest));
+    libmpq__rsa_clear(encoded, sizeof(encoded));
     libmpq__rsa_clear(signature, sizeof(signature));
     libmpq__rsa_clear(reversed, sizeof(reversed));
-    libmpq__source_discard(&source);
     return result;
 }
 
+/* Sign only a completed physical candidate; callers own its publication and file handles. */
+int32_t
+libmpq__signature_sign_file(
+    mpq_archive_s *archive, FILE *file, uint32_t type, const uint8_t *key, size_t key_size
+)
+{
+    uint64_t extent;
+    uint64_t offset;
+    uint64_t start;
+    uint64_t size;
+    uint8_t payload[LIBMPQ_SIGNATURE_SIZE];
+    int32_t result;
+    if (archive == NULL || file == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    if (archive->write_mode)
+        return LIBMPQ_ERROR_NOT_INITIALIZED;
+    if (type == LIBMPQ_SIGNATURE_WEAK) {
+        if (libmpq__rsa_weak_key_validate(key, key_size) != 0 ||
+            (archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4 &&
+             archive->mpq_header_v4.raw_chunk_size != 0))
+            return LIBMPQ_ERROR_FORMAT;
+        result = locate(archive, &offset, &extent, payload);
+        if (result == 0)
+            offset += (uint64_t)archive->archive_offset;
+    } else if (type == LIBMPQ_SIGNATURE_STRONG) {
+        if (libmpq__rsa_strong_key_validate(key, key_size) != 0 ||
+            libmpq__source_is_mpqe(archive->source))
+            return LIBMPQ_ERROR_FORMAT;
+        result = libmpq__archive_signature_extent(archive, &extent);
+        if (result == 0) {
+            if (archive->archive_offset < 0 ||
+                extent > (uint64_t)INT64_MAX - (uint64_t)archive->archive_offset ||
+                (uint64_t)archive->archive_offset + extent >
+                    (uint64_t)INT64_MAX - LIBMPQ_STRONG_TRAILER_SIZE)
+                return LIBMPQ_ERROR_SIZE;
+            offset = (uint64_t)archive->archive_offset + extent;
+        }
+    } else
+        return LIBMPQ_ERROR_FORMAT;
+    if (result == 0)
+        result = signature_hash_range(archive, extent, &start, &size);
+    if (result == 0)
+        result = signature_write(archive->source, file, NULL, type, key, start, size, offset);
+    return result;
+}
+
+/* Existing writer signing keeps its zero-origin order and consumes every copied key. */
 int32_t
 libmpq__signature_finish(mpq_archive_s *a, uint64_t size)
 {
     mpq_source_s source = { 0 };
-    uint8_t digest[LIBMPQ_MD5_SIZE];
-    uint8_t encoded[LIBMPQ_RSA_SIZE];
-    uint8_t signature[LIBMPQ_RSA_SIZE];
-    uint8_t reversed[LIBMPQ_RSA_SIZE];
-    size_t i;
     int32_t result = 0;
-    if (a->write_signature) {
-        result = libmpq__source_borrow_file(&source, a->fp, size);
-        if (result == 0)
-            result = digest_archive(&source, 0, size, a->write_signature_offset, digest);
-        if (result == 0) {
-            libmpq__rsa_md5_encode(digest, encoded);
-            result = libmpq__rsa_weak_operation(a->write_signature_key, encoded, signature);
-        }
-        if (result == 0) {
-            for (i = 0; i < LIBMPQ_RSA_SIZE; ++i)
-                reversed[i] = signature[(LIBMPQ_RSA_SIZE - 1) - i];
-            if (libmpq__file_seek(
-                    a->fp, (libmpq__off_t)a->write_signature_offset + LIBMPQ_SIGNATURE_PREFIX_SIZE,
-                    SEEK_SET
-                ) < 0)
-                result = LIBMPQ_ERROR_SEEK;
-            else if (fwrite(reversed, 1, LIBMPQ_RSA_SIZE, a->fp) != LIBMPQ_RSA_SIZE ||
-                     fflush(a->fp) != 0)
-                result = LIBMPQ_ERROR_WRITE;
-        }
-    }
+    mpq_archive_s *writer = a->fp == NULL && a->write_io != NULL ? a : NULL;
+
+    if (a->write_signature || a->write_strong_signature)
+        result = libmpq__writer_output_borrow_source(a, &source, size);
+    if (result == 0 && a->write_signature)
+        result = signature_write(
+            &source, a->fp, writer, LIBMPQ_SIGNATURE_WEAK, a->write_signature_key, 0, size,
+            a->write_signature_offset
+        );
+    if (result == 0 && a->write_strong_signature)
+        result = signature_write(
+            &source, a->fp, writer, LIBMPQ_SIGNATURE_STRONG, a->write_strong_signature_key, 0, size,
+            size
+        );
     libmpq__rsa_clear(a->write_signature_key, sizeof(a->write_signature_key));
-    libmpq__rsa_clear(signature, sizeof(signature));
-    libmpq__rsa_clear(reversed, sizeof(reversed));
+    libmpq__rsa_clear(a->write_strong_signature_key, sizeof(a->write_strong_signature_key));
     libmpq__source_discard(&source);
-    if (result == 0)
-        result = strong_finish(a, size);
     return result;
 }

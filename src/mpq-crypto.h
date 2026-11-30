@@ -29,6 +29,9 @@
  */
 uint32_t libmpq__crypto_hash_string(const char *key, uint32_t offset);
 
+/* Hash the basename after the final '/' or '\\'; name is a non-NULL NUL-terminated string. */
+uint32_t libmpq__crypto_file_key(const char *name);
+
 /*
  * Encrypt complete little-endian words in place with the MPQ stream cipher.
  * The buffer is caller-owned and may contain a trailing partial word, which
@@ -39,6 +42,14 @@ int32_t libmpq__crypto_encrypt_block(uint8_t *in_buf, uint32_t in_size, uint32_t
 
 /* Decrypt an MPQ cipher block in place; trailing bytes shorter than one word remain unchanged. */
 int32_t libmpq__crypto_decrypt_block(uint8_t *in_buf, uint32_t in_size, uint32_t seed);
+
+/*
+ * Re-encrypt one block incrementally. Initialize state to old key, 0xeeeeeeee,
+ * new key, 0xeeeeeeee at each sector/table boundary. Every call except the
+ * final call for that block must have a multiple-of-four size. The caller owns
+ * buffer and state; trailing partial words on the final call remain unchanged.
+ */
+void libmpq__crypto_reencrypt_block(uint8_t *buffer, uint32_t size, uint32_t state[4]);
 
 /*
  * Recover a file encryption seed by testing known signatures in an encrypted

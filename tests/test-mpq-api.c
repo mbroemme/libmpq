@@ -20,6 +20,7 @@
 /* Exercise the complete public archive, file, lookup, and block API. */
 #include "test-mpq-helper.h"
 
+#include <libmpq/mpq.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,6 +70,7 @@ test_custom_io(const char *path)
     mpq_archive_s *clone = NULL;
     mpq_stream_s *stream = NULL;
     mpq_stream_s *second_stream = NULL;
+    mpq_stream_s *identity_stream = NULL;
     uint8_t *embedded = NULL;
     uint8_t *raw = NULL;
     uint8_t output[16];
@@ -80,7 +82,9 @@ test_custom_io(const char *path)
 
     TEST_CHECK(test_read_path(path, &raw, &source.size) == 0);
     source.data = raw;
+#if SIZE_MAX > INT64_MAX
     TEST_CHECK(source.size <= INT64_MAX);
+#endif
     TEST_CHECK(
         libmpq__archive_open_io(NULL, &source, memory_read_at, source.size, 0, NULL) ==
         LIBMPQ_ERROR_EXIST
@@ -120,6 +124,7 @@ test_custom_io(const char *path)
     TEST_CHECK(transferred == 10 && memcmp(output, "public API", 10) == 0);
     TEST_CHECK(libmpq__stream_open(archive, number, &stream) == 0);
     TEST_CHECK(libmpq__stream_open_name(archive, "payload", &second_stream) == 0);
+    TEST_CHECK(libmpq__stream_open_name_identity(archive, "payload", 0, 0, &identity_stream) == 0);
     TEST_CHECK(libmpq__archive_clone(&clone, archive) == 0);
     TEST_CHECK(libmpq__archive_close(archive) == 0);
     archive = NULL;
@@ -136,6 +141,9 @@ test_custom_io(const char *path)
     stream = NULL;
     TEST_CHECK(libmpq__stream_read(second_stream, output, 1, &transferred) == 0);
     TEST_CHECK(transferred == 1 && output[0] == 'p');
+    TEST_CHECK(libmpq__stream_read(identity_stream, output, 10, &transferred) == 0);
+    TEST_CHECK(transferred == 10 && memcmp(output, "public API", 10) == 0);
+    TEST_CHECK(libmpq__stream_close(identity_stream) == 0);
     TEST_CHECK(libmpq__stream_close(second_stream) == 0);
     second_stream = NULL;
     TEST_CHECK(libmpq__file_number(clone, "payload", &number) == 0);
@@ -169,6 +177,21 @@ test_custom_io(const char *path)
             &archive, &source, memory_read_at, source.size, (libmpq__off_t)sizeof(prefix), NULL
         ) == 0
     );
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    archive = NULL;
+
+    TEST_CHECK(
+        libmpq__archive_open_io(&archive, &source, memory_read_at, source.size, -1, NULL) == 0
+    );
+    source.failure = LIBMPQ_ERROR_READ;
+    identity_stream = (mpq_stream_s *)&source;
+    TEST_CHECK(
+        libmpq__stream_open_name_identity(archive, "payload", 0, 0, &identity_stream) ==
+        LIBMPQ_ERROR_READ
+    );
+    TEST_CHECK(identity_stream == NULL);
+    source.failure = 0;
+    TEST_CHECK(libmpq__file_number_from_identity(archive, "payload", 0, 0, &number) == 0);
     TEST_CHECK(libmpq__archive_close(archive) == 0);
     archive = NULL;
 
@@ -208,6 +231,8 @@ test_error_strings(void)
         TEST_CHECK(libmpq__strerror(code) != NULL);
     TEST_CHECK(libmpq__strerror(1) == NULL);
     TEST_CHECK(libmpq__strerror(LIBMPQ_ERROR_UNPACK - 1) == NULL);
+    TEST_CHECK(libmpq__strerror(INT32_MIN) == NULL);
+    TEST_CHECK(libmpq__strerror(INT32_MAX) == NULL);
     return 0;
 }
 
@@ -216,15 +241,15 @@ static int
 test_create_errors(void)
 {
     mpq_archive_s *archive = NULL;
-    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_ONE, 8, 4096, 0, 0 };
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096, 0, 0 };
     char path[128];
 
     TEST_CHECK(test_temp_path(path, sizeof(path), "invalid") == 0);
     TEST_CHECK(libmpq__archive_create(NULL, path, &options) == LIBMPQ_ERROR_EXIST);
     TEST_CHECK(libmpq__archive_create(&archive, NULL, &options) == LIBMPQ_ERROR_EXIST);
-    options.version = LIBMPQ_ARCHIVE_VERSION_TWO + 1;
+    options.version = LIBMPQ_ARCHIVE_VERSION_4 + 1;
     TEST_CHECK(libmpq__archive_create(&archive, path, &options) == LIBMPQ_ERROR_FORMAT);
-    options.version = LIBMPQ_ARCHIVE_VERSION_ONE;
+    options.version = LIBMPQ_ARCHIVE_VERSION_1;
     options.sector_size = 1000;
     TEST_CHECK(libmpq__archive_create(&archive, path, &options) == LIBMPQ_ERROR_FORMAT);
     options.sector_size = 4096;
@@ -288,7 +313,8 @@ test_writer_errors(mpq_archive_s *archive)
                                    0 };
 
     TEST_CHECK(libmpq__writer_begin(NULL, "null", 0, NULL, &writer) == LIBMPQ_ERROR_FORMAT);
-    TEST_CHECK(libmpq__writer_begin(archive, NULL, 0, NULL, &writer) == LIBMPQ_ERROR_FORMAT);
+    TEST_CHECK(libmpq__writer_begin(archive, NULL, 0, NULL, &writer) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__writer_begin(archive, "", 0, NULL, &writer) == LIBMPQ_ERROR_EXIST);
     TEST_CHECK(libmpq__writer_begin(archive, "negative", -1, NULL, &writer) == LIBMPQ_ERROR_FORMAT);
     TEST_CHECK(
         libmpq__writer_begin(archive, "invalid-flags", 0, &invalid, &writer) == LIBMPQ_ERROR_FORMAT
@@ -311,6 +337,123 @@ test_writer_errors(mpq_archive_s *archive)
     TEST_CHECK(libmpq__writer_begin(archive, "oversized", 2, NULL, &writer) == 0);
     TEST_CHECK(libmpq__writer_write(writer, bytes, 3) == LIBMPQ_ERROR_SIZE);
     TEST_CHECK(libmpq__writer_finish(writer) == LIBMPQ_ERROR_SIZE);
+    return 0;
+}
+
+/* Missing pointers leave caller outputs untouched in either archive mode. */
+static int
+test_metadata_nulls(mpq_archive_s *archive)
+{
+    libmpq__off_t offset = -1;
+    uint32_t value = UINT32_MAX;
+    uint32_t hashes[3];
+
+    TEST_CHECK(libmpq__archive_offset(NULL, &offset) == LIBMPQ_ERROR_EXIST && offset == -1);
+    TEST_CHECK(libmpq__archive_offset(archive, NULL) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__archive_offset(NULL, NULL) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__archive_version(NULL, &value) == LIBMPQ_ERROR_EXIST && value == UINT32_MAX);
+    TEST_CHECK(libmpq__archive_version(archive, NULL) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__archive_version(NULL, NULL) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__archive_files(NULL, &value) == LIBMPQ_ERROR_EXIST && value == UINT32_MAX);
+    TEST_CHECK(libmpq__archive_files(archive, NULL) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__archive_files(NULL, NULL) == LIBMPQ_ERROR_EXIST);
+
+    libmpq__file_hash("payload", &hashes[0], &hashes[1], &hashes[2]);
+    TEST_CHECK(
+        libmpq__file_number_from_hash(NULL, hashes[0], hashes[1], hashes[2], &value) ==
+            LIBMPQ_ERROR_EXIST &&
+        value == UINT32_MAX
+    );
+    TEST_CHECK(
+        libmpq__file_number_from_hash(archive, hashes[0], hashes[1], hashes[2], NULL) ==
+        LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(libmpq__file_number_from_hash(NULL, 0, 0, 0, NULL) == LIBMPQ_ERROR_EXIST);
+    return 0;
+}
+
+/* Exercise the owned result using only installed public declarations. */
+static int
+test_public_patch(void)
+{
+    mpq_archive_s *base = NULL;
+    mpq_archive_s *patch = NULL;
+    mpq_archive_s *result = NULL;
+    mpq_archive_s *clone = NULL;
+    mpq_stream_s *stream = NULL;
+    libmpq__off_t transferred;
+    uint32_t version;
+    uint32_t number;
+    uint8_t output[64];
+    const char *root = "";
+    const char expected[] = "Version four patch\n";
+
+    TEST_CHECK(libmpq__archive_open(&base, FIXTURE_DIR "/mpq-v4-features.mpq", 0) == 0);
+    TEST_CHECK(libmpq__archive_open_patch(&result, base, NULL, NULL, 0) == 0);
+    TEST_CHECK(libmpq__archive_version(result, &version) == 0 && version == 4);
+    TEST_CHECK(libmpq__archive_close(result) == 0);
+    TEST_CHECK(libmpq__archive_open(&patch, FIXTURE_DIR "/mpq-v4-features-patch.mpq", 0) == 0);
+    TEST_CHECK(libmpq__archive_open_patch(&result, base, &patch, &root, 1) == 0);
+    TEST_CHECK(libmpq__archive_close(patch) == 0);
+    TEST_CHECK(libmpq__archive_close(base) == 0);
+    TEST_CHECK(libmpq__archive_version(result, &version) == 0 && version == 3);
+    TEST_CHECK(libmpq__file_number(result, "remove.txt", &number) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__archive_clone(&clone, result) == 0);
+    TEST_CHECK(libmpq__stream_open_name(result, "overview.txt", &stream) == 0);
+    TEST_CHECK(libmpq__archive_close(result) == 0);
+    TEST_CHECK(libmpq__archive_close(clone) == 0);
+    TEST_CHECK(libmpq__stream_read(stream, output, sizeof(output), &transferred) == 0);
+    TEST_CHECK(
+        transferred == sizeof(expected) - 1 && memcmp(output, expected, sizeof(expected) - 1) == 0
+    );
+    TEST_CHECK(libmpq__stream_close(stream) == 0);
+    TEST_CHECK(libmpq__archive_open_patch(NULL, NULL, NULL, NULL, 0) == LIBMPQ_ERROR_EXIST);
+    return 0;
+}
+
+/* Ordinary patch additions are reachable through installed public declarations. */
+static int
+test_public_patch_add(void)
+{
+    char patch_path[128];
+    char source_path[128];
+    mpq_patch_s *patch = NULL;
+    mpq_archive_s *base = NULL;
+    mpq_archive_s *layer = NULL;
+    mpq_archive_s *result = NULL;
+    uint8_t *data = NULL;
+    size_t size;
+    uint32_t number;
+    FILE *source;
+    static const uint8_t expected[] = "ordinary patch addition";
+
+    TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "api-add-patch") == 0);
+    TEST_CHECK(test_temp_path(source_path, sizeof(source_path), "api-add-source") == 0);
+    source = fopen(source_path, "wb");
+    TEST_CHECK(
+        source != NULL && fwrite(expected, 1, sizeof(expected) - 1, source) == sizeof(expected) - 1
+    );
+    TEST_CHECK(fclose(source) == 0);
+    TEST_CHECK(libmpq__patch_begin(&patch, FIXTURE_DIR "/mpq-v4-features.mpq", patch_path) == 0);
+    TEST_CHECK(
+        libmpq__patch_add_data(patch, "added.txt", expected, sizeof(expected) - 1, NULL) == 0
+    );
+    TEST_CHECK(libmpq__patch_add_path(patch, "path.txt", source_path, NULL) == 0);
+    TEST_CHECK(libmpq__patch_finish(patch) == 0);
+    TEST_CHECK(libmpq__archive_open(&base, FIXTURE_DIR "/mpq-v4-features.mpq", 0) == 0);
+    TEST_CHECK(libmpq__archive_open(&layer, patch_path, 0) == 0);
+    TEST_CHECK(libmpq__archive_open_patch(&result, base, &layer, NULL, 1) == 0);
+    TEST_CHECK(libmpq__archive_close(base) == 0 && libmpq__archive_close(layer) == 0);
+    TEST_CHECK(libmpq__file_number(result, "added.txt", &number) == 0);
+    TEST_CHECK(test_archive_read(result, number, &data, &size) == 0);
+    TEST_CHECK(size == sizeof(expected) - 1 && memcmp(data, expected, size) == 0);
+    free(data);
+    TEST_CHECK(libmpq__file_number(result, "path.txt", &number) == 0);
+    TEST_CHECK(test_archive_read(result, number, &data, &size) == 0);
+    TEST_CHECK(size == sizeof(expected) - 1 && memcmp(data, expected, size) == 0);
+    free(data);
+    TEST_CHECK(libmpq__archive_close(result) == 0);
+    TEST_CHECK(remove(patch_path) == 0 && remove(source_path) == 0);
     return 0;
 }
 
@@ -346,6 +489,41 @@ main(void)
     FILE *source_file;
     size_t i;
 
+    {
+        mpq_file_identity_s identity;
+        mpq_file_identity_s zero = { 0 };
+        mpq_stream_s *stream = (mpq_stream_s *)&identity;
+        uint32_t number = UINT32_MAX;
+        TEST_CHECK(sizeof(identity) == 16 && offsetof(mpq_file_identity_s, flags) == 4);
+        TEST_CHECK(
+            offsetof(mpq_file_identity_s, locale) == 8 &&
+            offsetof(mpq_file_identity_s, platform) == 10
+        );
+        TEST_CHECK(offsetof(mpq_file_identity_s, reserved) == 12);
+        memset(&identity, 0xff, sizeof(identity));
+        TEST_CHECK(libmpq__file_identity(NULL, "x", 0, &identity) == LIBMPQ_ERROR_EXIST);
+        TEST_CHECK(memcmp(&identity, &zero, sizeof(zero)) == 0);
+        TEST_CHECK(libmpq__file_identity(NULL, NULL, 0, NULL) == LIBMPQ_ERROR_EXIST);
+        TEST_CHECK(
+            libmpq__file_number_from_identity(NULL, "x", 0, 0, &number) == LIBMPQ_ERROR_EXIST &&
+            number == 0
+        );
+        TEST_CHECK(
+            libmpq__stream_open_name_identity(NULL, "x", 0, 0, &stream) == LIBMPQ_ERROR_EXIST &&
+            stream == NULL
+        );
+    }
+    TEST_CHECK(test_public_patch() == 0);
+    TEST_CHECK(test_public_patch_add() == 0);
+    {
+        uint32_t raw = 123;
+        TEST_CHECK(
+            libmpq__archive_raw_chunk_size_get(NULL, &raw) == LIBMPQ_ERROR_EXIST && raw == 0
+        );
+        TEST_CHECK(libmpq__archive_raw_chunk_size_get(NULL, NULL) == LIBMPQ_ERROR_EXIST);
+        TEST_CHECK(libmpq__archive_raw_chunk_size_set(NULL, 0) == LIBMPQ_ERROR_EXIST);
+        TEST_CHECK(libmpq__patch_raw_chunk_size_set(NULL, 0) == LIBMPQ_ERROR_EXIST);
+    }
     TEST_CHECK(libmpq__version() != NULL && *libmpq__version() != '\0');
     TEST_CHECK(test_error_strings() == 0);
     TEST_CHECK(test_create_errors() == 0);
@@ -359,7 +537,7 @@ main(void)
     TEST_CHECK(fwrite(source, 1, sizeof(source) - 1, source_file) == sizeof(source) - 1);
     TEST_CHECK(fclose(source_file) == 0);
 
-    TEST_CHECK(test_add_archive(&archive, archive_path, LIBMPQ_ARCHIVE_VERSION_ONE, 0) == 0);
+    TEST_CHECK(test_add_archive(&archive, archive_path, LIBMPQ_ARCHIVE_VERSION_1, 0) == 0);
     TEST_CHECK(test_writer_errors(archive) == 0);
     TEST_CHECK(
         libmpq__archive_add_data(archive, "payload", payload, sizeof(payload) - 1, NULL) == 0
@@ -387,6 +565,17 @@ main(void)
     TEST_CHECK(
         libmpq__archive_add_data(archive, "negative", NULL, -1, NULL) == LIBMPQ_ERROR_FORMAT
     );
+    TEST_CHECK(test_metadata_nulls(archive) == 0);
+    TEST_CHECK(libmpq__archive_offset(archive, &offset) == 0 && offset == 0);
+    TEST_CHECK(libmpq__archive_version(archive, &flag) == 0 && flag == 1);
+    TEST_CHECK(libmpq__archive_files(archive, &files) == 0 && files == 6);
+    libmpq__file_hash("payload", &hash1, &hash2, &hash3);
+    number = UINT32_MAX;
+    TEST_CHECK(
+        libmpq__file_number_from_hash(archive, hash1, hash2, hash3, &number) ==
+            LIBMPQ_ERROR_FORMAT &&
+        number == UINT32_MAX
+    );
     TEST_CHECK(libmpq__archive_clone(&clone, archive) == LIBMPQ_ERROR_EXIST);
     TEST_CHECK(libmpq__archive_close(archive) == 0);
     archive = NULL;
@@ -395,6 +584,7 @@ main(void)
 
     TEST_CHECK(libmpq__archive_open(&archive, archive_path, -2) == LIBMPQ_ERROR_SEEK);
     TEST_CHECK(libmpq__archive_open(&archive, archive_path, 0) == 0);
+    TEST_CHECK(test_metadata_nulls(archive) == 0);
     TEST_CHECK(libmpq__archive_version(archive, &flag) == 0 && flag == 1);
     TEST_CHECK(libmpq__archive_offset(archive, &offset) == 0 && offset == 0);
     TEST_CHECK(libmpq__archive_files(archive, &files) == 0 && files == 6);
@@ -403,6 +593,16 @@ main(void)
     packed = 0;
     TEST_CHECK(libmpq__archive_size_packed(archive, &packed) == 0 && packed > 0);
     TEST_CHECK(libmpq__file_number(archive, "payload", &number) == 0);
+    libmpq__file_hash("payload", &hash1, &hash2, &hash3);
+    flag = UINT32_MAX;
+    TEST_CHECK(
+        libmpq__file_number_from_hash(archive, hash1, hash2, hash3, &flag) == 0 && flag == number
+    );
+    flag = UINT32_MAX;
+    TEST_CHECK(
+        libmpq__file_number_from_hash(archive, 0, 0, 0, &flag) == LIBMPQ_ERROR_EXIST &&
+        flag == UINT32_MAX
+    );
     TEST_CHECK(libmpq__file_size_unpacked(archive, number, &unpacked) == 0 && unpacked == 10);
     TEST_CHECK(libmpq__file_size_packed(archive, number, &packed) == 0 && packed == unpacked);
     TEST_CHECK(libmpq__file_blocks(archive, number, &blocks) == 0 && blocks == 1);

@@ -33,10 +33,27 @@ from \fIdata\fP. It does not modify the base archive or publish the patch. The
 private writer selects a validated BSD0 delta only when smaller than a
 whole-file PTCH COPY payload. NULL \fIoptions\fP selects patch-writer
 defaults. Explicit options control storage of the patch member, not the final
-patched file; locale and platform must match the base member. Add and rename
-operations are not supported.
+patched file; locale and platform must match the base member. Use
+\fBlibmpq__patch_add_data\fP() for an ordinary new member. Rename operations
+are not supported.
+.PP
+MPQ patch output accepts KEY encryption, using the final
+archive-relative member offset and reconstructed target size for key adjustment.
+.SH EXAMPLE
+.nf
+/* patch is staged. docs/sample.txt exists.
+ * The target is in the base archive. */
+int32_t
+patch_sample_bytes(mpq_patch_s *patch)
+{
+    const uint8_t data[] = "updated synthetic text";
+    return libmpq__patch_replace_data(
+        patch, "docs/sample.txt", data, sizeof(data) \N'45' 1, NULL
+    );
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP or a negative libmpq error.
+Returns \fB0\fP or a negative libmpq error.
 .SH ERRORS
 A missing member or invalid pointer returns LIBMPQ_ERROR_EXIST.
 Locale/platform mismatches or unsupported options return LIBMPQ_ERROR_FORMAT.

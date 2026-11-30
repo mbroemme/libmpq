@@ -26,14 +26,27 @@ libmpq__archive_create \- create a seekable MPQ archive
 .BI ");"
 .fi
 .SH DESCRIPTION
-Creates an MPQ v1 or v2 archive at \fImpq_filename\fP. On success,
+Creates an MPQ archive at \fImpq_filename\fP. On success,
 \fI*mpq_archive\fP is a caller-owned writer handle. Add members using the
 streaming writer or archive-add convenience functions, then finalize the
-archive with \fBlibmpq__archive_close\fP().
+archive with \fBlibmpq__archive_close\fP(). Plain creation opens or truncates the
+destination directly and does not provide transactional rollback on failure.
 .SS "Creation Options"
 The options select a fixed entry capacity, sector size, archive version,
 and optional generated (listfile). NULL \fIoptions\fP uses the built-in
-archive-creation defaults.
+archive-creation defaults. The accepted options.flags bits are
+LIBMPQ_ARCHIVE_CREATE_LISTFILE and LIBMPQ_ARCHIVE_CREATE_COMPRESSION_EXTENDED.
+Any other flag bit returns LIBMPQ_ERROR_FORMAT before opening the destination.
+.PP
+LIBMPQ_ARCHIVE_VERSION_3 selects MPQ v3 with a 0x44-byte header,
+HET/BET and classic hash/block tables sharing the same logical rows.
+LIBMPQ_ARCHIVE_VERSION_4 selects MPQ v4 with a 0xD0-byte header,
+explicit stored-table sizes, structural MD5 and default 0x4000-byte raw chunks.
+Use libmpq__archive_raw_chunk_size_set(3) before member writing or signing
+to select another size.
+V4 transactions preserve the source raw-chunk size. Incomplete-name rebuild
+restrictions are described in libmpq__update_begin(3).
+Defaults remain v1 with 4096-byte sectors. Explicit sector sizes are retained.
 .PP
 Compression defaults to STANDARD. Add
 LIBMPQ_ARCHIVE_CREATE_COMPRESSION_EXTENDED to options.flags to select
@@ -43,8 +56,8 @@ Set options.attributes to a combination of LIBMPQ_ATTRIBUTE_CRC32,
 LIBMPQ_ATTRIBUTE_FILETIME, LIBMPQ_ATTRIBUTE_MD5, and
 LIBMPQ_ATTRIBUTE_PATCH_BIT. Zero disables generation; any nonzero
 combination creates one (attributes) file and consumes one reserved slot.
-Unknown attribute bits are rejected. Version-100 attributes work in both
-MPQ v1 and v2, independently of the archive format version.
+Unknown attribute bits are rejected. Version-100 attributes work in
+MPQ archives independently of the archive format version.
 .PP
 Capacity includes the attributes entry and listfile if enabled; the internal
 attributes name is reserved. Finalization writes the listfile, attributes,
@@ -52,8 +65,32 @@ then the completed tables. Checksums cover source bytes before compression.
 FILETIME defaults to zero and patch bits are zero. Use
 \fBlibmpq__writer_timestamp\fP() on an active writer for an explicit
 timestamp. Path addition never imports filesystem timestamps.
+.SH EXAMPLE
+.nf
+/* Use a scratch path. Discard the output if this function fails. */
+int32_t
+create_sample(void)
+{
+    const mpq_archive_create_options_s options = {
+        .version = LIBMPQ_ARCHIVE_VERSION_2,
+        .max_files = 8,
+        .sector_size = 4096
+    };
+    const uint8_t data[] = { 1, 2, 3, 4 };
+    mpq_archive_s *archive = NULL;
+    int32_t status = libmpq__archive_create(&archive, "sample.mpq", &options);
+    if (status != 0)
+        return status;
+
+    status = libmpq__archive_add_data(
+        archive, "data/sample.bin", data, sizeof(data), NULL
+    );
+    int32_t close_status = libmpq__archive_close(archive);
+    return status != 0 ? status : close_status;
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP with a writer handle on success. A valid
+Returns \fB0\fP with a writer handle on success. A valid
 \fI*mpq_archive\fP is NULL on failure, which returns a negative libmpq error.
 .SH ERRORS
 NULL required arguments return \fBLIBMPQ_ERROR_EXIST\fP; invalid creation

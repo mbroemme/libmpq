@@ -56,13 +56,13 @@ file_options(uint8_t selector, uint32_t version)
     uint32_t codec;
     mpq_file_options_s options = { 0, 0, 0, 0, 0 };
 
-    if (version == LIBMPQ_ARCHIVE_VERSION_TWO && (selector & 0x20U) != 0U)
+    if (version >= LIBMPQ_ARCHIVE_VERSION_2 && (selector & 0x20U) != 0U)
         codec = LIBMPQ_COMPRESSION_LZMA;
     else
         codec = codecs[selector % (sizeof(codecs) / sizeof(codecs[0]))];
 
     /* MPQ v2 reserves serialized 0x12 for LZMA, not zlib plus bzip2. */
-    if (version == LIBMPQ_ARCHIVE_VERSION_TWO &&
+    if (version >= LIBMPQ_ARCHIVE_VERSION_2 &&
         (codec & (LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_BZIP2)) ==
             (LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_BZIP2)) {
         codec = LIBMPQ_COMPRESSION_HUFFMAN | LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_PKZIP;
@@ -127,8 +127,9 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
 
     payload_size = size - 3U;
-    archive_options.version =
-        (data[0] & 1U) == 0U ? LIBMPQ_ARCHIVE_VERSION_ONE : LIBMPQ_ARCHIVE_VERSION_TWO;
+
+    /* Select all four supported public archive generations. */
+    archive_options.version = data[0] & 3U;
     archive_options.max_files = 16;
     archive_options.sector_size =
         sector_sizes[data[2] % (sizeof(sector_sizes) / sizeof(sector_sizes[0]))];
@@ -190,6 +191,28 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     archive = NULL;
     if (result != 0)
         goto cleanup;
+    if ((archive_options.attributes & LIBMPQ_ATTRIBUTE_FILETIME) != 0) {
+        mpq_update_s *update = NULL;
+        result = mpqe ? libmpq__update_begin_mpqe(
+                            &update, archive_path, mpqe_auth_code, sizeof(mpqe_auth_code) - 1U
+                        )
+                      : libmpq__update_begin(&update, archive_path);
+        if (result == 0) {
+            uint64_t timestamp = UINT64_MAX - data[1];
+            result = libmpq__update_timestamp(update, "roundtrip.bin", timestamp);
+            if (result == 0)
+                result =
+                    libmpq__update_timestamp_identity(update, "roundtrip.bin", 0, 0, timestamp);
+            if (result == 0)
+                result = libmpq__update_compact(update);
+            if (result == 0)
+                result = libmpq__update_commit(update);
+            else
+                (void)libmpq__update_abort(update);
+            if (result != 0)
+                goto cleanup;
+        }
+    }
     if ((mpqe ? libmpq__archive_open_mpqe(
                     &archive, archive_path, 0, mpqe_auth_code, sizeof(mpqe_auth_code) - 1U
                 )

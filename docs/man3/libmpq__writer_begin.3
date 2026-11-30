@@ -29,9 +29,19 @@ libmpq__writer_begin \- begin an MPQ streaming file writer
 .fi
 .SH DESCRIPTION
 Begins \fIfilename\fP with declared \fIunpacked_size\fP and returns an
-active, caller-owned \fI*writer\fP. NULL \fIoptions\fP selects writer
+active, caller-owned \fI*writer\fP. The member filename must be nonempty.
+A declared size of zero is valid. NULL \fIoptions\fP selects writer
 defaults. Supply bytes with libmpq__writer_write(3), then call
-libmpq__writer_finish(3). Only one writer may be active per archive.
+libmpq__writer_finish(3). Only one writer may be active per archive. The archive
+must outlive the writer. Closing the archive with an active writer reports an
+error and discards that writer; neither handle may then be reused.
+.PP
+Ordinary writes accept LIBMPQ_FILE_FLAG_IMPLODE, LIBMPQ_FILE_FLAG_COMPRESS,
+LIBMPQ_FILE_FLAG_ENCRYPTED, LIBMPQ_FILE_FLAG_KEY, LIBMPQ_FILE_FLAG_SINGLE and
+LIBMPQ_FILE_FLAG_SECTOR_CRC. Unsupported bits, including PATCH_FILE and
+DELETE_MARKER, return LIBMPQ_ERROR_FORMAT. IMPLODE and COMPRESS are mutually
+exclusive. KEY without ENCRYPTED has no encryption effect. Existing codec
+restrictions apply.
 .PP
 Add LIBMPQ_FILE_FLAG_SECTOR_CRC to options.flags to generate sector Adler-32
 checksums for sectorized COMPRESS or IMPLODE files. Checksums cover packed
@@ -39,14 +49,43 @@ bytes before encryption. The checksum table follows the data and is not
 encrypted; it uses zlib compression only when smaller than raw storage.
 The flag is ignored for empty, raw, and single-unit files. Generation is
 opt-in and does not enable implicit verification during extraction.
+.PP
+SINGLE storage is independent of the archive sector size. A newly oversized
+unit buffers its complete declared input, is encoded/encrypted once, and remains
+one logical block without a sector-offset or sector-CRC table. The new path is
+limited to min(INT32_MAX, UINT32_MAX, SIZE_MAX) by current representation and
+one-block reader transfer types, with additional codec and output-extent checks.
+Existing inputs fitting a configured sector retain their prior behavior.
+Encoding may require several times the input size in memory. There is no fixed
+MiB cap or library-managed memory budget. Applications handling untrusted sizes
+should apply their own resource limits. Normal allocation failures are reported
+where the runtime returns control; this does not guarantee survival of OOM
+termination. Existing codec/version restrictions and ADPCM SINGLE rejection,
+KEY adjustments, generated listfile defaults and physical patch defaults remain.
+.SH EXAMPLE
+.nf
+/* archive is an active writer with no member open.
+ * Caller owns the returned member writer on success. */
+int32_t
+begin_sample_member(
+    mpq_archive_s *archive, mpq_writer_s **writer
+)
+{
+    /* Write exactly 12 bytes, then consume *writer with writer_finish. */
+    return libmpq__writer_begin(
+        archive, "docs/sample.txt", 12, NULL, writer
+    );
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP with an active writer on success, or a
-negative libmpq error. No file entry is published before finish succeeds.
+Returns \fB0\fP with an active writer on success, or a
+negative libmpq error. Failure creates no new writer. The file entry is
+published only after a successful finish.
 .SH ERRORS
 Invalid writer state or storage options return \fBLIBMPQ_ERROR_FORMAT\fP;
-duplicate names return \fBLIBMPQ_ERROR_EXIST\fP; invalid sizes or exhausted
-capacity return \fBLIBMPQ_ERROR_SIZE\fP. Allocation and I/O errors may
-also propagate.
+NULL, empty or duplicate filenames return \fBLIBMPQ_ERROR_EXIST\fP.
+Invalid sizes or exhausted capacity return \fBLIBMPQ_ERROR_SIZE\fP.
+Allocation and I/O errors may also propagate.
 .SH SEE ALSO
 .BR libmpq (3),
 .BR libmpq__archive_create (3),

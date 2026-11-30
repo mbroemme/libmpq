@@ -111,6 +111,8 @@ jobs:
             'fuzz-writer-roundtrip:writer-roundtrip:65536'
             'fuzz-encrypted-archive:encrypted-archive:1048576'
             'fuzz-sector-decode:sector-decode:131072'
+            'fuzz-ext-table:ext-table:1048576'
+            'fuzz-patch-apply:patch-apply:8192'
             'fuzz-pkware-decode:pkware-decode:131072'
             'fuzz-huffman-decode:huffman-decode:131072'
             'fuzz-zlib-decode:zlib-decode:131072'
@@ -139,9 +141,9 @@ jobs:
               -timeout=5 \
               "${RUNNER_TEMP}/libmpq-fuzz-corpus/${corpus}" 2>&1 | \
               tee "${artifact_root}/${corpus}.log"
-            status="${PIPESTATUS[0]}"
+            pipeline_status=("${PIPESTATUS[@]}")
             set -e
-            if ((status != 0)); then
+            if ((pipeline_status[0] != 0)); then
               while IFS= read -r -d '' crash_input; do
                 output="${artifact_root}/minimized/${corpus}/$(basename "${crash_input}")"
                 mkdir -p "$(dirname "${output}")"
@@ -152,7 +154,11 @@ jobs:
                 find "${artifact_root}/${corpus}" -maxdepth 1 -type f \
                   \( -name 'crash-*' -o -name 'leak-*' -o -name 'timeout-*' \) -print0
               )
-              exit "${status}"
+              exit "${pipeline_status[0]}"
+            fi
+            if ((pipeline_status[1] != 0)); then
+              printf 'Fuzzing log for %s failed (tee exited %s)\n' "${corpus}" "${pipeline_status[1]}" >&2
+              exit "${pipeline_status[1]}"
             fi
           done
 

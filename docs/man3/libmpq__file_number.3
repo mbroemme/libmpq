@@ -28,18 +28,34 @@ libmpq__file_number \- resolve an MPQ filename to its file number.
 .SH DESCRIPTION
 .PP
 Call \fBlibmpq__file_number\fP() to resolve a filename using the archive
-hash table. The lookup does not require a listfile.
+hash tables. HET/BET lookup takes precedence when present. Classic first-hit
+lookup is used if HET/BET is absent or reports no match. Extended lookup
+errors are returned to the caller. For lookup limited to the classic table,
+see libmpq__file_number_from_hash(3). The lookup does not require a listfile. Use
+libmpq__file_number_from_identity(3) for an exact locale/platform tuple.
 .LP
 The first argument is an archive handle opened by
 \fBlibmpq__archive_open\fP(). The function resolves \fIfilename\fP and
 stores its file number in \fInumber\fP.
+.SH EXAMPLE
+.nf
+/* archive is open. Use the output number only if lookup returns zero. */
+int32_t
+lookup_sample(mpq_archive_s *archive, uint32_t *number)
+{
+    return libmpq__file_number(archive, "data/sample.bin", number);
+}
+.fi
 .SH RETURN VALUE
 On success, zero is returned and the file number is stored in \fInumber\fP.
 On error, one of the following constants is returned.
 .SH ERRORS
 .TP
 .B LIBMPQ_ERROR_EXIST
-The file does not exist in the archive.
+A required argument or the requested filename is absent.
+.TP
+.B LIBMPQ_ERROR_FORMAT
+Stored canonical metadata is malformed.
 .SH SEE ALSO
 .BR libmpq (3),
 .BR libmpq__archive_open (3),

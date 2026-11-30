@@ -37,15 +37,64 @@ offsets in arbitrary order, performs each range check against
 \fBLIBMPQ_ERROR_READ\fP. The callback runs synchronously and must not retain
 the buffer.
 .PP
-The context and callback are borrowed. They must remain valid until this
-archive and every clone are closed. libmpq never frees context or closes a
-caller-owned resource; callers provide synchronization for shared contexts.
+libmpq borrows the callback and context. The caller owns the context and
+backing storage and is responsible for closing or freeing them. Keep the
+callback, context and storage valid until every dependent archive, clone
+and ordinary member stream has closed. An ordinary stream can still use
+the callback after the original archive closes. Keep the source bytes
+stable and synchronize concurrent use of a shared callback context.
 Set \fIarchive_offset\fP to -1 to scan for an embedded header.
 .PP
 \fIsource_name\fP is optional and copied by libmpq as the logical archive
 name. Its basename is used for legacy strong-signature verification. When it
 is NULL, basename-dependent strong signatures are skipped; plain and ARCHIVE
 strong variants remain available.
+.SH EXAMPLE
+.nf
+#include <string.h>
+
+struct source {
+    const uint8_t *bytes;
+    size_t size;
+};
+
+static int32_t
+read_at(void *context, libmpq__off_t offset, uint8_t *out, size_t size)
+{
+    const struct source *source = context;
+    if (offset < 0 || (uint64_t)offset > source\N'45'>size)
+        return LIBMPQ_ERROR_READ;
+
+    size_t start = (size_t)offset;
+    if (size > source\N'45'>size \N'45' start)
+        return LIBMPQ_ERROR_READ;
+    if (size != 0)
+        memcpy(out, source\N'45'>bytes + start, size);
+    return 0;
+}
+
+/* bytes holds the entire archive and stays unchanged through this call. */
+int32_t
+count_memory_members(const uint8_t *bytes, size_t size, uint32_t *count)
+{
+    struct source source = { bytes, size };
+    mpq_archive_s *archive = NULL;
+
+#if SIZE_MAX > INT64_MAX
+    if (size > INT64_MAX)
+        return LIBMPQ_ERROR_SIZE;
+#endif
+    int32_t status = libmpq__archive_open_io(
+        &archive, &source, read_at, (libmpq__off_t)size, 0, "sample.mpq"
+    );
+    if (status != 0)
+        return status;
+
+    status = libmpq__archive_files(archive, count);
+    int32_t close_status = libmpq__archive_close(archive);
+    return status != 0 ? status : close_status;
+}
+.fi
 .SH RETURN VALUE
 On success, *\fImpq_archive\fP receives a new \fBmpq_archive_s\fP and zero is
 returned. On failure, a valid output handle pointer receives NULL and a
@@ -61,6 +110,8 @@ callback, allocation, and parser errors may also propagate.
 .BR libmpq__archive_open_mpqe (3),
 .BR libmpq__archive_open_mpqe_io (3),
 .BR libmpq__archive_clone (3),
+.BR libmpq__stream_open (3),
+.BR libmpq__stream_open_patch (3),
 .BR libmpq__archive_close (3)
 .SH AUTHOR
 The libmpq project is maintained by

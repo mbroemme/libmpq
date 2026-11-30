@@ -19,15 +19,28 @@ libmpq__patch_abort \- discard a staged patch archive
 .nf
 .B #include <libmpq/mpq.h>
 .sp
-.BI "int32_t libmpq__patch_abort(mpq_patch_s *" "patch" ");"
+.BI "int32_t libmpq__patch_abort("
+.BI "        mpq_patch_s *" "patch"
+.BI ");"
 .fi
 .SH DESCRIPTION
 Closes the staged patch writer and removes its unpublished temporary output.
 The base archive and destination patch path remain unchanged. This call
 consumes \fIpatch\fP whether it succeeds or fails; callers must not reuse the
 pointer.
+.SH EXAMPLE
+.nf
+/* *owned is the caller's live patch handle. Discard the staged patch. */
+int32_t
+patch_abort(mpq_patch_s **owned)
+{
+    int32_t status = libmpq__patch_abort(*owned);
+    *owned = NULL; /* Consumed even on error. */
+    return status;
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP or a negative libmpq error.
+Returns \fB0\fP or a negative libmpq error.
 .SH ERRORS
 A NULL handle returns LIBMPQ_ERROR_EXIST. Close or temporary-file cleanup
 errors may also propagate.

@@ -30,8 +30,25 @@ Renames an existing member in the private working copy. The new name must not
 already exist. Encrypted members are decoded under the old name and re-encoded
 under the new name so filename-derived keys remain correct. The original
 archive remains unchanged until commit.
+.PP
+Discoverable embedded archives retain all prefix bytes and the original MPQ
+origin under the existing format restrictions. Named reconstruction rejects
+unrelated trailers; ordinary legacy v1 and v2 operations retain their suffix policy.
+See libmpq__update_begin(3) for discovery and temporary-storage requirements.
+.SH EXAMPLE
+.nf
+/* update is a live transaction.
+ * docs/old.txt exists and docs/new.txt does not. */
+int32_t
+stage_sample_rename(mpq_update_s *update)
+{
+    return libmpq__update_rename(
+        update, "docs/old.txt", "docs/new.txt"
+    );
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP on success, or a negative libmpq error.
+Returns \fB0\fP on success, or a negative libmpq error.
 .SH ERRORS
 A missing old name or existing new name returns LIBMPQ_ERROR_EXIST. Renaming
 an encrypted member whose physical block is shared by another name returns

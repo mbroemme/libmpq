@@ -24,6 +24,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Translate a classic block row to validated canonical metadata, not a public number. */
+int32_t libmpq__entry_index_from_classic(
+    const mpq_archive_s *archive, uint32_t block_index, uint32_t *entry_index
+);
+int32_t libmpq__entry_index_from_bet(
+    const mpq_archive_s *archive, uint64_t bet_index, uint32_t *entry_index
+);
+
+/* Infer v3 stored sizes from ordering, or use independently bounded v4 extents. */
+int32_t libmpq__reader_ext_table_sizes(
+    const mpq_archive_s *archive, uint64_t *het_size, uint64_t *bet_size
+);
+
+/* Explicit v4 stored-envelope raw verification; EXIST means unavailable, not verified. */
+int32_t libmpq__reader_verify_ext_raw_md5(mpq_archive_s *archive, uint32_t signature);
+
 int32_t libmpq__reader_block_size_packed(
     mpq_archive_s *archive, uint32_t number, uint32_t block, libmpq__off_t *packed_size
 );
@@ -42,6 +58,11 @@ int32_t libmpq__reader_file_read(
  * A name supplies the known internal file key. Every success needs a release.
  */
 int32_t libmpq__reader_offsets_acquire(mpq_archive_s *archive, uint32_t number, const char *name);
+
+/* Optional caller-owned seed is already adjusted for the original member metadata. */
+int32_t libmpq__reader_offsets_acquire_key(
+    mpq_archive_s *archive, uint32_t number, const char *name, const uint32_t *seed
+);
 int32_t libmpq__reader_offsets_release(mpq_archive_s *archive, uint32_t number);
 
 /* Share block I/O; callers can supply one checksum and mismatch result. */
@@ -56,6 +77,32 @@ int32_t libmpq__reader_block_read_acquired(
     uint32_t *mismatches, int *lossy
 );
 
+/* Strict name provenance, with classic enumeration in original slot order. */
+typedef struct
+{
+    mpq_file_identity_s identity;
+    uint32_t slot; /* UINT32_MAX for a name represented only by BET. */
+} mpq_named_identity_s;
+
+int32_t libmpq__reader_name_identities(
+    mpq_archive_s *archive, const char *name, mpq_named_identity_s **identities, uint32_t *count
+);
+int32_t libmpq__reader_bet_match(void *context, uint64_t index, uint64_t hash, int *matches);
+
+/* Private packed-sector operations on a member with acquired offsets. */
+int32_t libmpq__reader_block_stored_acquired(
+    mpq_archive_s *archive, uint32_t number, uint32_t block, uint8_t *buffer, uint32_t capacity,
+    uint32_t *size
+);
+void libmpq__reader_packed_block_check(
+    uint32_t flags, const uint8_t *packed, uint32_t size, uint32_t plain_size,
+    const uint32_t *checksum, uint32_t *mismatches, int *lossy
+);
+int32_t libmpq__reader_packed_block_decode(
+    uint32_t flags, uint32_t version, uint8_t *packed, uint32_t size, uint8_t *out,
+    uint32_t plain_size
+);
+
 /*
  * Load optional checksums with an internally scoped sector-offset reference.
  * A successful NULL result means this file has no checksum table.
@@ -65,6 +112,19 @@ libmpq__reader_sector_checksums(mpq_archive_s *archive, uint32_t file_number, ui
 int32_t libmpq__reader_validate_payload_range(
     const mpq_archive_s *archive, uint32_t index, uint64_t offset, uint64_t size
 );
+
+/* Discovery provenance is revalidated from source bytes, not inherited from clones. */
+typedef struct
+{
+    uint64_t origin;
+    uint64_t user_data_position;
+    uint32_t user_data_size;
+    uint32_t user_data_header_size;
+    uint32_t header_offset;
+    uint8_t has_user_data;
+} mpq_prefix_info_s;
+
+int32_t libmpq__reader_archive_prefix_info(const mpq_archive_s *archive, mpq_prefix_info_s *prefix);
 
 /*
  * Open and parse an archive at archive_offset. A negative offset enables the
@@ -109,7 +169,7 @@ int32_t libmpq__reader_get_block_seed(
 );
 
 /*
- * Return the checked minimum archive-relative extent required by parsed v1/v2
+ * Return the checked minimum archive-relative extent required by parsed classic
  * serialized ranges. This does not include valid v1 trailing padding.
  */
 int32_t libmpq__archive_required_extent(const mpq_archive_s *archive, uint64_t *size);
@@ -117,8 +177,11 @@ int32_t libmpq__archive_required_extent(const mpq_archive_s *archive, uint64_t *
 /*
  * Return the archive-relative extent weak signatures must cover. v1 uses its
  * declared archive size after validating it contains the required extent;
- * v2 uses the full 64-bit required extent.
+ * v2 uses the full 64-bit required extent. v3 uses its effective declared size.
  */
 int32_t libmpq__archive_signature_extent(const mpq_archive_s *archive, uint64_t *size);
+
+/* Stored classic extents, including compressed table representations. */
+int32_t libmpq__reader_classic_table_sizes(const mpq_archive_s *archive, uint64_t sizes[2]);
 
 #endif /* LIBMPQ_READER_H */

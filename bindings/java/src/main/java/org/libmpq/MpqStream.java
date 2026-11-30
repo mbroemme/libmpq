@@ -28,7 +28,13 @@ public final class MpqStream implements AutoCloseable {
         this.sourceState = sourceState == null ? null : sourceState.retain();
     }
 
-    /** Read up to {@code length} bytes, returning -1 at EOF. */
+    /**
+     * Reads up to {@code length} bytes, returning -1 at EOF or 0 for a zero-length request.
+     * If native reading fails, the valid prefix has already been copied into
+     * {@code buffer} starting at {@code offset}. The exception's
+     * {@link LibmpqException#transferred()} reports the prefix length, and
+     * {@link #position()} includes it.
+     */
     public int read(byte[] buffer, int offset, int length) throws LibmpqException {
         requireOpen();
         Objects.checkFromIndexSize(offset, length, buffer.length);
@@ -38,19 +44,47 @@ public final class MpqStream implements AutoCloseable {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment nativeBuffer = arena.allocate(length, 1);
             MemorySegment transferred = arena.allocate(ValueLayout.JAVA_LONG);
-            Support.check(LibmpqNative.streamRead(handle, nativeBuffer, length, transferred));
+            int status = LibmpqNative.streamRead(handle, nativeBuffer, length, transferred);
             int count = Math.toIntExact(LibmpqNative.getLong(transferred));
-            if (count == 0) {
-                return -1;
+            if (count != 0) {
+                nativeBuffer.asSlice(0, count).asByteBuffer().get(buffer, offset, count);
             }
-            nativeBuffer.asByteBuffer().get(buffer, offset, count);
-            return count;
+            if (status < 0) {
+                throw new LibmpqException(status, Mpq.strerror(status), count);
+            }
+            return count == 0 ? -1 : count;
         }
     }
 
-    /** Read up to {@code buffer.length} bytes, returning -1 at EOF. */
+    /** Read into the whole array, with the same EOF and partial error behavior as the slice overload. */
     public int read(byte[] buffer) throws LibmpqException {
         return read(buffer, 0, buffer.length);
+    }
+
+    /**
+     * Reads into caller-owned writable native memory in one native call.
+     * Keep the segment alive and free from concurrent access until return.
+     * If reading fails, the valid prefix is already in the destination.
+     * {@link LibmpqException#transferredLong()} gives its full length, and
+     * {@link #position()} includes those bytes.
+     *
+     * @param destination writable native segment whose size is the requested capacity
+     * @return bytes transferred, or zero for EOF or an empty destination
+     * @throws LibmpqException if native reading fails
+     */
+    public long readSegment(MemorySegment destination) throws LibmpqException {
+        requireOpen();
+        Support.checkNativeBuffer(destination, true);
+        long capacity = destination.byteSize();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment transferred = arena.allocate(ValueLayout.JAVA_LONG);
+            int status = LibmpqNative.streamRead(handle, destination, capacity, transferred);
+            long count = Support.transferred(transferred, capacity);
+            if (status < 0) {
+                throw new LibmpqException(status, Mpq.strerror(status), count);
+            }
+            return count;
+        }
     }
 
     /** Move to a valid logical position using Mpq.SEEK_SET, SEEK_CUR, or SEEK_END. */

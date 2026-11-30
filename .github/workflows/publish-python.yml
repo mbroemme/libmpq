@@ -25,12 +25,23 @@ permissions:
   contents: read
 
 jobs:
+  admit:
+    name: Validate Python publication ref
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a version tag for PyPI
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.target }}" == pypi && "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo 'PyPI publication requires a v* Git tag ref.' >&2
+            exit 1
+          fi
+
   validate-packages:
     name: Build and validate Python distributions
-    uses: ./.github/workflows/release-python.yml
-    with:
-      mode: ${{ inputs.target == 'pypi' && 'release' || 'validate' }}
-      assemble_release: false
+    needs: admit
+    uses: ./.github/workflows/build-python.yml
 
   publish-testpypi:
     if: inputs.target == 'testpypi'
@@ -87,39 +98,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: Install and exercise the exact TestPyPI package
         env:
           LIBMPQ_PYTHON_VERSION: ${{ needs.validate-packages.outputs.package_version }}
-        run: |
-          set -euo pipefail
-          temporary="$(mktemp -d)"
-          trap 'rm -rf -- "${temporary}"' EXIT
-          python -m venv "${temporary}/test-env"
-          python_bin="${temporary}/test-env/bin/python"
-          "${python_bin}" -m pip install --upgrade pip
-          installed=0
-          for _ in $(seq 1 20); do
-            if "${python_bin}" -m pip install --index-url https://test.pypi.org/simple/ --no-deps "libmpq==${LIBMPQ_PYTHON_VERSION}"; then
-              installed=1
-              break
-            fi
-            sleep 15
-          done
-          if [[ "${installed}" != 1 ]]; then
-            echo "TestPyPI did not make libmpq==${LIBMPQ_PYTHON_VERSION} installable within five minutes." >&2
-            exit 1
-          fi
-          cd "${temporary}"
-          env -u PYTHONPATH "${python_bin}" - "${LIBMPQ_PYTHON_VERSION}" <<'PY'
-          import sys
-          import mpq
-
-          expected = sys.argv[1]
-          if mpq.version() != expected or mpq.__version__ != expected:
-              raise SystemExit(f"installed libmpq version {mpq.version()} does not match {expected}")
-          if len(mpq.file_hash("overview.txt")) != 3:
-              raise SystemExit("installed libmpq package failed public API smoke test")
-          PY
+        run: bash scripts/publish-python.sh verify-testpypi

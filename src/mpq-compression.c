@@ -89,6 +89,9 @@ decompress_lzma(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t ou
     if (ret != LZMA_OK)
         return LIBMPQ_ERROR_UNPACK;
 
+    if (((lzma_options_lzma *)filters[0].options)->dict_size > LIBMPQ_LZMA_DICTIONARY_SIZE_MAX)
+        goto cleanup;
+
     memusage = lzma_raw_decoder_memusage(filters);
     if (memusage == UINT64_MAX || memusage > LIBMPQ_LZMA_DECODER_MEMORY_MAX)
         goto cleanup;
@@ -250,10 +253,8 @@ libmpq__compression_decompress_huffman(
  * The output count returned by zlib is converted to the libmpq block API's
  * signed transfer convention, while zlib failures are propagated unchanged.
  */
-int32_t
-libmpq__compression_decompress_zlib(
-    uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
-)
+static int32_t
+decompress_zlib(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, int exact)
 {
 
     /* Zlib stream state and transferred-byte count for this stream. */
@@ -283,12 +284,24 @@ libmpq__compression_decompress_zlib(
     }
 
     tb = z.total_out;
+    if (exact && z.avail_in != 0) {
+        inflateEnd(&z);
+        return LIBMPQ_ERROR_UNPACK;
+    }
 
     if ((result = inflateEnd(&z)) != Z_OK) {
         return result;
     }
 
     return tb;
+}
+
+int32_t
+libmpq__compression_decompress_zlib(
+    uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
+)
+{
+    return decompress_zlib(in_buf, in_size, out_buf, out_size, 0);
 }
 
 /*
@@ -341,10 +354,8 @@ libmpq__compression_decompress_pkzip(
  * The bzip2 state consumes the compressed block and writes decoded bytes
  * directly to the destination supplied by the archive reader.
  */
-int32_t
-libmpq__compression_decompress_bzip2(
-    uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
-)
+static int32_t
+decompress_bzip2(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, int exact)
 {
 
     /* Bzip2 stream state and transferred-byte count for this stream. */
@@ -372,6 +383,10 @@ libmpq__compression_decompress_bzip2(
 
         result = BZ2_bzDecompress(&strm);
         if (result == BZ_STREAM_END) {
+            if (exact && strm.avail_in != 0) {
+                BZ2_bzDecompressEnd(&strm);
+                return LIBMPQ_ERROR_UNPACK;
+            }
             break;
         }
         if (result != BZ_OK || (strm.avail_in == available_in && strm.avail_out == available_out)) {
@@ -451,9 +466,10 @@ libmpq__compression_decompress_sparse(
  * The leading mask selects supported codecs, and intermediate buffers preserve
  * each stage's output while the next stage consumes it.
  */
-int32_t
-libmpq__compression_decompress_multi(
-    uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t format_version
+static int32_t
+decompress_multi(
+    uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t format_version,
+    int exact
 )
 {
 
@@ -477,7 +493,7 @@ libmpq__compression_decompress_multi(
     in_size--;
 
     /* MPQ v2+ serializes LZMA as special method 0x12, not a bitmask chain. */
-    if (format_version >= LIBMPQ_ARCHIVE_VERSION_TWO &&
+    if (format_version >= LIBMPQ_ARCHIVE_VERSION_2 &&
         decompress_flag == LIBMPQ_COMPRESSION_LZMA_METHOD) {
         return decompress_lzma(in_buf, in_size, out_buf, out_size);
     }
@@ -517,7 +533,13 @@ libmpq__compression_decompress_multi(
                 work_buf = (in_buf == out_buf) ? temp_buf : out_buf;
 
             /* Decompress the current stage with the mapped backend. */
-            if ((tb = dcmp_table[i].decompress(in_buf, in_size, work_buf, out_size)) < 0) {
+            if (exact && dcmp_table[i].mask == LIBMPQ_COMPRESSION_ZLIB)
+                tb = decompress_zlib(in_buf, in_size, work_buf, out_size, 1);
+            else if (exact && dcmp_table[i].mask == LIBMPQ_COMPRESSION_BZIP2)
+                tb = decompress_bzip2(in_buf, in_size, work_buf, out_size, 1);
+            else
+                tb = dcmp_table[i].decompress(in_buf, in_size, work_buf, out_size);
+            if (tb < 0) {
                 free(temp_buf);
                 return tb;
             }
@@ -544,6 +566,31 @@ libmpq__compression_decompress_multi(
     return tb;
 }
 
+int32_t
+libmpq__compression_decompress_bzip2(
+    uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
+)
+{
+    return decompress_bzip2(in_buf, in_size, out_buf, out_size, 0);
+}
+
+int32_t
+libmpq__compression_decompress_multi(
+    uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t version
+)
+{
+    return decompress_multi(in_buf, in_size, out_buf, out_size, version, 0);
+}
+
+/* Tables have exact extents: framed codecs must consume their entire input. */
+int32_t
+libmpq__compression_decompress_table(
+    uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t version
+)
+{
+    return decompress_multi(in_buf, in_size, out_buf, out_size, version, 1);
+}
+
 /*
  * Return whether the compression mask is allowed for this archive version
  * and writer policy.
@@ -553,12 +600,12 @@ libmpq__compression_allowed(
     uint32_t format_version, uint32_t mask, libmpq_compression_policy_t policy
 )
 {
-    if (format_version > LIBMPQ_ARCHIVE_VERSION_TWO ||
+    if (format_version > LIBMPQ_ARCHIVE_VERSION_4 ||
         (policy != LIBMPQ_COMPRESSION_POLICY_STANDARD &&
          policy != LIBMPQ_COMPRESSION_POLICY_EXTENDED))
         return 0;
     if (mask == LIBMPQ_COMPRESSION_LZMA)
-        return format_version >= LIBMPQ_ARCHIVE_VERSION_TWO;
+        return format_version >= LIBMPQ_ARCHIVE_VERSION_2;
     if (mask & LIBMPQ_COMPRESSION_LZMA)
         return 0;
 
@@ -569,15 +616,14 @@ libmpq__compression_allowed(
     if ((mask & (LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO)) ==
         (LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO))
         return 0;
-    if (format_version >= LIBMPQ_ARCHIVE_VERSION_TWO &&
+    if (format_version >= LIBMPQ_ARCHIVE_VERSION_2 &&
         (mask & (LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_BZIP2)) ==
             (LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_BZIP2)) {
         return 0;
     }
 
     /* STANDARD v2 uses a fixed method list instead of arbitrary chains. */
-    if (format_version >= LIBMPQ_ARCHIVE_VERSION_TWO &&
-        policy == LIBMPQ_COMPRESSION_POLICY_STANDARD)
+    if (format_version >= LIBMPQ_ARCHIVE_VERSION_2 && policy == LIBMPQ_COMPRESSION_POLICY_STANDARD)
         return mask == 0 || mask == LIBMPQ_COMPRESSION_ZLIB || mask == LIBMPQ_COMPRESSION_PKZIP ||
                mask == LIBMPQ_COMPRESSION_BZIP2 || mask == LIBMPQ_COMPRESSION_SPARSE ||
                mask == (LIBMPQ_COMPRESSION_SPARSE | LIBMPQ_COMPRESSION_ZLIB) ||
@@ -590,6 +636,45 @@ libmpq__compression_allowed(
               LIBMPQ_COMPRESSION_WAVE_STEREO)) == 0;
 }
 
+/* Bound the actual current stage, without imposing its limits on earlier input. */
+int32_t
+libmpq__compression_candidate_size(size_t input_size, uint32_t mask, size_t *capacity)
+{
+    size_t size;
+    if (capacity == NULL)
+        return LIBMPQ_ERROR_FORMAT;
+    *capacity = 0;
+    if (input_size > UINT32_MAX)
+        return LIBMPQ_ERROR_SIZE;
+    if (mask == LIBMPQ_COMPRESSION_SPARSE) {
+        if (input_size < 7 || input_size > INT32_MAX)
+            return LIBMPQ_ERROR_UNPACK;
+        size = input_size - 2;
+    } else if (mask == LIBMPQ_COMPRESSION_HUFFMAN) {
+        if (input_size > (SIZE_MAX - 64) / 2 || input_size > (UINT32_MAX - 64u) / 2)
+            return LIBMPQ_ERROR_SIZE;
+        size = input_size * 2 + 64;
+    } else {
+        if (mask != LIBMPQ_COMPRESSION_ZLIB && mask != LIBMPQ_COMPRESSION_BZIP2 &&
+            mask != LIBMPQ_COMPRESSION_PKZIP && mask != LIBMPQ_COMPRESSION_WAVE_MONO &&
+            mask != LIBMPQ_COMPRESSION_WAVE_STEREO)
+            return LIBMPQ_ERROR_FORMAT;
+        if (input_size > SIZE_MAX - input_size / 100 ||
+            input_size + input_size / 100 > SIZE_MAX - 1024)
+            return LIBMPQ_ERROR_SIZE;
+        size = input_size + input_size / 100 + 1024;
+
+/* Both zlib's uInt and bzip2's transfer lengths are unsigned int. */
+#if SIZE_MAX > UINT_MAX
+        if ((mask == LIBMPQ_COMPRESSION_ZLIB || mask == LIBMPQ_COMPRESSION_BZIP2) &&
+            (input_size > UINT_MAX || size > UINT_MAX))
+            return LIBMPQ_ERROR_SIZE;
+#endif
+    }
+    *capacity = size;
+    return 0;
+}
+
 /*
  * Apply one selected compression backend and replace the current buffer.
  * Each backend receives the current stage output and returns a newly owned
@@ -599,20 +684,14 @@ static int32_t
 compression_stage(uint8_t **data, size_t *size, uint32_t mask)
 {
     uint8_t *out;
-    size_t out_size = *size + (*size / 100) + 1024;
+    size_t out_size;
     z_stream z;
     bz_stream b;
     int result;
 
-    if (mask == LIBMPQ_COMPRESSION_SPARSE) {
-        if (*size < 7 || *size > INT32_MAX)
-            return LIBMPQ_ERROR_UNPACK;
-
-        /* Keep only a candidate that can save the required two stage bytes. */
-        out_size = *size - 2;
-    }
-    if (mask == LIBMPQ_COMPRESSION_HUFFMAN)
-        out_size = *size * 2 + 64;
+    int32_t bounded = libmpq__compression_candidate_size(*size, mask, &out_size);
+    if (bounded != 0)
+        return bounded;
     out = malloc(out_size ? out_size : 1);
     if (out == NULL)
         return LIBMPQ_ERROR_MALLOC;
@@ -686,7 +765,11 @@ compression_stage(uint8_t **data, size_t *size, uint32_t mask)
             free(out);
             return LIBMPQ_ERROR_UNPACK;
         }
-        out_size = z.total_out;
+        if ((uint64_t)z.total_out > out_size) {
+            free(out);
+            return LIBMPQ_ERROR_SIZE;
+        }
+        out_size = (size_t)z.total_out;
     } else {
         memset(&b, 0, sizeof(b));
         b.next_in = (char *)*data;
@@ -707,7 +790,11 @@ compression_stage(uint8_t **data, size_t *size, uint32_t mask)
             free(out);
             return LIBMPQ_ERROR_UNPACK;
         }
-        out_size = b.total_out_lo32;
+        if (b.total_out_hi32 != 0 || (uint64_t)b.total_out_lo32 > out_size) {
+            free(out);
+            return LIBMPQ_ERROR_SIZE;
+        }
+        out_size = (size_t)b.total_out_lo32;
     }
     free(*data);
     *data = out;
@@ -736,6 +823,8 @@ libmpq__compression_encode_sector(
 
     if (!libmpq__compression_allowed(format_version, requested, policy))
         return LIBMPQ_ERROR_FORMAT;
+    if (input_size > UINT32_MAX)
+        return LIBMPQ_ERROR_SIZE;
     if (requested == LIBMPQ_COMPRESSION_LZMA)
         return encode_lzma(input, input_size, output, output_size, emitted_mask);
     data = malloc(input_size ? input_size : 1);
@@ -783,11 +872,15 @@ libmpq__compression_encode_sector(
         size = input_size;
         *emitted_mask = 0;
     }
-    if (*emitted_mask == 0 || size + 1 >= input_size) {
+    if (*emitted_mask == 0 || size >= input_size || input_size - size <= 1) {
         *emitted_mask = 0;
         *output = data;
         *output_size = size;
     } else {
+        if (size == SIZE_MAX || size >= UINT32_MAX) {
+            free(data);
+            return LIBMPQ_ERROR_SIZE;
+        }
         uint8_t *packed = realloc(data, size + 1);
         if (packed == NULL) {
             free(data);

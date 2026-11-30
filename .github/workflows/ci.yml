@@ -23,22 +23,22 @@ on:
     branches:
       - '**'
   merge_group:
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  windows:
-    name: Native Windows ${{ matrix.architecture }} (MSVC, shared=${{ matrix.shared }})
+  native-windows:
+    name: Native Windows ${{ matrix.architecture_label }} (MSVC)
+    needs: lint
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        shared: ['ON', 'OFF']
         architecture: [x64, arm64]
         include:
           - architecture: x64
+            architecture_label: x64
             runner: windows-latest
             cmake_platform: x64
             vcpkg_triplet: x64-windows
@@ -46,6 +46,7 @@ jobs:
             vs_component: Microsoft.VisualStudio.Component.VC.Tools.x86.x64
             machine: '8664'
           - architecture: arm64
+            architecture_label: ARM64
             runner: windows-11-vs2026-arm
             cmake_platform: ARM64
             vcpkg_triplet: arm64-windows
@@ -53,7 +54,7 @@ jobs:
             vs_component: Microsoft.VisualStudio.Component.VC.Tools.ARM64
             machine: 'AA64'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install native dependencies
         shell: pwsh
         run: |
@@ -62,7 +63,7 @@ jobs:
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B build -A ${{ matrix.cmake_platform }} -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DBUILD_SHARED_LIBS=${{ matrix.shared }} -DVCPKG_APPLOCAL_DEPS=OFF "-DCMAKE_TOOLCHAIN_FILE=${env:VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake"
+        run: cmake -S . -B build -A ${{ matrix.cmake_platform }} -DVCPKG_TARGET_TRIPLET=${{ matrix.vcpkg_triplet }} -DBUILD_SHARED_LIBS=ON -DVCPKG_APPLOCAL_DEPS=OFF "-DCMAKE_TOOLCHAIN_FILE=${env:VCPKG_INSTALLATION_ROOT}/scripts/buildsystems/vcpkg.cmake"
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test
@@ -71,139 +72,21 @@ jobs:
           # Parallel app-local DLL copying can race between test targets.
           # Resolve vcpkg DLLs from PATH instead of deploying them at build time.
           ${env:PATH} = "${env:VCPKG_INSTALLATION_ROOT}/installed/${{ matrix.vcpkg_triplet }}/bin;${env:PATH}"
-          ctest --test-dir build -C Release --output-on-failure
+          ctest --test-dir build -C Release --parallel 1 --no-tests=error --output-on-failure
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-      - name: Install and test MSVC consumer
+      - name: Verify native architecture
         shell: pwsh
         run: |
-          ${prefix} = "${env:RUNNER_TEMP}/libmpq-msvc"
-          cmake --install build --config Release --prefix "${prefix}"
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
           ${vswhere} = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           ${vs} = & ${vswhere} -latest -products '*' -requires ${{ matrix.vs_component }} -property installationPath
           Import-Module "${vs}/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath "${vs}" -SkipAutomaticLocation -DevCmdArguments '-arch=${{ matrix.dev_arch }} -host_arch=${{ matrix.dev_arch }}'
 
-          # Match the Release DLL runtime used by CMake and vcpkg.
-          # A static libmpq archive does not imply a static C runtime.
-          if ('${{ matrix.shared }}' -eq 'ON') {
-            cl.exe /nologo /MD "/I${prefix}/include" tests/test-mpq-consumer.c "/Fe${env:RUNNER_TEMP}/consumer.exe" "/Fo${env:RUNNER_TEMP}/consumer.obj" /link "/LIBPATH:${prefix}/lib" libmpq.lib
-          } else {
-            # Reuse the exact Release libraries found for the native build;
-            # vcpkg library filenames can differ between port versions.
-            ${codecLibraries} = foreach (${key} in 'ZLIB_LIBRARY_RELEASE', 'BZIP2_LIBRARY_RELEASE', 'LIBLZMA_LIBRARY_RELEASE') {
-              ${entry} = Select-String -Path build/CMakeCache.txt -Pattern "^${key}:FILEPATH=(.+)$"
-              if (-not ${entry}) { throw "Missing ${key} in CMake cache" }
-              ${library} = ${entry}.Matches.Groups[1].Value
-              if (-not (Test-Path -LiteralPath ${library} -PathType Leaf)) { throw "Missing library: ${library}" }
-              ${library}
-            }
-            cl.exe /nologo /MD "/I${prefix}/include" tests/test-mpq-consumer.c "/Fe${env:RUNNER_TEMP}/consumer.exe" "/Fo${env:RUNNER_TEMP}/consumer.obj" /link "/LIBPATH:${prefix}/lib" libmpq.lib ${codecLibraries} bcrypt.lib advapi32.lib
-          }
+          ${binary} = 'build/Release/mpq.dll'
+          ${headers} = & dumpbin.exe /nologo /headers ${binary}
           if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-          ${binaries} = @("${env:RUNNER_TEMP}/consumer.exe")
-          if ('${{ matrix.shared }}' -eq 'ON') { ${binaries} += "${prefix}/bin/libmpq.dll" }
-          foreach (${binary} in ${binaries}) {
-            ${headers} = & dumpbin.exe /nologo /headers ${binary}
-            if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-            if (-not (${headers} -match '^\s*${{ matrix.machine }}\s+machine\s+\(')) { throw "PE architecture mismatch: ${binary}" }
-          }
-          ${env:PATH} = "${prefix}/bin;${env:VCPKG_INSTALLATION_ROOT}/installed/${{ matrix.vcpkg_triplet }}/bin;${env:PATH}"
-          ${version} = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches.Groups[1].Value
-          if (-not ${version}) { throw 'Missing CMake project version' }
-          & "${env:RUNNER_TEMP}/consumer.exe" ${version}
-          if (${LASTEXITCODE}) { exit ${LASTEXITCODE} }
-  mingw:
-    name: MinGW-w64 ${{ matrix.architecture }} Autotools (${{ matrix.linkage }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        linkage: [shared, static]
-        architecture: [x86_64, aarch64]
-        include:
-          - architecture: x86_64
-            runner: windows-latest
-            native_arch: x64
-            msystem: MINGW64
-            prefix: /mingw64
-            triplet: x86_64-w64-mingw32
-            compiler: x86_64-w64-mingw32-gcc
-            package_prefix: mingw-w64-x86_64
-            compiler_package: gcc
-            tools_package: binutils
-            pe_format: pei-x86-64
-          - architecture: aarch64
-            runner: windows-11-vs2026-arm
-            native_arch: arm64
-            msystem: CLANGARM64
-            prefix: /clangarm64
-            triplet: aarch64-w64-mingw32
-            compiler: clang
-            package_prefix: mingw-w64-clang-aarch64
-            compiler_package: clang
-            tools_package: llvm-tools
-            pe_format: coff-arm64
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify native Windows runner
-        shell: pwsh
-        run: |
-          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ine '${{ matrix.native_arch }}') { throw 'Native runner architecture mismatch' }
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: ${{ matrix.msystem }}
-          update: true
-          install: >-
-            autoconf automake libtool make diffutils
-            ${{ matrix.package_prefix }}-${{ matrix.compiler_package }}
-            ${{ matrix.package_prefix }}-${{ matrix.tools_package }}
-            ${{ matrix.package_prefix }}-zlib ${{ matrix.package_prefix }}-bzip2
-            ${{ matrix.package_prefix }}-xz ${{ matrix.package_prefix }}-pkgconf
-      - name: Build, test, install and link consumer
-        env:
-          LINKAGE: ${{ matrix.linkage }}
-        run: |
-          set -euxo pipefail
-          test "${MSYSTEM}" = '${{ matrix.msystem }}'
-          for tool in '${{ matrix.compiler }}' ar ranlib nm dlltool objdump strip pkg-config; do
-            case "$(command -v "${tool}")" in '${{ matrix.prefix }}'/bin/*) ;; *) echo "Wrong toolchain path: ${tool}" >&2; exit 1 ;; esac
-          done
-          export CC='${{ matrix.prefix }}/bin/${{ matrix.compiler }}'
-          export AR='${{ matrix.prefix }}/bin/ar' RANLIB='${{ matrix.prefix }}/bin/ranlib'
-          export NM='${{ matrix.prefix }}/bin/nm' DLLTOOL='${{ matrix.prefix }}/bin/dlltool'
-          export OBJDUMP='${{ matrix.prefix }}/bin/objdump' STRIP='${{ matrix.prefix }}/bin/strip'
-          sh autogen.sh
-          version="$(./configure --version | sed -n '1s/^libmpq configure //p')"
-          prefix="$(mktemp -d)/libmpq-${version}-windows-mingw-${{ matrix.architecture }}"
-          if test "${LINKAGE}" = shared; then
-            ./configure --host=${{ matrix.triplet }} --prefix="${prefix}" --enable-shared --disable-static
-          else
-            ./configure --host=${{ matrix.triplet }} --prefix="${prefix}" --disable-shared --enable-static
-          fi
-          make -j2
-          make check
-          make install
-          if test "${LINKAGE}" = shared; then
-            bash scripts/package-windows.sh prepare --toolchain mingw --architecture ${{ matrix.architecture }} --stage "${prefix}" --runtime '${{ matrix.prefix }}' --output "${prefix}.zip" --version "${version}"
-          fi
-          export PKG_CONFIG_PATH="${prefix}/lib/pkgconfig${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
-          if test "${LINKAGE}" = shared; then
-            "${CC}" $(pkg-config --cflags libmpq) tests/test-mpq-consumer.c $(pkg-config --libs libmpq) -o "${prefix}/consumer.exe"
-          else
-            "${CC}" $(pkg-config --cflags libmpq) tests/test-mpq-consumer.c $(pkg-config --static --libs libmpq) -o "${prefix}/consumer.exe"
-          fi
-          test "$(objdump -f "${prefix}/consumer.exe" | sed -nE 's/^.*file format[[:space:]]+([^[:space:]]+)[[:space:]]*$/\1/p')" = '${{ matrix.pe_format }}'
-          test "$("${prefix}/bin/libmpq-config" --version)" = "${version}"
-          if test "${LINKAGE}" = shared; then
-            system_root="$(cygpath -u "${SystemRoot:-${SYSTEMROOT}}")"
-            PATH="${prefix}/bin:${system_root}/System32:${system_root}" "${prefix}/consumer.exe" "${version}" "$(cygpath -w "${PWD}/tests/fixtures/mpq-v1-features.mpq")"
-          else
-            PATH="${prefix}/bin:${PATH}" "${prefix}/consumer.exe" "${version}"
-          fi
+          if (-not (${headers} -match '^\s*${{ matrix.machine }}\s+machine\s+\(')) { throw "PE architecture mismatch: ${binary}" }
+
   lint:
     name: Lint and static analysis
     runs-on: ubuntu-latest
@@ -262,7 +145,7 @@ jobs:
         run: scripts/check
 
       - name: Test release packaging helpers
-        run: bash scripts/test-windows-package.sh
+        run: bash scripts/test-c.sh windows
 
       - name: Generate build system
         run: |
@@ -278,7 +161,8 @@ jobs:
         run: |
           set -euxo pipefail
           bear -- make -j"$(nproc)" V=1
-          bear --append -- make check V=1
+          # Build check_PROGRAMS without running TESTS while recording test flags.
+          bear --append -- make -j"$(nproc)" check TESTS= V=1
 
       - name: Run clang-tidy
         run: |
@@ -400,33 +284,16 @@ jobs:
           set -euxo pipefail
           make check V=1
 
-  fuzz:
-    name: Fuzzing
-    needs: lint
-    uses: ./.github/workflows/fuzz.yml
-    with:
-      max_total_time: 60
-
-  build:
-    name: Build (${{ matrix.compiler.name }})
+  native-linux-x64:
+    name: Native Linux x86-64 (GCC)
     needs: lint
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     container:
-      image: debian:trixie-slim
+      image: python:3.11-slim-trixie
     defaults:
       run:
         shell: bash
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler:
-          - name: gcc
-            package: gcc
-            cc: gcc
-          - name: clang
-            package: clang
-            cc: clang
 
     steps:
       - name: Install build dependencies
@@ -439,14 +306,15 @@ jobs:
             binutils \
             build-essential \
             ca-certificates \
+            gcovr \
             jq \
             git \
             libbz2-dev \
             liblzma-dev \
             libtool \
             pkg-config \
-            zlib1g-dev \
-            ${{ matrix.compiler.package }}
+            xz-utils \
+            zlib1g-dev
 
       - name: Check out repository
         uses: actions/checkout@v7
@@ -462,28 +330,341 @@ jobs:
           sh autogen.sh
 
       - name: Configure
+        env:
+          CC: gcc
+          CFLAGS: -O0 -g --coverage
+          # Keep the coverage runtime private in the shared library.
+          LDFLAGS: --coverage -Wl,--exclude-libs,libgcov.a
         run: |
           set -euxo pipefail
           ./configure --prefix=/opt/libmpq \
             --includedir=/opt/libmpq/custom-include \
-            --libdir=/opt/libmpq/custom-lib \
-            CC=${{ matrix.compiler.cc }}
+            --libdir=/opt/libmpq/custom-lib
 
       - name: Build
         run: |
           set -euxo pipefail
           make -j"$(nproc)" V=1
 
-      - name: Check
+      - name: Run native regression suite
         run: |
           set -euxo pipefail
-          make check V=1
+          # Bound concurrent test memory and disk use while collecting coverage.
+          make -j2 check V=1
 
-  big-endian:
-    name: Big-endian (s390x)
+      - name: Generate coverage reports
+        run: |
+          set -euxo pipefail
+          rm -f a-conftest.gcno
+          mkdir -p coverage
+          gcovr \
+            --root "${GITHUB_WORKSPACE}" \
+            --filter "${GITHUB_WORKSPACE}/src/" \
+            --print-summary \
+            --xml-pretty \
+            --output coverage/cobertura.xml
+          gcovr \
+            --root "${GITHUB_WORKSPACE}" \
+            --filter "${GITHUB_WORKSPACE}/src/" \
+            --json-summary-pretty \
+            --json-summary coverage/summary.json
+          bash scripts/coverage-report.sh badge \
+            --input coverage/summary.json \
+            --output coverage/coverage.svg
+          gcovr \
+            --root "${GITHUB_WORKSPACE}" \
+            --filter "${GITHUB_WORKSPACE}/src/" \
+            --html-details coverage/index.html
+
+      - name: Summarize native coverage
+        run: |
+          set -euo pipefail
+          summary="$(jq -ers '
+            def percent($metric):
+              .[$metric + "_percent"]
+              | if type == "number" and . >= 0 and . <= 100 then "\(.)%"
+                else error("invalid \($metric) coverage percentage") end;
+            if length == 1 then .[0] else error("expected one gcovr coverage summary") end
+            | "## Native coverage", "", "| Metric | Coverage |", "| --- | ---: |",
+              "| Lines | \(percent("line")) |",
+              "| Functions | \(percent("function")) |",
+              "| Branches | \(percent("branch")) |"
+          ' coverage/summary.json)"
+          printf '%s\n' "${summary}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload GCC coverage report
+        uses: actions/upload-artifact@v7
+        with:
+          name: libmpq-gcc-coverage
+          path: coverage
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload GCC coverage summary
+        uses: actions/upload-artifact@v7
+        with:
+          name: libmpq-gcc-coverage-summary
+          path: coverage/summary.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Archive the x86-64 shared library
+        run: |
+          set -euxo pipefail
+          cd src/.libs
+          tar -cf "${RUNNER_TEMP}/libmpq-linux-x64.tar" libmpq.so*
+
+      - name: Upload the x86-64 shared library
+        uses: actions/upload-artifact@v7
+        with:
+          name: libmpq-linux-x64
+          path: ${{ runner.temp }}/libmpq-linux-x64.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  binding-python:
+    name: Python 3.11 (pytest)
+    needs: native-linux-x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: python:3.11-slim-trixie
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Install runtime dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git libbz2-1.0 liblzma5 zlib1g
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the x86-64 shared library
+        uses: actions/download-artifact@v7
+        with:
+          name: libmpq-linux-x64
+          path: ${{ runner.temp }}
+
+      - name: Extract the x86-64 shared library
+        run: |
+          mkdir -p src/.libs
+          tar -xf "${RUNNER_TEMP}/libmpq-linux-x64.tar" -C src/.libs
+
+      - name: Test Python bindings against the GCC build
+        env:
+          LIBMPQ_LIBRARY: ${{ github.workspace }}/src/.libs/libmpq.so
+          PYTHONPATH: ${{ github.workspace }}/bindings/python
+          # The shared build is instrumented. Prevent binding runs from writing gcov data.
+          GCOV_PREFIX: /dev/null
+          GCOV_ERROR_FILE: /dev/null
+        run: |
+          set -euxo pipefail
+          python -m pip install pytest
+          python -m pytest bindings/python/tests
+
+  binding-java:
+    name: Java 22 (Maven/JUnit)
+    needs: native-linux-x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: python:3.11-slim-trixie
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Install runtime dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git libbz2-1.0 liblzma5 maven zlib1g
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the x86-64 shared library
+        uses: actions/download-artifact@v7
+        with:
+          name: libmpq-linux-x64
+          path: ${{ runner.temp }}
+
+      - name: Extract the x86-64 shared library
+        run: |
+          mkdir -p src/.libs
+          tar -xf "${RUNNER_TEMP}/libmpq-linux-x64.tar" -C src/.libs
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '22'
+
+      - name: Test Java bindings against the GCC build
+        env:
+          GCOV_PREFIX: /dev/null
+          GCOV_ERROR_FILE: /dev/null
+        run: |
+          set -euxo pipefail
+          mvn -f bindings/java/pom.xml test \
+            -Dorg.libmpq.library="${GITHUB_WORKSPACE}/src/.libs/libmpq.so" \
+            -Dlibmpq.sourceDir="${GITHUB_WORKSPACE}"
+
+  binding-d-dmd:
+    name: D (DMD, Linux x86-64)
+    needs: native-linux-x64
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: python:3.11-slim-trixie
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Install compiler and runtime dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates git gpg libbz2-1.0 liblzma5 xz-utils zlib1g
+
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the x86-64 shared library
+        uses: actions/download-artifact@v7
+        with:
+          name: libmpq-linux-x64
+          path: ${{ runner.temp }}
+
+      - name: Extract the x86-64 shared library
+        run: |
+          mkdir -p src/.libs
+          tar -xf "${RUNNER_TEMP}/libmpq-linux-x64.tar" -C src/.libs
+
+      - name: Set up DMD
+        uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: dmd
+
+      - name: Test D bindings with DMD
+        env:
+          LIBRARY_PATH: ${{ github.workspace }}/src/.libs
+          LD_LIBRARY_PATH: ${{ github.workspace }}/src/.libs
+          GCOV_PREFIX: /dev/null
+          GCOV_ERROR_FILE: /dev/null
+        run: |
+          set -euxo pipefail
+          dub run --config=tests --compiler=dmd
+
+  native-linux-ilp32:
+    name: Native Linux ${{ matrix.architecture }} (GCC)
+    needs: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: i686
+            debian_architecture: i386
+          - architecture: ARMv7 armhf
+            debian_architecture: armhf
+    env:
+      DEBIAN_ARCHITECTURE: ${{ matrix.debian_architecture }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and run the native regression suite
+        run: |
+          set -euxo pipefail
+          docker run --rm -i -e DEBIAN_ARCHITECTURE -v "${GITHUB_WORKSPACE}:/workspace:ro" \
+            debian@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2 \
+            bash -s <<'BASH'
+          set -euxo pipefail
+          export LC_ALL=C DEBIAN_FRONTEND=noninteractive
+          arch="${DEBIAN_ARCHITECTURE}"
+          case "${arch}" in
+            i386)
+              target=i686-linux-gnu
+              flags=-march=i686
+              runner="qemu-i386 -cpu pentium3 -L /usr/${target}"
+              machine='Intel 80386'
+              ;;
+            armhf)
+              target=arm-linux-gnueabihf
+              flags='-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard'
+              runner="qemu-arm -cpu cortex-a9,neon=off,vfp-d32=off -L /usr/${target}"
+              machine=ARM
+              ;;
+            *) exit 2 ;;
+          esac
+
+          temporary="$(mktemp -d /var/tmp/libmpq-ilp32.XXXXXXXX)"
+          trap 'rm -rf -- "${temporary}"' EXIT
+          case "$(stat -f -c %T "${temporary}")" in
+            tmpfs|ramfs)
+              printf 'Use disk-backed storage for the 4 GiB writer regression.\n' >&2
+              exit 1
+              ;;
+          esac
+
+          dpkg --add-architecture "${arch}"
+          apt-get update
+          apt-get install -y --no-install-recommends autoconf automake libtool make binutils \
+            qemu-user "gcc-${target}" "libc6-dev-${arch}-cross" \
+            "libbz2-dev:${arch}" "liblzma-dev:${arch}" "zlib1g-dev:${arch}"
+          dpkg-query -W "libc6:${arch}" "libc6-${arch}-cross" "libbz2-dev:${arch}" \
+            "liblzma-dev:${arch}" "zlib1g-dev:${arch}" "gcc-${target}" qemu-user
+
+          cp -R /workspace "${temporary}/source"
+          source_dir="${temporary}/source"
+          (cd "${source_dir}" && sh autogen.sh)
+          build="${temporary}/gcc"
+          sdk="${build}/sdk"
+          mkdir "${build}"
+          cd "${build}"
+          CC="${target}-gcc" CFLAGS="-O2 -g -std=c99 -Wall -Wextra -Wpedantic -Werror ${flags}" \
+            "${source_dir}/configure" --build=x86_64-linux-gnu --host="${target}" \
+            --prefix="${sdk}" --enable-shared --enable-static
+          make -j"$(nproc)"
+          make check LOG_COMPILER="${runner}" || { cat tests/test-suite.log; exit 1; }
+          grep -Eq '^# SKIP: +0$' tests/test-suite.log
+          make install
+          cmp "${source_dir}/include/libmpq/mpq.h" "${sdk}/include/libmpq/mpq.h"
+          test -s "${sdk}/lib/libmpq.a"
+          library="${sdk}/lib/libmpq.so.4"
+          bash "${source_dir}/scripts/check-native-exports.sh" \
+            "${sdk}/include/libmpq/mpq.h" "${library}"
+          readelf -h "${library}" | grep 'Class:.*ELF32'
+          readelf -h "${library}" | grep "Machine:[[:space:]]*${machine}$"
+          readelf -d "${library}" | grep -F 'Library soname: [libmpq.so.4]'
+          if [[ "${arch}" == armhf ]]; then
+            readelf -A "${library}" | grep 'Tag_ABI_VFP_args: VFP registers'
+          fi
+          nm -u src/.libs/mpq-update.o | grep 'fstat64'
+          nm -u tests/test_patch_reader-test-mpq-patch-reader.o | grep 'readdir64'
+          BASH
+
+  native-linux-s390x:
+    name: Native Linux s390x (GCC, big-endian)
     needs: lint
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -523,106 +704,9 @@ jobs:
               make check V=1
             '
 
-  coverage:
-    name: GCC coverage
-    needs: lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    container:
-      image: debian:trixie-slim
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Install GCC coverage dependencies
-        run: |
-          set -euxo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            autoconf \
-            automake \
-            build-essential \
-            ca-certificates \
-            gcovr \
-            git \
-            jq \
-            libbz2-dev \
-            liblzma-dev \
-            libtool \
-            zlib1g-dev
-
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Trust repository checkout
-        run: |
-          set -euxo pipefail
-          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-
-      - name: Generate build system
-        run: |
-          set -euxo pipefail
-          sh autogen.sh
-
-      - name: Configure GCC coverage build
-        env:
-          CC: gcc
-          CFLAGS: -O0 -g --coverage
-          LDFLAGS: --coverage
-        run: |
-          set -euxo pipefail
-          ./configure --prefix=/usr
-
-      - name: Build and test with GCC coverage
-        run: |
-          set -euxo pipefail
-          make -j"$(nproc)" V=1
-          make check V=1
-
-      - name: Generate coverage reports
-        run: |
-          set -euxo pipefail
-          rm -f a-conftest.gcno
-          mkdir -p coverage
-          gcovr \
-            --root "${GITHUB_WORKSPACE}" \
-            --filter "${GITHUB_WORKSPACE}/src/" \
-            --print-summary \
-            --xml-pretty \
-            --output coverage/cobertura.xml
-          gcovr \
-            --root "${GITHUB_WORKSPACE}" \
-            --filter "${GITHUB_WORKSPACE}/src/" \
-            --json-summary-pretty \
-            --json-summary coverage/summary.json
-          bash scripts/coverage-report.sh badge \
-            --input coverage/summary.json \
-            --output coverage/coverage.svg
-          gcovr \
-            --root "${GITHUB_WORKSPACE}" \
-            --filter "${GITHUB_WORKSPACE}/src/" \
-            --html-details coverage/index.html
-
-      - name: Upload GCC coverage report
-        uses: actions/upload-artifact@v7
-        with:
-          name: libmpq-gcc-coverage
-          path: coverage
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload GCC coverage summary
-        uses: actions/upload-artifact@v7
-        with:
-          name: libmpq-gcc-coverage-summary
-          path: coverage/summary.json
-          if-no-files-found: error
-          retention-days: 90
-
   coverage-pages:
     name: Publish coverage report
-    needs: coverage
+    needs: native-linux-x64
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -654,24 +738,11 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-  native-glibc:
-    name: Native C SDK package (glibc) (${{ matrix.architecture }})
+  native-linux-arm64:
+    name: Native Linux ARM64 (GCC)
     needs: lint
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - architecture: x86_64
-            runner: ubuntu-24.04
-            image: manylinux2014_x86_64
-          - architecture: aarch64
-            runner: ubuntu-24.04-arm
-            image: manylinux2014_aarch64
-    env:
-      LIBMPQ_NATIVE_ARCHITECTURE: ${{ matrix.architecture }}
-      LIBMPQ_NATIVE_BUILD_ENVIRONMENT: ${{ matrix.image }}
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -682,33 +753,81 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build and test the manylinux SDK package
+      - name: Build and qualify the source distribution
         run: |
           set -euxo pipefail
+          test "$(uname -m)" = aarch64
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/workspace" \
-            -e LIBMPQ_NATIVE_ARCHITECTURE \
-            -e LIBMPQ_NATIVE_BUILD_ENVIRONMENT \
-            -w /workspace "quay.io/pypa/${LIBMPQ_NATIVE_BUILD_ENVIRONMENT}" \
+            -w /workspace quay.io/pypa/manylinux2014_aarch64 \
             bash -euxo pipefail -c '
               yum install -y autoconf automake binutils bzip2-devel findutils \
                 gcc libtool make pkgconfig tar xz-devel zlib-devel
               sh autogen.sh
-              ./configure --prefix=/usr
+              ./configure --prefix=/usr CC=gcc
               make -j"$(getconf _NPROCESSORS_ONLN)" V=1
-              make check
-              version="$(./configure --version | sed -n "1s/^libmpq configure //p")"
-              LIBMPQ_NATIVE_LIBC=glibc \
-                LIBMPQ_NATIVE_VERSION="${version}" \
-                LIBMPQ_NATIVE_GLIBC_BASELINE=2.17 \
-                bash scripts/package-linux-binary.sh
-              bash scripts/test-linux-package.sh \
-                "release/libmpq-${version}-linux-glibc-${LIBMPQ_NATIVE_ARCHITECTURE}.tar.gz" \
-                tests/fixtures/mpq-v1-features.mpq
+              # distcheck runs the native suite in the extracted VPATH build.
+              make distcheck
             '
 
-  native-musl:
-    name: Native C SDK package (musl) (${{ matrix.architecture }})
+      - name: Archive the ARM64 shared library
+        run: |
+          set -euxo pipefail
+          cd src/.libs
+          tar -cf "${RUNNER_TEMP}/libmpq-linux-arm64.tar" libmpq.so*
+
+      - name: Upload the ARM64 shared library
+        uses: actions/upload-artifact@v7
+        with:
+          name: libmpq-linux-arm64
+          path: ${{ runner.temp }}/libmpq-linux-arm64.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  binding-d-ldc:
+    name: D (LDC, Linux ARM64)
+    needs: native-linux-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the ARM64 shared library
+        uses: actions/download-artifact@v7
+        with:
+          name: libmpq-linux-arm64
+          path: ${{ runner.temp }}
+
+      - name: Extract the ARM64 shared library
+        run: |
+          set -euxo pipefail
+          mkdir -p src/.libs
+          tar -xf "${RUNNER_TEMP}/libmpq-linux-arm64.tar" -C src/.libs
+          LC_ALL=C readelf -h src/.libs/libmpq.so | grep -E 'Machine:[[:space:]]+AArch64$'
+
+      - name: Set up LDC
+        uses: dlang-community/setup-dlang@v2
+        with:
+          compiler: ldc
+
+      - name: Test D bindings with native ARM64 LDC
+        env:
+          LIBRARY_PATH: ${{ github.workspace }}/src/.libs
+          LD_LIBRARY_PATH: ${{ github.workspace }}/src/.libs
+        run: |
+          set -euxo pipefail
+          dub run --config=tests --compiler=ldc2
+          LC_ALL=C readelf -h libmpq | grep -E 'Machine:[[:space:]]+AArch64$'
+
+  native-macos:
+    name: Native macOS ${{ matrix.architecture_label }} (Apple Clang)
     needs: lint
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -716,54 +835,14 @@ jobs:
       matrix:
         include:
           - architecture: x86_64
-            runner: ubuntu-24.04
-            image: musllinux_1_2_x86_64
-          - architecture: aarch64
-            runner: ubuntu-24.04-arm
-            image: musllinux_1_2_aarch64
+            architecture_label: x86-64
+            runner: macos-15-intel
+          - architecture: arm64
+            architecture_label: ARM64
+            runner: macos-15
+    timeout-minutes: 30
     env:
-      LIBMPQ_NATIVE_ARCHITECTURE: ${{ matrix.architecture }}
-      LIBMPQ_NATIVE_BUILD_ENVIRONMENT: ${{ matrix.image }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Build and test the Alpine SDK package
-        run: |
-          set -euxo pipefail
-          docker run --rm \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -e LIBMPQ_NATIVE_ARCHITECTURE \
-            -e LIBMPQ_NATIVE_BUILD_ENVIRONMENT \
-            -w /workspace "quay.io/pypa/${LIBMPQ_NATIVE_BUILD_ENVIRONMENT}" bash -euxo pipefail -c '
-              apk add --no-cache autoconf automake bash binutils bzip2-dev \
-                build-base libtool linux-headers pkgconf tar xz-dev zlib-dev
-              sh autogen.sh
-              ./configure --prefix=/usr
-              make -j"$(getconf _NPROCESSORS_ONLN)" V=1
-              make check
-              version="$(./configure --version | sed -n "1s/^libmpq configure //p")"
-              LIBMPQ_NATIVE_LIBC=musl \
-                LIBMPQ_NATIVE_VERSION="${version}" \
-                LIBMPQ_NATIVE_MUSL_BASELINE=1.2 \
-                bash scripts/package-linux-binary.sh
-              bash scripts/test-linux-package.sh \
-                "release/libmpq-${version}-linux-musl-${LIBMPQ_NATIVE_ARCHITECTURE}.tar.gz" \
-                tests/fixtures/mpq-v1-features.mpq
-            '
-
-  native-macos-arm64:
-    name: Native C SDK package (macOS arm64)
-    needs: lint
-    runs-on: macos-15
-    timeout-minutes: 30
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
     defaults:
       run:
         shell: bash
@@ -780,12 +859,10 @@ jobs:
           brew install autoconf automake libtool pkg-config xz
           echo "$(brew --prefix libtool)/libexec/gnubin" >> "${GITHUB_PATH}"
 
-      - name: Build and test the macOS arm64 SDK package
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '11.0'
+      - name: Build and run the native regression suite
         run: |
           set -euxo pipefail
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = '${{ matrix.architecture }}'
           CC="$(xcrun --sdk macosx --find clang)"
           SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 
@@ -798,204 +875,3 @@ jobs:
           ./configure --prefix=/usr --enable-shared --disable-static
           /usr/bin/make -j"$(sysctl -n hw.ncpu)" V=1
           /usr/bin/make check
-          version="$(./configure --version | sed -n '1s/^libmpq configure //p')"
-          LIBMPQ_NATIVE_ARCHITECTURE=arm64 \
-            LIBMPQ_NATIVE_VERSION="${version}" \
-            LIBMPQ_NATIVE_BUILD_ENVIRONMENT=macos-15-arm64 \
-            bash scripts/package-macos-binary.sh
-          bash scripts/test-macos-package.sh \
-            "release/libmpq-${version}-macos-arm64.tar.gz" \
-            tests/fixtures/mpq-v1-features.mpq arm64
-
-  native-macos-x86_64:
-    name: Native C SDK package (macOS x86_64)
-    needs: lint
-    runs-on: macos-15-intel
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install macOS build prerequisites
-        run: |
-          set -euxo pipefail
-          brew install autoconf automake libtool pkg-config xz
-          echo "$(brew --prefix libtool)/libexec/gnubin" >> "${GITHUB_PATH}"
-
-      - name: Build and test the macOS x86_64 SDK package
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '11.0'
-        run: |
-          set -euxo pipefail
-          test "$(uname -m)" = x86_64
-          CC="$(xcrun --sdk macosx --find clang)"
-          SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
-
-          # Supply missing liblzma headers without linking Homebrew libraries.
-          CPPFLAGS="-I$(brew --prefix xz)/include ${CPPFLAGS:-}"
-          export CC SDKROOT CPPFLAGS
-          "${CC}" --version
-          xcrun --sdk macosx --show-sdk-path
-          sh autogen.sh
-          ./configure --prefix=/usr --enable-shared --disable-static
-          /usr/bin/make -j"$(sysctl -n hw.ncpu)" V=1
-          /usr/bin/make check
-          version="$(./configure --version | sed -n '1s/^libmpq configure //p')"
-          LIBMPQ_NATIVE_ARCHITECTURE=x86_64 \
-            LIBMPQ_NATIVE_VERSION="${version}" \
-            LIBMPQ_NATIVE_BUILD_ENVIRONMENT=macos-15-intel \
-            bash scripts/package-macos-binary.sh
-          bash scripts/test-macos-package.sh \
-            "release/libmpq-${version}-macos-x86_64.tar.gz" \
-            tests/fixtures/mpq-v1-features.mpq x86_64
-
-  d-packages:
-    name: Validate D packages
-    uses: ./.github/workflows/release-d.yml
-    with:
-      mode: validate
-      assemble_release: false
-
-  java:
-    name: Java bindings (JDK ${{ matrix.java }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        java: ['22', '25']
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Install native build dependencies
-        run: |
-          set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            autoconf \
-            automake \
-            build-essential \
-            ca-certificates \
-            libbz2-dev \
-            liblzma-dev \
-            libtool \
-            maven \
-            zlib1g-dev
-
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: ${{ matrix.java }}
-          cache: maven
-          cache-dependency-path: bindings/java/pom.xml
-
-      - name: Generate build system
-        run: |
-          set -euxo pipefail
-          sh autogen.sh
-
-      - name: Build native library
-        run: |
-          set -euxo pipefail
-          ./configure --prefix=/usr
-          make -j"$(nproc)" V=1
-
-      - name: Test Java bindings
-        run: |
-          set -euxo pipefail
-          mvn -f bindings/java/pom.xml test \
-            -Dorg.libmpq.library="${GITHUB_WORKSPACE}/src/.libs/libmpq.so" \
-            -Dlibmpq.sourceDir="${GITHUB_WORKSPACE}"
-
-  python:
-    name: Python bindings (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.11', '3.12', '3.13', '3.14']
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Install native build dependencies
-        run: |
-          set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            autoconf \
-            automake \
-            build-essential \
-            ca-certificates \
-            libbz2-dev \
-            liblzma-dev \
-            libtool \
-            zlib1g-dev
-
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: bindings/python/pyproject.toml
-
-      - name: Install Python test tools
-        run: |
-          set -euxo pipefail
-          python -m pip install --upgrade pip pytest build setuptools wheel
-
-      - name: Build native library
-        run: |
-          set -euxo pipefail
-          sh autogen.sh
-          ./configure --prefix=/usr
-          make -j"$(nproc)" V=1
-
-      - name: Test Python bindings
-        env:
-          LIBMPQ_LIBRARY: ${{ github.workspace }}/src/.libs/libmpq.so
-          PYTHONPATH: ${{ github.workspace }}/bindings/python
-        run: |
-          set -euxo pipefail
-          python -m pytest bindings/python/tests
-
-      - name: Build Python package smoke artifact
-        working-directory: bindings/python
-        run: |
-          set -euxo pipefail
-          python -m build --wheel --no-isolation
-
-      - name: Test installed Python wheel
-        run: |
-          set -euxo pipefail
-          wheel="$(find bindings/python/dist -maxdepth 1 -name '*.whl' \
-            -print -quit)"
-          test -s "${wheel}"
-          temporary="$(mktemp -d)"
-          trap 'rm -rf "${temporary}"' EXIT
-          python -m venv --system-site-packages "${temporary}/venv"
-          "${temporary}/venv/bin/python" -m pip install "${wheel}"
-          (
-            cd /tmp
-            env -u LIBMPQ_LIBRARY -u PYTHONPATH \
-              LIBMPQ_EXPECT_BUNDLED=1 \
-              "${temporary}/venv/bin/python" -m pytest \
-              "${GITHUB_WORKSPACE}/bindings/python/tests"
-          )

@@ -27,14 +27,36 @@ libmpq__archive_version \- return the MPQ archive format version.
 .SH DESCRIPTION
 .PP
 Call \fBlibmpq__archive_version\fP() to get the archive format version.
-Version 1 supports archives up to 2 GiB, and version 2 supports larger
-archives.
+The returned generation is one-based: 1 for MPQ v1, 2 for MPQ v2, 3 for
+MPQ v3, and 4 for MPQ v4. This includes supported classic-only, HET/BET-only,
+and mixed-table archives where those representations apply.
+.PP
+These values differ from the LIBMPQ_ARCHIVE_VERSION_* selectors used for
+creation, which match the on-disk version values 0, 1, 2, and 3. The function
+returns the decoded on-disk version plus one, regardless of table representation.
 .LP
 The first argument is an archive handle opened by
 \fBlibmpq__archive_open\fP(). The function stores the format version in
 \fIversion\fP.
+.SH EXAMPLE
+.nf
+#include <inttypes.h>
+#include <stdio.h>
+
+/* archive is an open reader. The reported generation is one\N'45'based. */
+int32_t
+show_archive_generation(mpq_archive_s *archive)
+{
+    uint32_t generation;
+    int32_t status = libmpq__archive_version(archive, &generation);
+    if (status == 0)
+        printf("MPQ v%" PRIu32 "\en", generation);
+    return status;
+}
+.fi
 .SH RETURN VALUE
-On success, a zero is returned.
+Returns zero on success. A NULL archive or output pointer returns
+\fBLIBMPQ_ERROR_EXIST\fP and leaves any supplied output untouched.
 .SH SEE ALSO
 .BR libmpq (3),
 .BR libmpq__archive_open (3)

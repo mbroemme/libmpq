@@ -14,7 +14,11 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import os
+import operator
+import sys
 import threading
+from collections.abc import Sequence as _Sequence
+from contextlib import contextmanager as _contextmanager
 from dataclasses import dataclass
 
 ERROR_OPEN = -1
@@ -30,8 +34,15 @@ ERROR_EXIST = -10
 ERROR_DECRYPT = -11
 ERROR_UNPACK = -12
 
-ARCHIVE_VERSION_ONE = 0
-ARCHIVE_VERSION_TWO = 1
+ARCHIVE_VERSION_1 = 0
+ARCHIVE_VERSION_2 = 1
+ARCHIVE_VERSION_3 = 2
+ARCHIVE_VERSION_4 = 3
+
+# Source compatibility with the v0.8.1 selectors.
+ARCHIVE_VERSION_ONE = ARCHIVE_VERSION_1
+ARCHIVE_VERSION_TWO = ARCHIVE_VERSION_2
+
 ARCHIVE_CREATE_LISTFILE = 0x00000001
 ARCHIVE_CREATE_COMPRESSION_EXTENDED = 0x00000002
 ATTRIBUTE_CRC32 = 0x01
@@ -43,7 +54,17 @@ ATTRIBUTE_PATCH_BIT = 0x08
 VERIFY_SECTOR_CRC = 0x01
 VERIFY_FILE_CRC32 = 0x02
 VERIFY_FILE_MD5 = 0x04
-VERIFY_ALL = VERIFY_SECTOR_CRC | VERIFY_FILE_CRC32 | VERIFY_FILE_MD5
+VERIFY_RAW_MD5 = 0x08
+VERIFY_ALL = VERIFY_SECTOR_CRC | VERIFY_FILE_CRC32 | VERIFY_FILE_MD5 | VERIFY_RAW_MD5
+VERIFY_METADATA_HEADER_MD5 = 0x00000100
+VERIFY_METADATA_HASH_MD5 = 0x00000200
+VERIFY_METADATA_BLOCK_MD5 = 0x00000400
+VERIFY_METADATA_HI_BLOCK_MD5 = 0x00000800
+VERIFY_METADATA_HET_MD5 = 0x00001000
+VERIFY_METADATA_BET_MD5 = 0x00002000
+VERIFY_METADATA_HET_RAW_MD5 = 0x00004000
+VERIFY_METADATA_BET_RAW_MD5 = 0x00008000
+VERIFY_METADATA_ALL = 0x0000ff00
 SIGNATURE_WEAK = 0x01
 SIGNATURE_STRONG = 0x02
 COMPRESSION_POLICY_STANDARD = 0
@@ -51,7 +72,10 @@ COMPRESSION_POLICY_EXTENDED = 1
 FILE_FLAG_IMPLODE = 0x00000100
 FILE_FLAG_COMPRESS = 0x00000200
 FILE_FLAG_ENCRYPTED = 0x00010000
+FILE_FLAG_KEY = 0x00020000
+FILE_FLAG_PATCH_FILE = 0x00100000
 FILE_FLAG_SINGLE = 0x01000000
+FILE_FLAG_DELETE_MARKER = 0x02000000
 FILE_FLAG_SECTOR_CRC = 0x04000000
 COMPRESSION_HUFFMAN = 0x01
 COMPRESSION_ZLIB = 0x02
@@ -70,6 +94,8 @@ _VOID_PTR = ctypes.c_void_p
 _READ_AT_FN = ctypes.CFUNCTYPE(
     ctypes.c_int32, _VOID_PTR, _OFF_T, _BYTE_PTR, ctypes.c_size_t
 )
+_WRITE_AT_FN = _READ_AT_FN
+_FLUSH_FN = ctypes.CFUNCTYPE(ctypes.c_int32, _VOID_PTR)
 
 
 class _FileAttributes(ctypes.Structure):
@@ -88,7 +114,7 @@ def _native_buffer(size):
 def _candidate_library_names():
     """Return platform shared-library names in preferred loading order."""
     if os.name == "nt":
-        return ("libmpq.dll", "mpq.dll")
+        return ("mpq.dll",)
     if os.uname().sysname == "Darwin":
         return ("libmpq.dylib", "libmpq.so")
     return ("libmpq.so", "libmpq.so.4")
@@ -141,6 +167,16 @@ class LibmpqError(Exception):
         super().__init__("{} ({})".format(self.message, self.code))
 
 
+class LibmpqCallbackError(LibmpqError):
+    """Report a documented negative ERROR_* status from a positioned I/O callback."""
+
+    def __init__(self, code):
+        code = operator.index(code)
+        if code not in _ERROR_TYPES:
+            raise ValueError("callback status must be a documented negative libmpq error")
+        super().__init__(code, strerror(code))
+
+
 class LibmpqIOError(LibmpqError, OSError):
     """Native open, close, seek, read, or write failure."""
 
@@ -184,14 +220,69 @@ _ERROR_TYPES = {
 }
 
 
+_INTEGER_RANGES = {
+    _OFF_T: (-(1 << 63), (1 << 63) - 1),
+    ctypes.c_int32: (-(1 << 31), (1 << 31) - 1),
+    ctypes.c_uint16: (0, (1 << 16) - 1),
+    ctypes.c_uint32: (0, (1 << 32) - 1),
+    ctypes.c_uint64: (0, (1 << 64) - 1),
+}
+# size_t may alias one of the unsigned integer types above.
+_INTEGER_RANGES[ctypes.c_size_t] = (0, (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1)
+
+
+def _checked_int(value, ctype, name, *, minimum=None, error=ValueError):
+    """Convert an integer argument without allowing ctypes to narrow it."""
+    value = operator.index(value)
+    lower, upper = _INTEGER_RANGES[ctype]
+    if minimum is not None:
+        lower = minimum
+    if not lower <= value <= upper:
+        raise error("{} must be in native integer range".format(name))
+    return value
+
+
+@_contextmanager
+def _writable_buffer(buffer):
+    """Borrow the actual address and byte capacity of a writable C-contiguous view."""
+    with memoryview(buffer) as view:
+        if view.readonly or not view.c_contiguous:
+            raise TypeError("buffer must be writable and C-contiguous")
+        size = _checked_int(view.nbytes, _OFF_T, "buffer capacity", minimum=0)
+        # A zero-element export also supplies the address of an empty view.
+        anchor = (ctypes.c_uint8 * min(1, size)).from_buffer(view)
+        try:
+            # Keep the export local so the pointer can survive in a traceback
+            # without keeping the caller's buffer pinned after the call.
+            yield ctypes.cast(ctypes.addressof(anchor), _BYTE_PTR), size
+        finally:
+            del anchor
+
+
+def _callback_status(error, fallback):
+    """Validate the callback signal again because exception attributes are writable."""
+    try:
+        code = error.code
+        if type(code) is int and code in _ERROR_TYPES:
+            return code
+    except BaseException:
+        pass
+    return fallback
+
+
+def _callback_range(offset, size, extent):
+    """Check a native callback range before touching a Python buffer or source."""
+    return 0 <= offset <= extent and 0 <= size <= min(sys.maxsize, extent - offset)
+
+
 def _as_bytes(value):
-    """Convert text or path-like values to UTF-8 C-string bytes."""
+    """Encode text and preserve native bytes, rejecting embedded NUL."""
     value = os.fspath(value)
     if isinstance(value, str):
-        return value.encode("utf-8")
-    if isinstance(value, bytes):
-        return value
-    raise TypeError("expected str, bytes, or path-like value")
+        value = value.encode("utf-8")
+    if bytes.__contains__(value, b"\0"):
+        raise ValueError("native string must not contain NUL")
+    return value
 
 
 def _auth_code_bytes(value):
@@ -204,7 +295,7 @@ def _auth_code_bytes(value):
 
 def strerror(code):
     """Return libmpq's static diagnostic text for a native return code."""
-    return _decode(libmpq.libmpq__strerror(int(code)))
+    return _decode(libmpq.libmpq__strerror(_checked_int(code, ctypes.c_int32, "status code")))
 
 
 def _check_error(result, function, arguments):
@@ -236,21 +327,58 @@ _configure("libmpq__archive_open_io", ctypes.c_int32, ctypes.POINTER(_VOID_PTR),
 _configure("libmpq__archive_open_mpqe_io", ctypes.c_int32, ctypes.POINTER(_VOID_PTR), _VOID_PTR,
            _READ_AT_FN, _OFF_T, _OFF_T, _BYTE_PTR, ctypes.c_size_t, ctypes.c_char_p)
 _configure("libmpq__archive_create", ctypes.c_int32, ctypes.POINTER(_VOID_PTR), ctypes.c_char_p, _VOID_PTR)
+_configure("libmpq__archive_create_io", ctypes.c_int32, ctypes.POINTER(_VOID_PTR),
+           _VOID_PTR, _READ_AT_FN, _WRITE_AT_FN, _FLUSH_FN, _VOID_PTR)
+_configure("libmpq__archive_create_mpqe_io", ctypes.c_int32, ctypes.POINTER(_VOID_PTR),
+           _VOID_PTR, _READ_AT_FN, _WRITE_AT_FN, _FLUSH_FN, _BYTE_PTR, ctypes.c_size_t, _VOID_PTR)
 _configure("libmpq__archive_create_mpqe", ctypes.c_int32, ctypes.POINTER(_VOID_PTR), ctypes.c_char_p, _BYTE_PTR, ctypes.c_size_t, _VOID_PTR)
 _configure("libmpq__writer_begin", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, _OFF_T, _VOID_PTR, ctypes.POINTER(_VOID_PTR))
 _configure("libmpq__writer_write", ctypes.c_int32, _VOID_PTR, _BYTE_PTR, _OFF_T)
 _configure("libmpq__writer_finish", ctypes.c_int32, _VOID_PTR)
 _configure("libmpq__archive_add_data", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, _BYTE_PTR, _OFF_T, _VOID_PTR)
 _configure("libmpq__archive_add_path", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.c_char_p, _VOID_PTR)
+_configure("libmpq__archive_open_patch", ctypes.c_int32, ctypes.POINTER(_VOID_PTR),
+           _VOID_PTR, ctypes.POINTER(_VOID_PTR), ctypes.POINTER(ctypes.c_char_p), ctypes.c_size_t)
+_configure("libmpq__archive_raw_chunk_size_set", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32)
+_configure("libmpq__patch_raw_chunk_size_set", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32)
+_configure("libmpq__patch_raw_chunk_size_get", ctypes.c_int32, _VOID_PTR, ctypes.POINTER(ctypes.c_uint32))
+_configure("libmpq__archive_raw_chunk_size_get", ctypes.c_int32, _VOID_PTR, ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__archive_clone", ctypes.c_int32, ctypes.POINTER(_VOID_PTR), _VOID_PTR)
 _configure("libmpq__archive_close", ctypes.c_int32, _VOID_PTR)
 _configure("libmpq__update_begin", ctypes.c_int32, ctypes.POINTER(_VOID_PTR), ctypes.c_char_p)
 _configure("libmpq__update_begin_mpqe", ctypes.c_int32, ctypes.POINTER(_VOID_PTR), ctypes.c_char_p,
            _BYTE_PTR, ctypes.c_size_t)
+class _ReplaceRange(ctypes.Structure):
+    _fields_ = [("offset", _OFF_T), ("data", _BYTE_PTR), ("size", ctypes.c_size_t)]
+
+
+_configure("libmpq__update_replace_ranges", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.POINTER(_ReplaceRange), ctypes.c_size_t)
+_configure("libmpq__update_replace_ranges_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16, ctypes.POINTER(_ReplaceRange), ctypes.c_size_t)
 _configure("libmpq__update_replace_data", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, _BYTE_PTR, _OFF_T, _VOID_PTR)
+_configure("libmpq__update_replace_data_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16, _BYTE_PTR, _OFF_T, _VOID_PTR)
+_configure("libmpq__update_add_data", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, _BYTE_PTR, _OFF_T, _VOID_PTR)
+_configure("libmpq__update_add_path", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.c_char_p, _VOID_PTR)
 _configure("libmpq__update_replace_path", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.c_char_p, _VOID_PTR)
+_configure("libmpq__update_replace_path_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16, ctypes.c_char_p, _VOID_PTR)
 _configure("libmpq__update_remove", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p)
+_configure("libmpq__update_remove_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16)
 _configure("libmpq__update_rename", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.c_char_p)
+_configure("libmpq__update_rename_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_char_p, ctypes.c_uint16, ctypes.c_uint16)
+_configure("libmpq__update_change_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint16)
+_configure("libmpq__update_sign", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, _BYTE_PTR, ctypes.c_size_t)
+_configure("libmpq__update_compact", ctypes.c_int32, _VOID_PTR)
+_configure("libmpq__update_compact_ex", ctypes.c_int32, _VOID_PTR,
+           ctypes.POINTER(ctypes.c_char_p), ctypes.c_size_t)
+_configure("libmpq__update_timestamp", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.c_uint64)
+_configure("libmpq__update_timestamp_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16, ctypes.c_uint64)
 _configure("libmpq__update_commit", ctypes.c_int32, _VOID_PTR)
 _configure("libmpq__update_abort", ctypes.c_int32, _VOID_PTR)
 _configure("libmpq__patch_begin", ctypes.c_int32, ctypes.POINTER(_VOID_PTR), ctypes.c_char_p, ctypes.c_char_p)
@@ -258,6 +386,8 @@ _configure("libmpq__patch_begin_mpqe", ctypes.c_int32, ctypes.POINTER(_VOID_PTR)
            ctypes.c_char_p, _BYTE_PTR, ctypes.c_size_t)
 _configure("libmpq__patch_sign", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, _BYTE_PTR,
            ctypes.c_size_t)
+_configure("libmpq__patch_add_data", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, _BYTE_PTR, _OFF_T, _VOID_PTR)
+_configure("libmpq__patch_add_path", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.c_char_p, _VOID_PTR)
 _configure("libmpq__patch_replace_data", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, _BYTE_PTR, _OFF_T, _VOID_PTR)
 _configure("libmpq__patch_replace_path", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.c_char_p, _VOID_PTR)
 _configure("libmpq__patch_remove", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p)
@@ -267,9 +397,12 @@ _configure("libmpq__archive_attributes", ctypes.c_int32, _VOID_PTR, ctypes.POINT
 _configure("libmpq__archive_signatures", ctypes.c_int32, _VOID_PTR, ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__archive_verify", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, _BYTE_PTR,
            ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32))
+_configure("libmpq__archive_verify_ex", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32,
+           ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__archive_sign", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, _BYTE_PTR, ctypes.c_size_t)
 _configure("libmpq__file_attributes", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.POINTER(_FileAttributes))
 _configure("libmpq__file_verify", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))
+_configure("libmpq__file_verify_ex", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__block_verify", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__writer_timestamp", ctypes.c_int32, _VOID_PTR, ctypes.c_uint64)
 for _name in ("packed", "unpacked"):
@@ -279,15 +412,28 @@ _configure("libmpq__archive_version", ctypes.c_int32, _VOID_PTR, ctypes.POINTER(
 _configure("libmpq__archive_files", ctypes.c_int32, _VOID_PTR, ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__file_size_packed", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.POINTER(_OFF_T))
 _configure("libmpq__file_size_unpacked", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.POINTER(_OFF_T))
+_configure("libmpq__patch_payload_size", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.POINTER(_OFF_T))
+_configure("libmpq__patch_payload_read", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.c_char_p, _BYTE_PTR, _OFF_T, ctypes.POINTER(_OFF_T))
 _configure("libmpq__file_offset", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.POINTER(_OFF_T))
 for _name in ("blocks", "flags"):
     _configure("libmpq__file_" + _name, ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))
+_configure("libmpq__file_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint32, _VOID_PTR)
 _configure("libmpq__file_number", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32))
+_configure("libmpq__file_number_from_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16, ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__file_hash", None, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__file_number_from_hash", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32))
 _configure("libmpq__file_read", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, _BYTE_PTR, _OFF_T, ctypes.POINTER(_OFF_T))
 _configure("libmpq__stream_open", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, ctypes.POINTER(_VOID_PTR))
 _configure("libmpq__stream_open_name", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p, ctypes.POINTER(_VOID_PTR))
+_configure("libmpq__stream_open_name_identity", ctypes.c_int32, _VOID_PTR, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16, ctypes.POINTER(_VOID_PTR))
+_configure("libmpq__stream_open_patch", ctypes.c_int32, _VOID_PTR, ctypes.POINTER(_VOID_PTR),
+           ctypes.POINTER(ctypes.c_char_p), ctypes.c_size_t, ctypes.c_char_p, ctypes.POINTER(_VOID_PTR))
+_configure("libmpq__stream_open_patch_identity", ctypes.c_int32, _VOID_PTR, ctypes.POINTER(_VOID_PTR),
+           ctypes.POINTER(ctypes.c_char_p), ctypes.c_size_t, ctypes.c_char_p,
+           ctypes.c_uint16, ctypes.c_uint16, ctypes.POINTER(_VOID_PTR))
 _configure("libmpq__stream_read", ctypes.c_int32, _VOID_PTR, _BYTE_PTR, _OFF_T, ctypes.POINTER(_OFF_T))
 _configure("libmpq__stream_seek", ctypes.c_int32, _VOID_PTR, _OFF_T, ctypes.c_int32)
 _configure("libmpq__stream_tell", ctypes.c_int32, _VOID_PTR, ctypes.POINTER(_OFF_T))
@@ -300,18 +446,23 @@ _configure("libmpq__block_read", ctypes.c_int32, _VOID_PTR, ctypes.c_uint32, cty
 
 
 def _sign_with_key(native_function, handle, signature_type, private_key):
-    """Pass a temporary raw key to the existing archive or patch signer."""
+    """Pass a temporary raw key to the existing native signer."""
+    signature_type = _checked_int(signature_type, ctypes.c_uint32, "signature type")
     key = bytes(private_key)
-    pointer = (ctypes.c_uint8 * len(key)).from_buffer_copy(key)
+    size = _checked_int(len(key), ctypes.c_size_t, "private key size")
+    pointer = (ctypes.c_uint8 * size).from_buffer_copy(key)
     try:
-        native_function(handle, signature_type, pointer, len(key))
+        native_function(handle, signature_type, pointer, size)
     finally:
-        ctypes.memset(pointer, 0, len(key))
+        ctypes.memset(pointer, 0, size)
 
 
 def archive_compression_allowed(archive_version, compression_mask, policy=COMPRESSION_POLICY_STANDARD):
     """Query whether writer compression is allowed using zero-based version and policy selectors."""
-    return bool(libmpq.libmpq__archive_compression_allowed(archive_version, compression_mask, policy))
+    return bool(libmpq.libmpq__archive_compression_allowed(
+        _checked_int(archive_version, ctypes.c_uint32, "archive version"),
+        _checked_int(compression_mask, ctypes.c_uint32, "compression mask"),
+        _checked_int(policy, ctypes.c_int32, "compression policy")))
 
 
 def version():
@@ -323,21 +474,30 @@ __version__ = version()
 
 
 def file_hash(filename):
-    """Return the three unsigned Storm hashes for an MPQ filename."""
+    """Return the three unsigned Storm hashes used for classic MPQ lookup."""
     hash1, hash2, hash3 = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.c_uint32()
     libmpq.libmpq__file_hash(_as_bytes(filename), ctypes.byref(hash1), ctypes.byref(hash2), ctypes.byref(hash3))
     return hash1.value, hash2.value, hash3.value
 
 
 class ArchiveCreateOptions(ctypes.Structure):
-    """Native creation options; nonzero attributes reserve one internal file slot."""
+    """Native creation options.
+
+    version uses ARCHIVE_VERSION_* selectors 0 through 3 for MPQ v1 through v4.
+    Nonzero attributes reserve one internal file slot.
+    """
 
     _fields_ = [("version", ctypes.c_uint32), ("max_files", ctypes.c_uint32), ("sector_size", ctypes.c_uint32), ("flags", ctypes.c_uint32), ("attributes", ctypes.c_uint32)]
+
+    def __setattr__(self, name, value):
+        if name in ("version", "max_files", "sector_size", "flags", "attributes"):
+            value = _checked_int(value, ctypes.c_uint32, name)
+        super().__setattr__(name, value)
 
     @classmethod
     def defaults(cls):
         """Return options selecting libmpq's documented defaults."""
-        return cls(ARCHIVE_VERSION_ONE, 0, 0, 0)
+        return cls(ARCHIVE_VERSION_1, 0, 0, 0)
 
     @classmethod
     def v1(cls):
@@ -347,13 +507,43 @@ class ArchiveCreateOptions(ctypes.Structure):
     @classmethod
     def v2(cls):
         """Return options for a default v2 archive."""
-        return cls(ARCHIVE_VERSION_TWO, 0, 0, 0)
+        return cls(ARCHIVE_VERSION_2, 0, 0, 0)
+
+
+IDENTITY_CLASSIC = 0x00000001
+IDENTITY_BET = 0x00000002
+
+
+class _FileIdentity(ctypes.Structure):
+    _fields_ = [("file_number", ctypes.c_uint32), ("flags", ctypes.c_uint32),
+                ("locale", ctypes.c_uint16), ("platform", ctypes.c_uint16),
+                ("reserved", ctypes.c_uint32)]
+
+
+@dataclass(frozen=True)
+class FileIdentity:
+    """Immutable stored identity; flags report provenance, not storage flags."""
+    file_number: int
+    flags: int
+    locale: int
+    platform: int
+
+
+def _identity_selector(value):
+    return _checked_int(value, ctypes.c_uint16, "identity selector")
 
 
 class FileCreateOptions(ctypes.Structure):
     """Native options controlling file flags, codecs, locale, and platform."""
 
     _fields_ = [("flags", ctypes.c_uint32), ("compression_first", ctypes.c_uint32), ("compression_next", ctypes.c_uint32), ("locale", ctypes.c_uint16), ("platform", ctypes.c_uint16)]
+
+    def __setattr__(self, name, value):
+        if name in ("flags", "compression_first", "compression_next"):
+            value = _checked_int(value, ctypes.c_uint32, name)
+        elif name in ("locale", "platform"):
+            value = _checked_int(value, ctypes.c_uint16, name)
+        super().__setattr__(name, value)
 
     @classmethod
     def raw(cls):
@@ -370,6 +560,30 @@ class FileCreateOptions(ctypes.Structure):
         return type(self)(self.flags | FILE_FLAG_ENCRYPTED, self.compression_first, self.compression_next, self.locale, self.platform)
 
 
+
+def _identity_selection(locale, platform):
+    """Validate optional exact selectors while retaining default name behavior."""
+    if locale is None and platform is None:
+        return None
+    if locale is None or platform is None:
+        raise ValueError("locale and platform must be supplied together")
+    return (_identity_selector(locale), _identity_selector(platform))
+
+
+def _identity_call(operation, selection, *arguments):
+    """Dispatch a unified Python operation to ordinary or exact native APIs."""
+    if selection is None:
+        return getattr(libmpq, operation)(*arguments)
+    if operation == "libmpq__update_rename":
+        return getattr(libmpq, operation + "_identity")(*arguments, *selection)
+    native_name = (
+        operation + "_from_identity" if operation == "libmpq__file_number"
+        else operation + "_identity"
+    )
+    return getattr(libmpq, native_name)(
+        *arguments[:2], *selection, *arguments[2:])
+
+
 class Update:
     """Transactional edits to one filesystem MPQ; uncommitted changes abort."""
 
@@ -384,13 +598,18 @@ class Update:
 
     @classmethod
     def begin_mpqe(cls, path, auth_code):
-        """Begin an authenticated MPQE update using the same transaction API."""
+        """Begin an MPQE transport update.
+
+        Transport decoding/encryption does not independently authenticate an
+        archive or guarantee detection of an incorrect authentication code.
+        """
         code = _auth_code_bytes(auth_code)
-        pointer = (ctypes.c_uint8 * len(code)).from_buffer_copy(code) if code else None
+        code_size = _checked_int(len(code), ctypes.c_size_t, "authentication code size")
+        pointer = (ctypes.c_uint8 * code_size).from_buffer_copy(code) if code else None
         update = cls.__new__(cls)
         update._update = _VOID_PTR()
         libmpq.libmpq__update_begin_mpqe(
-            ctypes.byref(update._update), _as_bytes(path), pointer, len(code)
+            ctypes.byref(update._update), _as_bytes(path), pointer, code_size
         )
         return update
 
@@ -406,44 +625,132 @@ class Update:
             raise TypeError("options must be FileCreateOptions")
         return ctypes.byref(options)
 
-    def replace_data(self, name, data, options=None):
+    def replace_data(self, name, data, options=None, *, locale=None, platform=None):
         """Stage bytes-like replacement; None uses native storage defaults."""
+        selected = _identity_selection(locale, platform)
+        self._stage_data(name, data, options,
+                         lambda update, name, data, size, options:
+                             _identity_call("libmpq__update_replace_data", selected, update, name, data, size, options))
+
+    def replace_ranges(self, name, ranges, *, locale=None, platform=None):
+        """Replace fixed-size plaintext ranges in order, with later ranges winning."""
+        self._ensure_open()
+        selected = _identity_selection(locale, platform)
+        entries = tuple(ranges)
+        count = _checked_int(len(entries), ctypes.c_size_t, "range count")
+        native = (_ReplaceRange * count)()
+        buffers = []
+        for index, (offset, data) in enumerate(entries):
+            offset = _checked_int(offset, _OFF_T, "range offset", error=OverflowError)
+            with memoryview(data) as view:
+                size = _checked_int(view.nbytes, ctypes.c_size_t, "range size")
+                if size:
+                    data = view if view.c_contiguous else view.tobytes()
+                    buffer = (ctypes.c_uint8 * size).from_buffer_copy(data)
+                    buffers.append(buffer)
+                    native[index] = _ReplaceRange(offset, buffer, size)
+                else:
+                    native[index] = _ReplaceRange(offset, None, 0)
+        _identity_call("libmpq__update_replace_ranges", selected, self._update,
+                       _as_bytes(name), native if entries else None, count)
+
+    def add_data(self, name, data, options=None):
+        """Stage a new member; duplicate names fail without changing the transaction."""
+        self._stage_data(name, data, options, libmpq.libmpq__update_add_data)
+
+    def _stage_data(self, name, data, options, operation):
         self._ensure_open()
         native_options = self._options(options)
         view = memoryview(data)
         try:
             view = view.cast("B")
+            size = _checked_int(len(view), _OFF_T, "data size")
             if view.readonly:
-                buffer = (ctypes.c_uint8 * len(view)).from_buffer_copy(view)
+                buffer = (ctypes.c_uint8 * size).from_buffer_copy(view)
             else:
-                buffer = (ctypes.c_uint8 * len(view)).from_buffer(view)
-            libmpq.libmpq__update_replace_data(
-                self._update, _as_bytes(name), buffer if len(view) else None,
-                len(view), native_options
+                buffer = (ctypes.c_uint8 * size).from_buffer(view)
+            operation(
+                self._update, _as_bytes(name), buffer if size else None,
+                size, native_options
             )
         finally:
             view.release()
 
-    def replace_path(self, name, source_path, options=None):
+    def replace_path(self, name, source_path, options=None, *, locale=None, platform=None):
         """Stage path replacement; None uses native storage defaults."""
         self._ensure_open()
         native_options = self._options(options)
-        libmpq.libmpq__update_replace_path(
-            self._update, _as_bytes(name), _as_bytes(source_path),
-            native_options
+        _identity_call("libmpq__update_replace_path", _identity_selection(locale, platform), self._update, _as_bytes(name), _as_bytes(source_path), native_options)
+
+    def add_path(self, name, source_path, options=None):
+        """Stage a new member from a caller-owned source path."""
+        self._ensure_open()
+        libmpq.libmpq__update_add_path(
+            self._update, _as_bytes(name), _as_bytes(source_path), self._options(options)
         )
 
-    def remove(self, name):
+    def sign(self, private_key, signature_type=SIGNATURE_WEAK):
+        """Immediately sign the private stage; independent verification needs a public key."""
+        self._ensure_open()
+        _sign_with_key(libmpq.libmpq__update_sign, self._update, signature_type, private_key)
+
+    def compact(self, filenames=None):
+        """Stage compaction with optional strictly validated filename spellings.
+
+        Names are copied only after actual candidate adoption, never on a no-op.
+        Commit alone publishes the result. Names do not guarantee eligibility.
+        """
+        self._ensure_open()
+        if filenames is None:
+            libmpq.libmpq__update_compact(self._update)
+            return
+        if isinstance(filenames, (str, bytes, os.PathLike)):
+            raise TypeError("filenames must be an iterable of filenames")
+        values = tuple(filenames)
+        count = _checked_int(len(values), ctypes.c_size_t, "filename count")
+        pointer_limit = _INTEGER_RANGES[ctypes.c_size_t][1] // ctypes.sizeof(ctypes.c_char_p)
+        if count > min(0xffffffff, pointer_limit):
+            raise ValueError("filename count is not representable")
+        encoded = []
+        for value in values:
+            if value is None:
+                raise ValueError("filenames must not contain None")
+            name = _as_bytes(value)
+            if not name:
+                raise ValueError("filenames must be nonempty")
+            encoded.append(name)
+        names = (ctypes.c_char_p * count)(*encoded) if encoded else None
+        libmpq.libmpq__update_compact_ex(self._update, names, count)
+
+    def timestamp(self, name, filetime, *, locale=None, platform=None):
+        """Set an existing unsigned Windows FILETIME without changing the payload."""
+        self._ensure_open()
+        filetime = _checked_int(filetime, ctypes.c_uint64, "filetime")
+        _identity_call("libmpq__update_timestamp", _identity_selection(locale, platform),
+                       self._update, _as_bytes(name), filetime)
+
+    def remove(self, name, *, locale=None, platform=None):
         """Stage removal of an existing member."""
         self._ensure_open()
-        libmpq.libmpq__update_remove(self._update, _as_bytes(name))
+        _identity_call("libmpq__update_remove", _identity_selection(locale, platform), self._update, _as_bytes(name))
 
-    def rename(self, old_name, new_name):
-        """Stage a member rename."""
+    def rename(self, old_name, new_name, *, locale=None, platform=None):
+        """Stage a filename change that preserves the selected locale/platform tuple."""
         self._ensure_open()
-        libmpq.libmpq__update_rename(
-            self._update, _as_bytes(old_name), _as_bytes(new_name)
-        )
+        _identity_call("libmpq__update_rename", _identity_selection(locale, platform), self._update, _as_bytes(old_name), _as_bytes(new_name))
+
+    def change_identity(self, name, locale, platform, new_locale, new_platform):
+        """Change the staged identity from (locale, platform) to the new tuple.
+
+        The exact selector can be (0, 0). The filename and payload stay
+        unchanged. An occupied destination raises LibmpqNotFoundError
+        (ERROR_EXIST), leaving the prior valid stage intact.
+        """
+        self._ensure_open()
+        libmpq.libmpq__update_change_identity(
+            self._update, _as_bytes(name), _identity_selector(locale),
+            _identity_selector(platform), _identity_selector(new_locale),
+            _identity_selector(new_platform))
 
     def commit(self):
         """Publish staged changes and consume this handle, even on error."""
@@ -500,18 +807,47 @@ class Patch:
     def begin_mpqe(cls, base_archive, output_patch, auth_code):
         """Begin creating an MPQE-wrapped patch with caller-supplied authentication."""
         code = _auth_code_bytes(auth_code)
-        pointer = (ctypes.c_uint8 * len(code)).from_buffer_copy(code) if code else None
+        code_size = _checked_int(len(code), ctypes.c_size_t, "authentication code size")
+        pointer = (ctypes.c_uint8 * code_size).from_buffer_copy(code) if code else None
         patch = cls.__new__(cls)
         patch._patch = _VOID_PTR()
         libmpq.libmpq__patch_begin_mpqe(
             ctypes.byref(patch._patch), _as_bytes(base_archive), _as_bytes(output_patch),
-            pointer, len(code)
+            pointer, code_size
         )
         return patch
 
     def _ensure_open(self):
         if not self._patch:
             raise LibmpqStateError(ERROR_NOT_INITIALIZED, "patch is closed")
+
+    def add_data(self, name, data, options=None):
+        """Stage bytes-like addition; None passes ordinary writer defaults."""
+        self._ensure_open()
+        encoded_name = _as_bytes(name)
+        native_options = Update._options(options)
+        view = memoryview(data)
+        try:
+            view = view.cast("B")
+            size = _checked_int(len(view), _OFF_T, "data size")
+            if view.readonly:
+                buffer = (ctypes.c_uint8 * size).from_buffer_copy(view)
+            else:
+                buffer = (ctypes.c_uint8 * size).from_buffer(view)
+            libmpq.libmpq__patch_add_data(
+                self._patch, encoded_name, buffer if size else None,
+                size, native_options
+            )
+        finally:
+            view.release()
+
+    def add_path(self, name, source_path, options=None):
+        """Stage path addition; None passes ordinary writer defaults."""
+        self._ensure_open()
+        encoded_name, encoded_path = _as_bytes(name), _as_bytes(source_path)
+        libmpq.libmpq__patch_add_path(
+            self._patch, encoded_name, encoded_path, Update._options(options)
+        )
 
     def replace_data(self, name, data, options=None):
         """Stage bytes-like replacement; None passes native NULL options."""
@@ -520,13 +856,14 @@ class Patch:
         view = memoryview(data)
         try:
             view = view.cast("B")
+            size = _checked_int(len(view), _OFF_T, "data size")
             if view.readonly:
-                buffer = (ctypes.c_uint8 * len(view)).from_buffer_copy(view)
+                buffer = (ctypes.c_uint8 * size).from_buffer_copy(view)
             else:
-                buffer = (ctypes.c_uint8 * len(view)).from_buffer(view)
+                buffer = (ctypes.c_uint8 * size).from_buffer(view)
             libmpq.libmpq__patch_replace_data(
-                self._patch, _as_bytes(name), buffer if len(view) else None,
-                len(view), native_options
+                self._patch, _as_bytes(name), buffer if size else None,
+                size, native_options
             )
         finally:
             view.release()
@@ -542,6 +879,20 @@ class Patch:
         """Stage a delete marker for an existing member."""
         self._ensure_open()
         libmpq.libmpq__patch_remove(self._patch, _as_bytes(name))
+
+    @property
+    def raw_chunk_size(self):
+        """Return this patch writer's configured raw size without locking it."""
+        self._ensure_open()
+        size = ctypes.c_uint32()
+        libmpq.libmpq__patch_raw_chunk_size_get(self._patch, ctypes.byref(size))
+        return size.value
+
+    @raw_chunk_size.setter
+    def raw_chunk_size(self, size):
+        """Configure the patch's v4 writer before any member begins or signing succeeds."""
+        self._ensure_open()
+        libmpq.libmpq__patch_raw_chunk_size_set(self._patch, _checked_int(size, ctypes.c_uint32, "raw chunk size"))
 
     def sign(self, private_key, signature_type=SIGNATURE_WEAK):
         """Configure weak or strong signing without consuming the patch."""
@@ -586,8 +937,23 @@ class Patch:
 
 
 @dataclass(frozen=True)
+class VerificationResult:
+    """Member checksum coverage and mismatches, not whole-archive integrity."""
+
+    checked: int
+    unavailable: int
+    mismatches: int
+
+
+@dataclass(frozen=True)
 class ArchiveMetadata:
-    """Immutable archive metadata snapshot."""
+    """Immutable archive metadata snapshot.
+
+    version is the MPQ generation (1 through 4). files counts live canonical
+    entries, including stored internal members where present. offset is the
+    archive origin in the backing source. packed_size and unpacked_size sum
+    stored and logical entry sizes, respectively.
+    """
 
     packed_size: int
     unpacked_size: int
@@ -598,7 +964,11 @@ class ArchiveMetadata:
 
 @dataclass(frozen=True)
 class FileMetadata:
-    """Immutable metadata snapshot for one MPQ file entry."""
+    """Immutable metadata snapshot for one MPQ file entry.
+
+    offset is relative to the start of the MPQ archive. packed_size is the
+    stored size and unpacked_size is the logical size.
+    """
 
     packed_size: int
     unpacked_size: int
@@ -632,34 +1002,34 @@ class WriterFile:
 
     def __init__(self, archive, name, size, options):
         """Begin a fixed-size file stream using copied storage options."""
-        if size < 0:
-            raise ValueError("size must not be negative")
+        size = _checked_int(size, _OFF_T, "member size", minimum=0)
         self._archive, self._writer = archive, _VOID_PTR()
-        self.expected_size, self.written_size = int(size), 0
+        self.expected_size, self.written_size = size, 0
         libmpq.libmpq__writer_begin(archive._mpq, _as_bytes(name), size, ctypes.byref(options), ctypes.byref(self._writer))
 
     def timestamp(self, filetime):
         """Set unsigned Windows FILETIME, not Unix time; generation must be enabled."""
         self._ensure_open()
-        if not isinstance(filetime, int) or not 0 <= filetime <= 0xffffffffffffffff:
-            raise ValueError("filetime must be an unsigned 64-bit integer")
+        filetime = _checked_int(filetime, ctypes.c_uint64, "filetime")
         libmpq.libmpq__writer_timestamp(self._writer, filetime)
 
     def write(self, data):
         """Append bytes and reject writes beyond the declared logical size."""
         self._ensure_open()
         data = bytes(data)
-        if len(data) > self.expected_size - self.written_size:
+        size = _checked_int(len(data), _OFF_T, "write size")
+        if size > self.expected_size - self.written_size:
             raise ValueError("write exceeds declared file size")
-        pointer = None if not data else (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-        libmpq.libmpq__writer_write(self._writer, pointer, len(data))
-        self.written_size += len(data)
+        pointer = None if not data else (ctypes.c_uint8 * size).from_buffer_copy(data)
+        libmpq.libmpq__writer_write(self._writer, pointer, size)
+        self.written_size += size
 
     def finish(self):
         """Finalize the stream; native state becomes invalid even on failure."""
         if self._writer:
             writer, self._writer = self._writer, None
-            libmpq.libmpq__writer_finish(writer)
+            if self._archive._opened:
+                libmpq.libmpq__writer_finish(writer)
 
     def close(self):
         """Finish the stream and report native errors for incomplete streams."""
@@ -667,7 +1037,7 @@ class WriterFile:
 
     def _ensure_open(self):
         """Reject writes after native finalization."""
-        if not self._writer:
+        if not self._writer or not self._archive._opened:
             raise LibmpqStateError(ERROR_NOT_INITIALIZED, "writer is closed")
 
     def __enter__(self):
@@ -684,10 +1054,69 @@ class WriterFile:
                 raise
 
 
+class _SinkState:
+    """Retain caller-owned output and the synchronous ctypes thunks."""
+
+    def __init__(self, sink):
+        if not callable(getattr(sink, "write_at", None)):
+            raise TypeError("sink must provide write_at(offset, data)")
+        self.sink = sink
+        self.abandoned = False
+        self.write = _WRITE_AT_FN(self._write_at)
+        self.read = (_READ_AT_FN(self._read_at) if callable(getattr(sink, "read_at", None))
+                     else _READ_AT_FN())
+        self.flush = (_FLUSH_FN(self._flush) if callable(getattr(sink, "flush", None))
+                      else _FLUSH_FN())
+
+    def release(self):
+        self.sink = self.read = self.write = self.flush = None
+
+    def _write_at(self, context, offset, buffer, size):
+        try:
+            if not self.abandoned and _callback_range(offset, size, _INTEGER_RANGES[_OFF_T][1]):
+                # ctypes.string_at() takes C int and can narrow a size_t request.
+                data = b""
+                if size:
+                    address = ctypes.addressof(buffer.contents)
+                    data = bytes((ctypes.c_uint8 * size).from_address(address))
+                written = self.sink.write_at(offset, data)
+                if operator.index(written) == size:
+                    return 0
+        except LibmpqCallbackError as error:
+            return _callback_status(error, ERROR_WRITE)
+        except BaseException:
+            pass
+        return ERROR_WRITE
+
+    def _read_at(self, context, offset, buffer, size):
+        try:
+            if not self.abandoned and _callback_range(offset, size, _INTEGER_RANGES[_OFF_T][1]):
+                data = memoryview(self.sink.read_at(offset, size)).tobytes()
+                if len(data) == size:
+                    ctypes.memmove(buffer, data, size)
+                    return 0
+        except LibmpqCallbackError as error:
+            return _callback_status(error, ERROR_READ)
+        except BaseException:
+            pass
+        return ERROR_READ
+
+    def _flush(self, context):
+        try:
+            if not self.abandoned:
+                self.sink.flush()
+                return 0
+        except LibmpqCallbackError as error:
+            return _callback_status(error, ERROR_CLOSE)
+        except BaseException:
+            pass
+        return ERROR_CLOSE
+
+
 class Writer:
     """Closeable seekable archive creator."""
 
-    def __init__(self, filename, version=ARCHIVE_VERSION_ONE, max_files=0, sector_size=0, flags=0, attributes=0):
+    def __init__(self, filename, version=ARCHIVE_VERSION_1, max_files=0, sector_size=0, flags=0, attributes=0):
         """Create an archive; nonzero ATTRIBUTE_* bits reserve one attributes file slot."""
         options = ArchiveCreateOptions(version, max_files, sector_size, flags, attributes)
         self._mpq = _VOID_PTR()
@@ -695,26 +1124,88 @@ class Writer:
         self.filename, self._opened = filename, True
 
     @classmethod
-    def create_mpqe(cls, filename, auth_code, version=ARCHIVE_VERSION_ONE,
+    def create_io(cls, sink, version=ARCHIVE_VERSION_1, max_files=0, sector_size=0,
+                  flags=0, attributes=0):
+        """Create in an empty borrowed sink with positioned writes and optional reads/flush.
+
+        Raise LibmpqCallbackError in a callback to report a native error code.
+        """
+        options = ArchiveCreateOptions(version, max_files, sector_size, flags, attributes)
+        return cls._create_sink(sink, options)
+
+    @classmethod
+    def create_mpqe_io(cls, sink, auth_code, version=ARCHIVE_VERSION_1, max_files=0,
+                       sector_size=0, flags=0, attributes=0):
+        """Emit an MPQE transport to a borrowed sink at close. Read-back is unnecessary."""
+        options = ArchiveCreateOptions(version, max_files, sector_size, flags, attributes)
+        return cls._create_sink(sink, options, _auth_code_bytes(auth_code))
+
+    @classmethod
+    def _create_sink(cls, sink, options, code=None):
+        writer = cls.__new__(cls)
+        writer._mpq, writer._opened = _VOID_PTR(), False
+        writer.filename = None
+        state = _SinkState(sink)
+        try:
+            if code is None:
+                libmpq.libmpq__archive_create_io(
+                    ctypes.byref(writer._mpq), None, state.read, state.write, state.flush,
+                    ctypes.byref(options),
+                )
+            else:
+                code_size = _checked_int(len(code), ctypes.c_size_t, "authentication code size")
+                pointer = (ctypes.c_uint8 * code_size).from_buffer_copy(code) if code else None
+                libmpq.libmpq__archive_create_mpqe_io(
+                    ctypes.byref(writer._mpq), None, state.read, state.write, state.flush,
+                    pointer, code_size, ctypes.byref(options),
+                )
+        except BaseException:
+            state.release()
+            raise
+        writer._sink_state, writer._opened = state, True
+        return writer
+
+    @classmethod
+    def create_mpqe(cls, filename, auth_code, version=ARCHIVE_VERSION_1,
                     max_files=0, sector_size=0, flags=0, attributes=0):
         """Create an MPQE-wrapped archive using caller-supplied authentication bytes."""
         code = _auth_code_bytes(auth_code)
+        code_size = _checked_int(len(code), ctypes.c_size_t, "authentication code size")
         options = ArchiveCreateOptions(version, max_files, sector_size, flags, attributes)
         writer = cls.__new__(cls)
         writer._mpq = _VOID_PTR()
-        pointer = (ctypes.c_uint8 * len(code)).from_buffer_copy(code) if code else None
+        pointer = (ctypes.c_uint8 * code_size).from_buffer_copy(code) if code else None
         libmpq.libmpq__archive_create_mpqe(
-            ctypes.byref(writer._mpq), _as_bytes(filename), pointer, len(code), ctypes.byref(options)
+            ctypes.byref(writer._mpq), _as_bytes(filename), pointer, code_size, ctypes.byref(options)
         )
         writer.filename, writer._opened = filename, True
         return writer
 
+    @property
+    def raw_chunk_size(self):
+        """Return the configured raw size; zero also describes older formats."""
+        self._ensure_open()
+        size = ctypes.c_uint32()
+        libmpq.libmpq__archive_raw_chunk_size_get(self._mpq, ctypes.byref(size))
+        return size.value
+
+    @raw_chunk_size.setter
+    def raw_chunk_size(self, size):
+        """Configure v4 raw MD5 before member begin or successful signing."""
+        self._ensure_open()
+        libmpq.libmpq__archive_raw_chunk_size_set(self._mpq, _checked_int(size, ctypes.c_uint32, "raw chunk size"))
+
     def add(self, name, data, options=None):
+        """Compatibility alias for :meth:`add_data`."""
+        return self.add_data(name, data, options)
+
+    def add_data(self, name, data, options=None):
         """Add complete bytes using raw storage or supplied options."""
         self._ensure_open()
         options, data = options or FileCreateOptions.raw(), bytes(data)
-        pointer = None if not data else (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
-        return libmpq.libmpq__archive_add_data(self._mpq, _as_bytes(name), pointer, len(data), ctypes.byref(options))
+        size = _checked_int(len(data), _OFF_T, "data size")
+        pointer = None if not data else (ctypes.c_uint8 * size).from_buffer_copy(data)
+        return libmpq.libmpq__archive_add_data(self._mpq, _as_bytes(name), pointer, size, ctypes.byref(options))
 
     def sign(self, private_key, signature_type=SIGNATURE_WEAK):
         """Configure weak or plain strong signing at close using a raw private key."""
@@ -722,7 +1213,7 @@ class Writer:
         _sign_with_key(libmpq.libmpq__archive_sign, self._mpq, signature_type, private_key)
 
     def begin(self, name, size, options=None):
-        """Begin a fixed-size streaming entry."""
+        """Begin a streaming entry with a nonnegative signed 64-bit size."""
         self._ensure_open()
         return WriterFile(self, name, size, options or FileCreateOptions.raw())
 
@@ -736,7 +1227,13 @@ class Writer:
         """Finalize and close the archive; repeated calls are harmless."""
         if self._opened:
             archive, self._mpq, self._opened = self._mpq, _VOID_PTR(), False
-            libmpq.libmpq__archive_close(archive)
+            try:
+                libmpq.libmpq__archive_close(archive)
+            finally:
+                state = getattr(self, "_sink_state", None)
+                if state is not None:
+                    state.release()
+                self._sink_state = None
 
     def _ensure_open(self):
         """Reject archive writes after close."""
@@ -755,6 +1252,9 @@ class Writer:
     def __del__(self):
         """Best-effort cleanup that never raises during garbage collection."""
         try:
+            state = getattr(self, "_sink_state", None)
+            if state is not None:
+                state.abandoned = True
             self.close()
         except Exception:
             pass
@@ -821,10 +1321,12 @@ class Reader:
     def _read_block(self):
         """Decode the next sector and append it to the local queue."""
         size = _OFF_T()
-        libmpq.libmpq__block_size_unpacked(self._file._archive._mpq, self._file.number, self._cur_block, ctypes.byref(size))
+        number = self._file._native_number
+        block = _checked_int(self._cur_block, ctypes.c_uint32, "block index")
+        libmpq.libmpq__block_size_unpacked(self._file._archive._mpq, number, block, ctypes.byref(size))
         buffer = _native_buffer(size.value)
         transferred = _OFF_T()
-        libmpq.libmpq__block_read(self._file._archive._mpq, self._file.number, self._cur_block, buffer, size.value, ctypes.byref(transferred))
+        libmpq.libmpq__block_read(self._file._archive._mpq, number, block, buffer, size.value, ctypes.byref(transferred))
         self._buf.append(bytes(buffer[:transferred.value]))
         self._cur_block += 1
 
@@ -877,8 +1379,7 @@ class _SourceState:
     """Keep a borrowed seek/read source and its native callback alive."""
 
     def __init__(self, source, size):
-        if not isinstance(size, int) or size < 0 or size > 0x7fffffffffffffff:
-            raise ValueError("source size must be a nonnegative signed 64-bit integer")
+        size = _checked_int(size, _OFF_T, "source size", minimum=0)
         if not callable(getattr(source, "seek", None)) or not callable(getattr(source, "read", None)):
             raise TypeError("source must provide seek(offset) and read(size)")
         self.source = source
@@ -907,31 +1408,41 @@ class _SourceState:
         """Satisfy one exact native random-access read without leaking exceptions."""
         try:
             state = ctypes.cast(context, ctypes.POINTER(ctypes.py_object)).contents.value
-            if offset < 0 or size > state.size - offset:
+            if not _callback_range(offset, size, state.size):
                 return ERROR_READ
             source = state.source
             if source is None:
                 return ERROR_READ
             with state._lock:
                 position = source.tell() if callable(getattr(source, "tell", None)) else None
+                status = None
                 try:
                     source.seek(offset)
                     data = source.read(size)
+                except LibmpqCallbackError as error:
+                    status = _callback_status(error, ERROR_READ)
+                    return status
                 finally:
                     if position is not None:
-                        source.seek(position)
+                        try:
+                            source.seek(position)
+                        except BaseException:
+                            if status is None:
+                                raise
             data = memoryview(data).tobytes()
             if len(data) != size:
                 return ERROR_READ
             if size:
                 ctypes.memmove(buffer, data, size)
             return 0
+        except LibmpqCallbackError as error:
+            return _callback_status(error, ERROR_READ)
         except BaseException:
             return ERROR_READ
 
 
 class MpqStream:
-    """Closeable incremental decoded stream backed by a private native clone."""
+    """Closeable, seekable stream over a decoded MPQ member."""
 
     def __init__(self, native, source_state=None):
         self._stream = native
@@ -953,30 +1464,58 @@ class MpqStream:
         return _read_value(libmpq.libmpq__stream_tell, _OFF_T, self._stream)
 
     def seek(self, offset, whence=os.SEEK_SET):
-        """Seek within the logical member; positions outside it are rejected."""
+        """Seek with a signed 64-bit offset; the result must be within the member."""
         self._ensure_open()
+        whence = _checked_int(whence, ctypes.c_int32, "whence")
         if whence not in (os.SEEK_SET, os.SEEK_CUR, os.SEEK_END):
             raise ValueError("invalid whence")
-        libmpq.libmpq__stream_seek(self._stream, int(offset), int(whence))
+        libmpq.libmpq__stream_seek(self._stream, _checked_int(offset, _OFF_T, "seek offset"), whence)
         return self.tell()
 
     def read(self, size=-1):
-        """Read decoded bytes; an omitted or negative size reads through EOF."""
+        """Read decoded bytes; an omitted or negative size reads through EOF.
+
+        A native read error raises LibmpqError with partial_data (bytes) and
+        transferred (its length). tell() includes this progress. At EOF a
+        successful read returns empty bytes.
+        """
         self._ensure_open()
         if size is None:
             size = -1
-        if not isinstance(size, int):
-            raise TypeError("size must be an integer")
+        size = operator.index(size)
         if size < 0:
             size = self.size - self.tell()
+        size = _checked_int(size, _OFF_T, "read size", minimum=0)
         if size == 0:
             return b""
         buffer = _native_buffer(size)
         transferred = _OFF_T()
-        libmpq.libmpq__stream_read(
-            self._stream, buffer, size, ctypes.byref(transferred)
-        )
+        try:
+            libmpq.libmpq__stream_read(
+                self._stream, buffer, size, ctypes.byref(transferred)
+            )
+        except LibmpqError as error:
+            error.partial_data = bytes(buffer[:transferred.value])
+            error.transferred = transferred.value
+            raise
         return bytes(buffer[:transferred.value])
+
+    def read_into(self, buffer):
+        """Read once into writable C-contiguous storage and return the byte count.
+
+        EOF and empty buffers return zero. On a native error, transferred
+        identifies the valid prefix in buffer and the cursor includes those
+        bytes. The exception has no partial_data copy.
+        """
+        self._ensure_open()
+        transferred = _OFF_T()
+        with _writable_buffer(buffer) as (pointer, size):
+            try:
+                libmpq.libmpq__stream_read(self._stream, pointer, size, ctypes.byref(transferred))
+            except LibmpqError as error:
+                error.transferred = transferred.value
+                raise
+        return transferred.value
 
     def close(self):
         """Consume the native handle once; repeated Python closes are harmless."""
@@ -1004,7 +1543,10 @@ class MpqStream:
 
 
 class File:
-    """Metadata and complete/block access wrapper for one MPQ entry."""
+    """Metadata and complete/block access wrapper for one MPQ entry.
+
+    offset is the stored member position relative to the start of the MPQ.
+    """
 
     def verify_block(self, block):
         """Return (stored Adler-32, mismatches), with zero or VERIFY_SECTOR_CRC bits.
@@ -1014,37 +1556,56 @@ class File:
         stored CRC32 and MD5 metadata.
         """
         self._archive._ensure_open()
-        if not isinstance(block, int) or not 0 <= block <= 0xffffffff:
-            raise ValueError("block must be an unsigned 32-bit integer")
+        block = _checked_int(block, ctypes.c_uint32, "block index")
         checksum, mismatches = ctypes.c_uint32(), ctypes.c_uint32()
-        libmpq.libmpq__block_verify(self._archive._mpq, self.number, block,
+        libmpq.libmpq__block_verify(self._archive._mpq, self._native_number, block,
                                   ctypes.byref(checksum), ctypes.byref(mismatches))
         return checksum.value, mismatches.value
 
     def verify(self, flags=VERIFY_ALL):
         """Return mismatches as a subset of the requested VERIFY_* flags.
 
-        File checks require attributes; sector-only checks do not.
+        The default VERIFY_ALL includes v4 member RAW MD5. Logical checksum
+        requests require attributes; sector/raw-only checks do not.
         Unavailable checksums are skipped, so zero does not prove availability.
         Operation errors raise instead of returning a mismatch mask.
         """
         self._archive._ensure_open()
-        if not isinstance(flags, int) or not 0 <= flags <= 0xffffffff:
-            raise ValueError("verify flags must be an unsigned 32-bit integer")
+        flags = _checked_int(flags, ctypes.c_uint32, "verify flags")
         return _read_value(libmpq.libmpq__file_verify, ctypes.c_uint32,
-                           self._archive._mpq, self.number, flags)
+                           self._archive._mpq, self._native_number, flags)
+
+    def verify_result(self, flags=VERIFY_ALL, *, filename=None):
+        """Return checked, unavailable and mismatch masks, defaulting to VERIFY_ALL.
+
+        The optional filename supplies key context.
+        """
+        self._archive._ensure_open()
+        flags = _checked_int(flags, ctypes.c_uint32, "verify flags")
+        name = None if filename is None else _as_bytes(filename)
+        checked, unavailable, mismatches = (ctypes.c_uint32() for _ in range(3))
+        libmpq.libmpq__file_verify_ex(
+            self._archive._mpq, self._native_number, name, flags,
+            ctypes.byref(checked), ctypes.byref(unavailable), ctypes.byref(mismatches))
+        return VerificationResult(checked.value, unavailable.value, mismatches.value)
 
     def attributes(self):
-        """Return stored attributes, raising if absent or malformed, without verification."""
+        """Return stored member attributes without performing verification.
+
+        A valid classic block-table row is required. A readable BET-only
+        member can raise LibmpqFormatError (ERROR_FORMAT) here. With a
+        valid classic row, an absent attributes file raises LibmpqNotFoundError.
+        """
         self._archive._ensure_open()
         value = _FileAttributes()
-        libmpq.libmpq__file_attributes(self._archive._mpq, self.number, ctypes.byref(value))
+        libmpq.libmpq__file_attributes(self._archive._mpq, self._native_number, ctypes.byref(value))
         return FileAttributes(value.flags, value.crc32, value.filetime,
                               bytes(value.md5), bool(value.patch_bit))
 
     def __init__(self, archive, number):
         """Load metadata for one public numeric file number."""
-        self._archive, self.number = archive, int(number)
+        self._archive = archive
+        self.number = _checked_int(number, ctypes.c_uint32, "file number")
         self.packed_size = _read_value(libmpq.libmpq__file_size_packed, _OFF_T, archive._mpq, self.number)
         self.unpacked_size = _read_value(libmpq.libmpq__file_size_unpacked, _OFF_T, archive._mpq, self.number)
         self.offset = _read_value(libmpq.libmpq__file_offset, _OFF_T, archive._mpq, self.number)
@@ -1054,19 +1615,81 @@ class File:
         self.compressed = bool(self.flags & FILE_FLAG_COMPRESS)
         self.imploded = bool(self.flags & FILE_FLAG_IMPLODE)
 
+    @property
+    def _native_number(self):
+        return _checked_int(self.number, ctypes.c_uint32, "file number")
+
     def metadata(self):
         """Return an immutable metadata snapshot for this entry."""
         return FileMetadata(self.packed_size, self.unpacked_size, self.offset, self.blocks, self.encrypted, self.compressed, self.imploded)
 
     def read(self):
         """Read and decode the complete entry into Python bytes."""
-        buffer = _native_buffer(self.unpacked_size)
+        number = self._native_number
+        size = _checked_int(self.unpacked_size, _OFF_T, "read size", minimum=0)
+        buffer = _native_buffer(size)
         transferred = _OFF_T()
-        libmpq.libmpq__file_read(self._archive._mpq, self.number, None if not self.unpacked_size else buffer, self.unpacked_size, ctypes.byref(transferred))
+        libmpq.libmpq__file_read(self._archive._mpq, number, buffer if size else None,
+                                size, ctypes.byref(transferred))
         return bytes(buffer[:transferred.value])
+
+    def read_into(self, buffer):
+        """Read and verify the whole member into writable C-contiguous storage.
+
+        Return the number of bytes written on success. A native error may
+        leave bytes in buffer, but it does not report a valid prefix.
+        """
+        self._archive._ensure_open()
+        transferred = _OFF_T()
+        with _writable_buffer(buffer) as (pointer, size):
+            libmpq.libmpq__file_read(self._archive._mpq, self._native_number,
+                                    pointer, size, ctypes.byref(transferred))
+        return transferred.value
+
+    @property
+    def patch_payload_size(self):
+        """Decoded PTCH size, not the final patched target size."""
+        self._archive._ensure_open()
+        return _read_value(libmpq.libmpq__patch_payload_size, _OFF_T,
+                           self._archive._mpq, self._native_number)
+
+    def read_patch_payload(self, filename=None):
+        """Return validated PTCH bytes without applying the patch or its prefix.
+
+        Pass the physical member filename when encryption requires a named key.
+        The filename must not contain NUL. The returned bytes are caller-owned.
+        """
+        self._archive._ensure_open()
+        name = None if filename is None else _as_bytes(filename)
+        size = self.patch_payload_size
+        if size < 0 or size > sys.maxsize:
+            raise LibmpqSizeError(ERROR_SIZE, "PTCH payload size cannot fit in Python memory")
+        buffer = _native_buffer(size)
+        transferred = _OFF_T()
+        libmpq.libmpq__patch_payload_read(
+            self._archive._mpq, self._native_number, name,
+            None if size == 0 else buffer, size, ctypes.byref(transferred))
+        if transferred.value < 0 or transferred.value > size:
+            raise LibmpqSizeError(ERROR_SIZE, "Invalid native PTCH byte count")
+        return bytes(buffer[:transferred.value])
+
+    def read_patch_payload_into(self, buffer, filename=None):
+        """Read validated physical PTCH bytes into writable C-contiguous storage.
+
+        Return the decoded payload byte count. filename supplies the optional
+        physical member name for key derivation.
+        """
+        self._archive._ensure_open()
+        name = None if filename is None else _as_bytes(filename)
+        transferred = _OFF_T()
+        with _writable_buffer(buffer) as (pointer, size):
+            libmpq.libmpq__patch_payload_read(self._archive._mpq, self._native_number, name,
+                                             pointer, size, ctypes.byref(transferred))
+        return transferred.value
 
     def read_block(self, block):
         """Decode one block with native offset-cache management."""
+        block = operator.index(block)
         if block < 0 or block >= self.blocks:
             raise IndexError("block not in file")
         with self.open_reader() as reader:
@@ -1074,28 +1697,45 @@ class File:
             reader._read_block()
             return reader._buf.pop()
 
+    def read_block_into(self, block, buffer):
+        """Decode a block into writable C-contiguous storage and return its byte count.
+
+        The capacity must cover the nominal unpacked block size. The returned
+        count can be smaller. This operation performs block decoding.
+        """
+        self._archive._ensure_open()
+        block = _checked_int(block, ctypes.c_uint32, "block index")
+        transferred = _OFF_T()
+        with _writable_buffer(buffer) as (pointer, size):
+            libmpq.libmpq__block_read(self._archive._mpq, self._native_number, block,
+                                     pointer, size, ctypes.byref(transferred))
+        return transferred.value
+
     def block_size(self, block):
-        """Return one decoded block's logical size with balanced table lifetime."""
+        """Compatibility alias for block_size_unpacked()."""
+        return self.block_size_unpacked(block)
+
+    def block_size_unpacked(self, block):
+        """Return one block's expected logical size from archive metadata."""
+        block = _checked_int(block, ctypes.c_uint32, "block index")
         with self.open_reader():
             size = _OFF_T()
-            libmpq.libmpq__block_size_unpacked(self._archive._mpq, self.number, block, ctypes.byref(size))
+            libmpq.libmpq__block_size_unpacked(self._archive._mpq, self._native_number, block, ctypes.byref(size))
             return size.value
 
     def block_size_packed(self, block):
         """Return stored block bytes, excluding offset/checksum tables."""
         self._archive._ensure_open()
-        if not isinstance(block, int) or not 0 <= block <= 0xffffffff:
-            raise ValueError("block must be an unsigned 32-bit integer")
+        block = _checked_int(block, ctypes.c_uint32, "block index")
         return _read_value(libmpq.libmpq__block_size_packed, _OFF_T,
-                           self._archive._mpq, self.number, block)
+                           self._archive._mpq, self._native_number, block)
 
     def block_compression(self, block):
         """Return the stored method byte, not a writer selector; zero means raw."""
         self._archive._ensure_open()
-        if not isinstance(block, int) or not 0 <= block <= 0xffffffff:
-            raise ValueError("block must be an unsigned 32-bit integer")
+        block = _checked_int(block, ctypes.c_uint32, "block index")
         return _read_value(libmpq.libmpq__block_compression, ctypes.c_uint32,
-                           self._archive._mpq, self.number, block)
+                           self._archive._mpq, self._native_number, block)
 
     def open_reader(self):
         """Return a context-managed buffered reader over this entry."""
@@ -1115,42 +1755,67 @@ class File:
 
 
 class Archive:
-    """Opened MPQ archive with metadata, lookup, extraction, and clone support."""
+    """Opened MPQ archive with metadata, lookup, extraction, and clone support.
+
+    version reports the MPQ generation (1 through 4). files counts live
+    canonical entries, including stored internal members where present.
+    offset is the archive origin in the backing source and can be nonzero
+    for embedded archives. See ArchiveMetadata for the snapshot fields.
+    """
+
+    # Only the plain path opener establishes a host path for embedded members.
+    _host_path = None
 
     def __init__(self, source, offset=-1):
-        """Open a path or an unencrypted, uncompressed embedded :class:`File`."""
+        """Open a NUL-free path or a raw embedded File from a live plain MPQ."""
         self._source = source
         if isinstance(source, File):
-            if source.encrypted or source.compressed or source.imploded:
+            parent = source._archive
+            parent._ensure_open()
+            host_path = parent._host_path
+            if host_path is None:
+                raise ValueError("embedded path reopening requires a path-backed plain MPQ parent")
+            if (source.encrypted or source.compressed or source.imploded
+                    or source.flags & (FILE_FLAG_PATCH_FILE | FILE_FLAG_DELETE_MARKER)
+                    or source.packed_size < source.unpacked_size):
                 raise ValueError("embedded archives must be stored raw")
-            self.filename = source._archive.filename
-            offset = source._archive.offset + source.offset
+            offset = _checked_int(parent.offset + source.offset, _OFF_T, "embedded offset", minimum=0)
+            self.filename = parent.filename
         else:
+            offset = _checked_int(offset, _OFF_T, "archive offset")
             self.filename = os.fspath(source)
+            host_path = _as_bytes(self.filename)
+            if host_path and not os.path.isabs(host_path):
+                # Pin the working directory without collapsing symlink/.. on POSIX.
+                host_path = (os.path.abspath(host_path) if os.name == "nt"
+                             else os.path.join(os.getcwdb(), host_path))
         self._mpq = _VOID_PTR()
         self._source_state = None
-        libmpq.libmpq__archive_open(ctypes.byref(self._mpq), _as_bytes(self.filename), offset)
+        libmpq.libmpq__archive_open(ctypes.byref(self._mpq), host_path, offset)
+        self._host_path = host_path
         self._opened = True
         self._load_metadata()
 
     @classmethod
     def open(cls, source, offset=-1):
-        """Open a path with an explicit offset or embedded-header scanning."""
+        """Open a path at a signed 64-bit offset; -1 scans for an MPQ header."""
         return cls(source, offset)
 
     @classmethod
     def open_mpqe(cls, path, auth_code, offset=-1):
         """Open a caller-authenticated MPQE stream containing an MPQ archive."""
+        offset = _checked_int(offset, _OFF_T, "archive offset")
         code = _auth_code_bytes(auth_code)
+        code_size = _checked_int(len(code), ctypes.c_size_t, "authentication code size")
         archive = object.__new__(cls)
         archive._source = path
         archive.filename = os.fspath(path)
         archive._mpq = _VOID_PTR()
         archive._source_state = None
-        buffer = None if not code else (ctypes.c_uint8 * len(code)).from_buffer_copy(code)
+        buffer = None if not code else (ctypes.c_uint8 * code_size).from_buffer_copy(code)
         pointer = None if buffer is None else ctypes.cast(buffer, _BYTE_PTR)
         libmpq.libmpq__archive_open_mpqe(
-            ctypes.byref(archive._mpq), _as_bytes(archive.filename), offset, pointer, len(code)
+            ctypes.byref(archive._mpq), _as_bytes(archive.filename), offset, pointer, code_size
         )
         archive._opened = True
         archive._load_metadata()
@@ -1158,7 +1823,11 @@ class Archive:
 
     @classmethod
     def open_io(cls, source, size, offset=-1, source_name=None):
-        """Open a borrowed seekable source using exact random-access callbacks."""
+        """Open a borrowed seekable source using exact random-access callbacks.
+
+        Raise LibmpqCallbackError in a callback to report a native error code.
+        """
+        offset = _checked_int(offset, _OFF_T, "archive offset")
         state = _SourceState(source, size)
         archive = object.__new__(cls)
         archive._source = source_name if source_name is not None else "<custom source>"
@@ -1180,17 +1849,19 @@ class Archive:
     @classmethod
     def open_mpqe_io(cls, source, size, auth_code, offset=-1, source_name=None):
         """Open a borrowed seekable MPQE source using an exact-read callback."""
+        offset = _checked_int(offset, _OFF_T, "archive offset")
         code = _auth_code_bytes(auth_code)
+        code_size = _checked_int(len(code), ctypes.c_size_t, "authentication code size")
         state = _SourceState(source, size)
         archive = object.__new__(cls)
         archive._source = source_name if source_name is not None else "<custom source>"
         archive.filename, archive._mpq = source_name, _VOID_PTR()
         archive._source_state = state.acquire()
-        buffer = None if not code else (ctypes.c_uint8 * len(code)).from_buffer_copy(code)
+        buffer = None if not code else (ctypes.c_uint8 * code_size).from_buffer_copy(code)
         try:
             libmpq.libmpq__archive_open_mpqe_io(
                 ctypes.byref(archive._mpq), state.context, state._callback, state.size, offset,
-                None if buffer is None else ctypes.cast(buffer, _BYTE_PTR), len(code),
+                None if buffer is None else ctypes.cast(buffer, _BYTE_PTR), code_size,
                 None if source_name is None else _as_bytes(source_name)
             )
             archive._opened = True
@@ -1202,7 +1873,7 @@ class Archive:
             raise
 
     def attributes(self):
-        """Return stored flags, or None if absent; malformed metadata raises."""
+        """Return archive-wide flags or None if absent. Malformed metadata raises."""
         self._ensure_open()
         try:
             return _read_value(libmpq.libmpq__archive_attributes, ctypes.c_uint32, self._mpq)
@@ -1214,27 +1885,101 @@ class Archive:
         self._ensure_open()
         return _read_value(libmpq.libmpq__archive_signatures, ctypes.c_uint32, self._mpq)
 
-    def open_stream(self, member):
-        """Open an independent incremental member stream by name or number."""
+    def file_number(self, name, *, locale=None, platform=None):
+        """Resolve a filename, optionally selecting an exact locale/platform tuple.
+
+        Ordinary lookup tries HET/BET when present and falls back to classic
+        lookup on a miss. Exact lookup can use supported HET/BET identities.
+        A HET/BET-only identity accepts only (0, 0), with no selector fallback.
+        """
         self._ensure_open()
+        number = ctypes.c_uint32()
+        _identity_call("libmpq__file_number", _identity_selection(locale, platform), self._mpq, _as_bytes(name), ctypes.byref(number))
+        return number.value
+
+    def file_number_from_hash(self, hashes):
+        """Return a canonical file number using the classic hash table.
+
+        Supply a sequence of three unsigned 32-bit integers in file_hash() order.
+        Missing classic entries or tables raise LibmpqNotFoundError.
+        Use file_number() for filename-based HET/BET lookup.
+        """
+        self._ensure_open()
+        if not isinstance(hashes, _Sequence) or isinstance(hashes, (str, bytes, bytearray)):
+            raise TypeError("hashes must be a sequence of integers")
+        if len(hashes) != 3:
+            raise ValueError("hashes must contain exactly three values")
+        values = tuple(_checked_int(hashes[index], ctypes.c_uint32, "hash value")
+                       for index in range(3))
+        return _read_value(libmpq.libmpq__file_number_from_hash, ctypes.c_uint32,
+                           self._mpq, *values)
+
+    def _file_identity(self, encoded, ordinal):
+        native = _FileIdentity()
+        libmpq.libmpq__file_identity(self._mpq, encoded, ordinal, ctypes.byref(native))
+        return FileIdentity(native.file_number, native.flags, native.locale, native.platform)
+
+    def file_identity(self, name, identity_index):
+        """Return one FileIdentity at a zero-based ordinal in native slot order.
+
+        The order is independent of locale priority. An absent ordinal raises
+        LibmpqNotFoundError with ERROR_EXIST. Use variants() to enumerate them all.
+        """
+        self._ensure_open()
+        encoded = _as_bytes(name)
+        ordinal = _checked_int(identity_index, ctypes.c_uint32, "identity index")
+        return self._file_identity(encoded, ordinal)
+
+    def variants(self, name):
+        """Return immutable identities in native slot order, without fallback."""
+        self._ensure_open()
+        encoded, result = _as_bytes(name), []
+        for ordinal in range(0x100000000):
+            try:
+                identity = self._file_identity(encoded, ordinal)
+            except LibmpqNotFoundError:
+                return tuple(result)
+            result.append(identity)
+        raise OverflowError("too many identities")
+
+    def open_stream(self, member, *, locale=None, platform=None):
+        """Open an ordinary incremental member stream by filename or number.
+
+        Supply both selectors for an exact filename identity, including
+        (0, 0). The stream owns a clone that can outlive this archive but
+        still depends on any caller-owned callback source.
+        """
+        self._ensure_open()
+        selected = _identity_selection(locale, platform)
         stream = _VOID_PTR()
-        if isinstance(member, int):
-            if not 0 <= member <= 0xffffffff:
-                raise IndexError("file number is out of range")
-            libmpq.libmpq__stream_open(self._mpq, member, ctypes.byref(stream))
+        if isinstance(member, (str, bytes, os.PathLike)):
+            _identity_call("libmpq__stream_open_name", selected, self._mpq, _as_bytes(member), ctypes.byref(stream))
         else:
-            libmpq.libmpq__stream_open_name(
-                self._mpq, _as_bytes(member), ctypes.byref(stream)
-            )
+            if selected is not None:
+                raise ValueError("numeric streams do not accept identity selectors")
+            number = _checked_int(member, ctypes.c_uint32, "file number", error=IndexError)
+            libmpq.libmpq__stream_open(self._mpq, number, ctypes.byref(stream))
         return MpqStream(stream, self._source_state)
+
+    def verify_ex(self, flags=VERIFY_METADATA_ALL):
+        """Verify archive structural and RAW metadata, defaulting to VERIFY_METADATA_ALL."""
+        self._ensure_open()
+        flags = _checked_int(flags, ctypes.c_uint32, "verify flags")
+        checked, unavailable, mismatches = (ctypes.c_uint32() for _ in range(3))
+        libmpq.libmpq__archive_verify_ex(
+            self._mpq, flags, ctypes.byref(checked), ctypes.byref(unavailable),
+            ctypes.byref(mismatches))
+        return VerificationResult(checked.value, unavailable.value, mismatches.value)
 
     def verify(self, public_key, signature_type=SIGNATURE_WEAK):
         """Return mismatch bits using a weak 128-byte or strong 512-byte public key."""
         self._ensure_open()
+        signature_type = _checked_int(signature_type, ctypes.c_uint32, "signature type")
         key = bytes(public_key)
-        pointer = (ctypes.c_uint8 * len(key)).from_buffer_copy(key)
+        size = _checked_int(len(key), ctypes.c_size_t, "public key size")
+        pointer = (ctypes.c_uint8 * size).from_buffer_copy(key)
         return _read_value(libmpq.libmpq__archive_verify, ctypes.c_uint32,
-                           self._mpq, signature_type, pointer, len(key))
+                           self._mpq, signature_type, pointer, size)
 
     def _load_metadata(self):
         """Populate archive metadata from native queries."""
@@ -1248,15 +1993,101 @@ class Archive:
         self.packed_size, self.unpacked_size = packed.value, unpacked.value
         self.offset, self.version, self.files = offset.value, version.value, files.value
 
+    @property
+    def raw_chunk_size(self):
+        """Return loaded v4 raw policy, or zero for older archive generations."""
+        self._ensure_open()
+        size = ctypes.c_uint32()
+        libmpq.libmpq__archive_raw_chunk_size_get(self._mpq, ctypes.byref(size))
+        return size.value
+
     def metadata(self):
-        """Return an immutable snapshot of archive-level metadata."""
+        """Return an ArchiveMetadata snapshot of sizes, origin, generation and entry count."""
         return ArchiveMetadata(self.packed_size, self.unpacked_size, self.offset, self.version, self.files)
 
+    @classmethod
+    def open_patch(cls, base, patches, prefixes=None):
+        """Materialize ordered borrowed inputs as an independent read-only archive.
+
+        Pass one prefix per layer when supplying prefixes. None or a None
+        entry requests inference; "" selects root. After success the result
+        retains no inputs. Keep callback resources alive for any other
+        archives, clones or ordinary streams still using them.
+        """
+        if not isinstance(base, Archive):
+            raise TypeError("base must be an Archive")
+        layers, handles, names, count = base._patch_inputs(patches, prefixes)
+        result = object.__new__(cls)
+        result._source = result.filename = "<patch composition>"
+        result._mpq, result._source_state, result._opened = _VOID_PTR(), None, False
+        libmpq.libmpq__archive_open_patch(ctypes.byref(result._mpq), base._mpq,
+                                        handles, names, count)
+        result._opened = True
+        try:
+            result._load_metadata()
+        except BaseException:
+            try:
+                result.close()
+            except LibmpqError:
+                pass
+            raise
+        return result
+
+    def _patch_inputs(self, patches, prefixes):
+        """Marshal borrowed inputs and keep the archive objects alive."""
+        layers = tuple(patches)
+        count = _checked_int(len(layers), ctypes.c_size_t, "patch count")
+        self._ensure_open()
+        for layer in layers:
+            if not isinstance(layer, Archive):
+                raise TypeError("patches must contain Archive objects")
+            layer._ensure_open()
+        encoded = None
+        if prefixes is not None:
+            values = tuple(prefixes)
+            if len(values) != count:
+                raise ValueError("prefix count must match patch count")
+            encoded = tuple(None if value is None else _as_bytes(value) for value in values)
+        handles = (_VOID_PTR * count)(*(layer._mpq for layer in layers))
+        names = None if encoded is None else (ctypes.c_char_p * count)(*encoded)
+        return layers, handles, names, count
+
+    def open_patch_stream(self, filename, patches, prefixes=None, *, locale=None, platform=None):
+        """Open a verified seekable member stream detached from all input archives.
+
+        Layers apply in order with the same prefixes as open_patch().
+        Omit both selectors for ordinary lookup in the final view, or pass
+        both for an exact tuple, including (0, 0). Opening reconstructs and
+        verifies the selected payload in private scratch storage. The caller
+        may close the inputs after success. Closing the stream releases its
+        scratch resources.
+        """
+        selected = _identity_selection(locale, platform)
+        name = _as_bytes(filename)
+        if not name:
+            raise ValueError("filename must be nonempty")
+        layers, handles, names, count = self._patch_inputs(patches, prefixes)
+        native = _VOID_PTR()
+        arguments = (self._mpq, handles, names, count, name)
+        if selected is None:
+            libmpq.libmpq__stream_open_patch(*arguments, ctypes.byref(native))
+        else:
+            libmpq.libmpq__stream_open_patch_identity(*arguments, *selected, ctypes.byref(native))
+        try:
+            return MpqStream(native)
+        except BaseException:
+            try:
+                libmpq.libmpq__stream_close(native)
+            except LibmpqError:
+                pass
+            raise
+
     def clone(self):
-        """Return an independently closable native handle for this archive."""
+        """Return an independently closable native handle sharing any callback source."""
         self._ensure_open()
         clone = object.__new__(type(self))
         clone._source, clone.filename, clone._mpq = self._source, self.filename, _VOID_PTR()
+        clone._host_path = self._host_path
         libmpq.libmpq__archive_clone(ctypes.byref(clone._mpq), self._mpq)
         clone._source_state = (self._source_state.acquire()
                                if self._source_state is not None else None)
@@ -1268,6 +2099,7 @@ class Archive:
         """Close the native archive handle; repeated calls are harmless."""
         if self._opened:
             archive, self._mpq, self._opened = self._mpq, _VOID_PTR(), False
+            self._host_path = None
             try:
                 libmpq.libmpq__archive_close(archive)
             finally:

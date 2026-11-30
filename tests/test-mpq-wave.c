@@ -233,6 +233,19 @@ test_fixture_wave(mpq_archive_s *archive, const uint8_t *raw, size_t raw_size, u
     if (libmpq__file_verify(archive, number, LIBMPQ_VERIFY_SECTOR_CRC, &verification) != 0 ||
         verification != 0)
         goto cleanup;
+    {
+        uint32_t checked;
+        uint32_t unavailable;
+        if (libmpq__file_verify_ex(
+                archive, number, name, LIBMPQ_VERIFY_ALL, &checked, &unavailable, &verification
+            ) != 0 ||
+            checked != LIBMPQ_VERIFY_SECTOR_CRC || unavailable != 14 || verification != 0)
+            goto cleanup;
+
+        /* Literal legacy source-byte comparisons remain available to callers. */
+        if (libmpq__file_verify(archive, number, 6, &verification) != 0 || verification != 6)
+            goto cleanup;
+    }
     for (block = 0; block < blocks; ++block) {
         uint32_t start = get_le32(table + block * 4U);
         uint32_t end = get_le32(table + (block + 1U) * 4U);
@@ -410,6 +423,12 @@ test_adpcm_archive(uint32_t version, uint16_t channels)
     TEST_CHECK(packed < unpacked);
     TEST_CHECK(test_archive_read(archive, number, &output, &output_size) == 0);
     TEST_CHECK(output_size == wave_size);
+    TEST_CHECK(memcmp(wave, output, wave_size < 4096 ? wave_size : 4096) == 0);
+    if (version == LIBMPQ_ARCHIVE_VERSION_4) {
+        uint32_t mismatches = UINT32_MAX;
+        TEST_CHECK(libmpq__file_verify(archive, number, LIBMPQ_VERIFY_RAW_MD5, &mismatches) == 0);
+        TEST_CHECK(mismatches == 0);
+    }
     result = test_wave_quality(wave, output, wave_size);
     free(output);
     free(wave);
@@ -434,7 +453,7 @@ test_adpcm_rejects_invalid_wave(void)
     wave = make_wave(7000, 1, &wave_size);
     TEST_CHECK(wave != NULL);
     put_le32(wave + 40, 20000);
-    TEST_CHECK(test_add_archive(&archive, path, LIBMPQ_ARCHIVE_VERSION_ONE, 0) == 0);
+    TEST_CHECK(test_add_archive(&archive, path, LIBMPQ_ARCHIVE_VERSION_1, 0) == 0);
     TEST_CHECK(
         libmpq__archive_add_data(archive, "invalid.wav", wave, wave_size, &options) ==
         LIBMPQ_ERROR_FORMAT
@@ -470,10 +489,14 @@ main(void)
     TEST_CHECK(test_temp_path(path, sizeof(path), "wave") == 0);
     TEST_CHECK(test_adpcm_codec(1) == 0);
     TEST_CHECK(test_adpcm_codec(2) == 0);
-    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_ONE, 1) == 0);
-    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_ONE, 2) == 0);
-    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_TWO, 1) == 0);
-    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_TWO, 2) == 0);
+    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_1, 1) == 0);
+    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_1, 2) == 0);
+    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_2, 1) == 0);
+    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_2, 2) == 0);
+    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_3, 1) == 0);
+    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_3, 2) == 0);
+    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_4, 1) == 0);
+    TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_4, 2) == 0);
     TEST_CHECK(test_wave_fixtures(1) == 0);
     TEST_CHECK(test_wave_fixtures(2) == 0);
     TEST_CHECK(test_adpcm_rejects_invalid_wave() == 0);

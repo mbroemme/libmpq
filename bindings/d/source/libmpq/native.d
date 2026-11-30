@@ -46,8 +46,10 @@ alias LIBMPQ_ERROR_EXIST = ERROR_EXIST;
 alias LIBMPQ_ERROR_DECRYPT = ERROR_DECRYPT;
 alias LIBMPQ_ERROR_UNPACK = ERROR_UNPACK;
 
-enum ARCHIVE_VERSION_ONE = 0u;
-enum ARCHIVE_VERSION_TWO = 1u;
+enum ARCHIVE_VERSION_1 = 0u;
+enum ARCHIVE_VERSION_2 = 1u;
+enum ARCHIVE_VERSION_3 = 2u;
+enum ARCHIVE_VERSION_4 = 3u;
 enum ARCHIVE_CREATE_LISTFILE = 0x00000001u;
 enum ARCHIVE_CREATE_COMPRESSION_EXTENDED = 0x00000002u;
 enum COMPRESSION_POLICY_STANDARD = 0;
@@ -57,19 +59,34 @@ alias libmpq_compression_policy_t = int;
 alias LIBMPQ_COMPRESSION_POLICY_STANDARD = COMPRESSION_POLICY_STANDARD;
 alias LIBMPQ_COMPRESSION_POLICY_EXTENDED = COMPRESSION_POLICY_EXTENDED;
 alias LIBMPQ_ARCHIVE_CREATE_COMPRESSION_EXTENDED = ARCHIVE_CREATE_COMPRESSION_EXTENDED;
-alias LIBMPQ_ARCHIVE_VERSION_ONE = ARCHIVE_VERSION_ONE;
-alias LIBMPQ_ARCHIVE_VERSION_TWO = ARCHIVE_VERSION_TWO;
+alias LIBMPQ_ARCHIVE_VERSION_1 = ARCHIVE_VERSION_1;
+alias LIBMPQ_ARCHIVE_VERSION_2 = ARCHIVE_VERSION_2;
+alias LIBMPQ_ARCHIVE_VERSION_3 = ARCHIVE_VERSION_3;
+alias LIBMPQ_ARCHIVE_VERSION_4 = ARCHIVE_VERSION_4;
+
+// Source compatibility with the v0.8.1 selectors.
+alias ARCHIVE_VERSION_ONE = ARCHIVE_VERSION_1;
+alias ARCHIVE_VERSION_TWO = ARCHIVE_VERSION_2;
+alias LIBMPQ_ARCHIVE_VERSION_ONE = LIBMPQ_ARCHIVE_VERSION_1;
+alias LIBMPQ_ARCHIVE_VERSION_TWO = LIBMPQ_ARCHIVE_VERSION_2;
+
 alias LIBMPQ_ARCHIVE_CREATE_LISTFILE = ARCHIVE_CREATE_LISTFILE;
 
 enum FILE_FLAG_IMPLODE = 0x00000100u;
 enum FILE_FLAG_COMPRESS = 0x00000200u;
 enum FILE_FLAG_ENCRYPTED = 0x00010000u;
+enum FILE_FLAG_KEY = 0x00020000u;
+enum FILE_FLAG_PATCH_FILE = 0x00100000u;
+enum FILE_FLAG_DELETE_MARKER = 0x02000000u;
 enum FILE_FLAG_SINGLE = 0x01000000u;
 enum FILE_FLAG_SECTOR_CRC = 0x04000000u;
 enum FILE_FLAG_LOCALE = 0u;
 alias LIBMPQ_FILE_FLAG_IMPLODE = FILE_FLAG_IMPLODE;
 alias LIBMPQ_FILE_FLAG_COMPRESS = FILE_FLAG_COMPRESS;
 alias LIBMPQ_FILE_FLAG_ENCRYPTED = FILE_FLAG_ENCRYPTED;
+alias LIBMPQ_FILE_FLAG_KEY = FILE_FLAG_KEY;
+alias LIBMPQ_FILE_FLAG_PATCH_FILE = FILE_FLAG_PATCH_FILE;
+alias LIBMPQ_FILE_FLAG_DELETE_MARKER = FILE_FLAG_DELETE_MARKER;
 alias LIBMPQ_FILE_FLAG_SINGLE = FILE_FLAG_SINGLE;
 alias LIBMPQ_FILE_FLAG_SECTOR_CRC = FILE_FLAG_SECTOR_CRC;
 alias LIBMPQ_FILE_FLAG_LOCALE = FILE_FLAG_LOCALE;
@@ -94,6 +111,22 @@ alias LIBMPQ_COMPRESSION_WAVE_STEREO = COMPRESSION_WAVE_STEREO;
 alias LIBMPQ_COMPRESSION_LZMA = COMPRESSION_LZMA;
 
 /** Opaque native archive state owned by libmpq. */
+enum IDENTITY_CLASSIC = 0x00000001u;
+enum IDENTITY_BET = 0x00000002u;
+struct mpq_file_identity_s {
+    uint file_number;
+    uint flags;
+    ushort locale;
+    ushort platform;
+    uint reserved;
+}
+static assert(mpq_file_identity_s.sizeof == 16);
+static assert(mpq_file_identity_s.file_number.offsetof == 0);
+static assert(mpq_file_identity_s.flags.offsetof == 4);
+static assert(mpq_file_identity_s.locale.offsetof == 8);
+static assert(mpq_file_identity_s.platform.offsetof == 10);
+static assert(mpq_file_identity_s.reserved.offsetof == 12);
+
 extern(C) struct mpq_archive_s;
 
 /** Opaque native streaming-writer state owned by libmpq. */
@@ -110,6 +143,10 @@ extern(C) struct mpq_patch_s;
 
 alias libmpq_read_at_fn = extern(C) int function(void* context, off_t offset,
                                                   ubyte* buffer, size_t size);
+alias libmpq_write_at_fn = extern(C) int function(void* context, off_t offset,
+                                                 const(ubyte)* buffer, size_t size);
+alias libmpq_flush_fn = extern(C) int function(void* context);
+
 
 enum LIBMPQ_SEEK_SET = 0;
 enum LIBMPQ_SEEK_CUR = 1;
@@ -125,6 +162,12 @@ extern(C) struct mpq_archive_create_options_s {
 }
 
 /** Native layout passed to file-add and file-begin operations. */
+extern(C) struct mpq_update_replace_range_s {
+    off_t offset;
+    const(ubyte)* data;
+    size_t size;
+}
+
 extern(C) struct mpq_file_options_s {
     uint flags;
     uint compression_first;
@@ -147,7 +190,20 @@ alias LIBMPQ_ATTRIBUTE_PATCH_BIT = ATTRIBUTE_PATCH_BIT;
 enum VERIFY_SECTOR_CRC = 0x1u;
 enum VERIFY_FILE_CRC32 = 0x2u;
 enum VERIFY_FILE_MD5 = 0x4u;
-enum VERIFY_ALL = VERIFY_SECTOR_CRC | VERIFY_FILE_CRC32 | VERIFY_FILE_MD5;
+/** Request comparison of stored MPQ v4 member chunk digests. */
+enum VERIFY_RAW_MD5 = 0x8u;
+enum VERIFY_METADATA_HEADER_MD5 = 0x00000100u;
+enum VERIFY_METADATA_HASH_MD5 = 0x00000200u;
+enum VERIFY_METADATA_BLOCK_MD5 = 0x00000400u;
+enum VERIFY_METADATA_HI_BLOCK_MD5 = 0x00000800u;
+enum VERIFY_METADATA_HET_MD5 = 0x00001000u;
+enum VERIFY_METADATA_BET_MD5 = 0x00002000u;
+enum VERIFY_METADATA_HET_RAW_MD5 = 0x00004000u;
+enum VERIFY_METADATA_BET_RAW_MD5 = 0x00008000u;
+/** Request all archive structural and table RAW MD5 checks (0xFF00). */
+enum VERIFY_METADATA_ALL = 0x0000ff00u;
+/** Request all member checks (0xF), including RAW MD5 as of v0.9.0. */
+enum VERIFY_ALL = VERIFY_SECTOR_CRC | VERIFY_FILE_CRC32 | VERIFY_FILE_MD5 | VERIFY_RAW_MD5;
 enum SIGNATURE_WEAK = 0x00000001u;
 enum SIGNATURE_STRONG = 0x00000002u;
 alias LIBMPQ_SIGNATURE_WEAK = SIGNATURE_WEAK;
@@ -155,6 +211,16 @@ alias LIBMPQ_SIGNATURE_STRONG = SIGNATURE_STRONG;
 alias LIBMPQ_VERIFY_SECTOR_CRC = VERIFY_SECTOR_CRC;
 alias LIBMPQ_VERIFY_FILE_CRC32 = VERIFY_FILE_CRC32;
 alias LIBMPQ_VERIFY_FILE_MD5 = VERIFY_FILE_MD5;
+alias LIBMPQ_VERIFY_RAW_MD5 = VERIFY_RAW_MD5;
+alias LIBMPQ_VERIFY_METADATA_HEADER_MD5 = VERIFY_METADATA_HEADER_MD5;
+alias LIBMPQ_VERIFY_METADATA_HASH_MD5 = VERIFY_METADATA_HASH_MD5;
+alias LIBMPQ_VERIFY_METADATA_BLOCK_MD5 = VERIFY_METADATA_BLOCK_MD5;
+alias LIBMPQ_VERIFY_METADATA_HI_BLOCK_MD5 = VERIFY_METADATA_HI_BLOCK_MD5;
+alias LIBMPQ_VERIFY_METADATA_HET_MD5 = VERIFY_METADATA_HET_MD5;
+alias LIBMPQ_VERIFY_METADATA_BET_MD5 = VERIFY_METADATA_BET_MD5;
+alias LIBMPQ_VERIFY_METADATA_HET_RAW_MD5 = VERIFY_METADATA_HET_RAW_MD5;
+alias LIBMPQ_VERIFY_METADATA_BET_RAW_MD5 = VERIFY_METADATA_BET_RAW_MD5;
+alias LIBMPQ_VERIFY_METADATA_ALL = VERIFY_METADATA_ALL;
 alias LIBMPQ_VERIFY_ALL = VERIFY_ALL;
 
 /** 40-byte naturally aligned native result; unavailable/reserved fields are zero. */
@@ -211,11 +277,15 @@ extern(C) {
     /** Optional metadata queries and explicit writer FILETIME. */
     int libmpq__archive_attributes(mpq_archive_s* archive, uint* flags);
     int libmpq__archive_signatures(mpq_archive_s* archive, uint* signatures);
+    int libmpq__archive_verify_ex(mpq_archive_s* archive, uint flags,
+        uint* checked, uint* unavailable, uint* mismatches);
     int libmpq__archive_verify(mpq_archive_s* archive, uint flags,
                                const(ubyte)* key, size_t keySize, uint* mismatches);
     int libmpq__archive_sign(mpq_archive_s* archive, uint type,
                              const(ubyte)* key, size_t keySize);
     int libmpq__file_attributes(mpq_archive_s* archive, uint number, mpq_file_attributes_s* attributes);
+    int libmpq__file_verify_ex(mpq_archive_s* archive, uint number, const(char)* filename,
+                             uint flags, uint* checked, uint* unavailable, uint* mismatches);
     int libmpq__file_verify(mpq_archive_s* archive, uint number, uint flags, uint* mismatches);
     int libmpq__block_verify(mpq_archive_s* archive, uint number, uint block,
                             uint* checksum, uint* mismatches);
@@ -252,6 +322,14 @@ extern(C) {
     /** Create an archive using the supplied native option structure. */
     int libmpq__archive_create(mpq_archive_s** archive, const(char)* path,
                                const(mpq_archive_create_options_s)* options);
+    int libmpq__archive_create_io(mpq_archive_s** archive, void* context,
+                                  libmpq_read_at_fn read_at, libmpq_write_at_fn write_at,
+                                  libmpq_flush_fn flush,
+                                  const(mpq_archive_create_options_s)* options);
+    int libmpq__archive_create_mpqe_io(mpq_archive_s** archive, void* context,
+                                       libmpq_read_at_fn readAt, libmpq_write_at_fn writeAt,
+                                       libmpq_flush_fn flush, const(ubyte)* code, size_t codeSize,
+                                       const(mpq_archive_create_options_s)* options);
     int libmpq__archive_create_mpqe(mpq_archive_s** archive, const(char)* path,
                                     const(ubyte)* auth_code,
                                     size_t auth_code_size,
@@ -279,6 +357,18 @@ extern(C) {
                               const(char)* source_path,
                               const(mpq_file_options_s)* options);
 
+    /** Compose borrowed archives into an independently owned reader. */
+    int libmpq__archive_open_patch(mpq_archive_s** archive, mpq_archive_s* base,
+                                  mpq_archive_s** patches, const(char)** prefixes,
+                                  size_t patch_count);
+
+    /** Configure writable v4 output before member begin or successful signing. */
+    int libmpq__archive_raw_chunk_size_set(mpq_archive_s* archive, uint raw_chunk_size);
+    int libmpq__patch_raw_chunk_size_set(mpq_patch_s* patch, uint raw_chunk_size);
+    /** Query loaded/configured policy; older generations report zero. */
+    int libmpq__archive_raw_chunk_size_get(mpq_archive_s* archive, uint* raw_chunk_size);
+    int libmpq__patch_raw_chunk_size_get(mpq_patch_s* patch, uint* raw_chunk_size);
+
     /** Clone an archive into an independent native handle. */
     int libmpq__archive_clone(mpq_archive_s** clone, mpq_archive_s* source);
 
@@ -289,15 +379,44 @@ extern(C) {
     int libmpq__update_begin(mpq_update_s** update, const(char)* path);
     int libmpq__update_begin_mpqe(mpq_update_s** update, const(char)* path,
                                   const(ubyte)* auth_code, size_t auth_code_size);
+    int libmpq__update_replace_ranges(mpq_update_s* update, const(char)* filename,
+        const(mpq_update_replace_range_s)* ranges, size_t rangeCount);
+    int libmpq__update_replace_ranges_identity(mpq_update_s* update, const(char)* filename,
+        ushort locale, ushort platform, const(mpq_update_replace_range_s)* ranges, size_t rangeCount);
     int libmpq__update_replace_data(mpq_update_s* update, const(char)* filename,
                                     const(ubyte)* data, off_t size,
                                     const(mpq_file_options_s)* options);
+    int libmpq__update_replace_data_identity(mpq_update_s* update, const(char)* filename,
+        ushort locale, ushort platform, const(ubyte)* data, off_t size,
+        const(mpq_file_options_s)* options);
+    int libmpq__update_add_data(mpq_update_s* update, const(char)* filename,
+                              const(ubyte)* data, off_t size,
+                              const(mpq_file_options_s)* options);
+    int libmpq__update_add_path(mpq_update_s* update, const(char)* filename,
+                              const(char)* source_path,
+                              const(mpq_file_options_s)* options);
     int libmpq__update_replace_path(mpq_update_s* update, const(char)* filename,
                                     const(char)* source_path,
                                     const(mpq_file_options_s)* options);
+    int libmpq__update_replace_path_identity(mpq_update_s* update, const(char)* filename,
+        ushort locale, ushort platform, const(char)* sourcePath,
+        const(mpq_file_options_s)* options);
     int libmpq__update_remove(mpq_update_s* update, const(char)* filename);
+    int libmpq__update_remove_identity(mpq_update_s* update, const(char)* filename,
+        ushort locale, ushort platform);
     int libmpq__update_rename(mpq_update_s* update, const(char)* old_filename,
                               const(char)* new_filename);
+    int libmpq__update_rename_identity(mpq_update_s* update, const(char)* filename, const(char)* newFilename, ushort locale, ushort platform);
+    int libmpq__update_change_identity(mpq_update_s* update, const(char)* filename,
+        ushort locale, ushort platform, ushort newLocale, ushort newPlatform);
+    int libmpq__update_sign(mpq_update_s* update, uint signatureType,
+                          const(ubyte)* privateKey, size_t privateKeySize);
+    int libmpq__update_compact(mpq_update_s* update);
+    int libmpq__update_compact_ex(mpq_update_s* update,
+                                 const(char*)* filenames, size_t filename_count);
+    int libmpq__update_timestamp(mpq_update_s* update, const(char)* filename, ulong filetime);
+    int libmpq__update_timestamp_identity(mpq_update_s* update, const(char)* filename,
+                                        ushort locale, ushort platform, ulong filetime);
     /** Both lifecycle calls consume the handle, including on error. */
     int libmpq__update_commit(mpq_update_s* update);
     int libmpq__update_abort(mpq_update_s* update);
@@ -310,6 +429,12 @@ extern(C) {
                                  size_t auth_code_size);
     int libmpq__patch_sign(mpq_patch_s* patch, uint signature_type,
                            const(ubyte)* private_key, size_t private_key_size);
+    int libmpq__patch_add_data(mpq_patch_s* patch, const(char)* filename,
+                                   const(ubyte)* data, off_t size,
+                                   const(mpq_file_options_s)* options);
+    int libmpq__patch_add_path(mpq_patch_s* patch, const(char)* filename,
+                                   const(char)* source_path,
+                                   const(mpq_file_options_s)* options);
     int libmpq__patch_replace_data(mpq_patch_s* patch, const(char)* filename,
                                    const(ubyte)* data, off_t size,
                                    const(mpq_file_options_s)* options);
@@ -353,9 +478,12 @@ extern(C) {
     /** Query one file's stored block-table flags. */
     int libmpq__file_flags(mpq_archive_s* archive, uint number, uint* flags);
 
+    /** Enumerate or select exact read-only filename identities. */
+    int libmpq__file_identity(mpq_archive_s* archive, const(char)* name, uint identity_index, mpq_file_identity_s* identity);
     /** Resolve a filename using Storm's archive hash tables. */
     int libmpq__file_number(mpq_archive_s* archive, const(char)* filename,
                             uint* number);
+    int libmpq__file_number_from_identity(mpq_archive_s* archive, const(char)* name, ushort locale, ushort platform, uint* number);
 
     /** Calculate the three Storm hashes for a filename. */
     void libmpq__file_hash(const(char)* filename, uint* hash1, uint* hash2,
@@ -369,9 +497,25 @@ extern(C) {
     int libmpq__file_read(mpq_archive_s* archive, uint number, ubyte* buffer,
                           off_t size, off_t* transferred);
 
+    /** Return decoded PTCH size, not final target size. */
+    int libmpq__patch_payload_size(mpq_archive_s* archive, uint number, off_t* size);
+
+    /** Decode and validate PTCH bytes; filename may be null for unnamed reads. */
+    int libmpq__patch_payload_read(mpq_archive_s* archive, uint number,
+                                  const(char)* filename, ubyte* buffer,
+                                  off_t capacity, off_t* transferred);
+
     int libmpq__stream_open(mpq_archive_s* archive, uint number, mpq_stream_s** stream);
     int libmpq__stream_open_name(mpq_archive_s* archive, const(char)* filename,
                                  mpq_stream_s** stream);
+    int libmpq__stream_open_name_identity(mpq_archive_s* archive, const(char)* name, ushort locale, ushort platform, mpq_stream_s** stream);
+    int libmpq__stream_open_patch(mpq_archive_s* base, mpq_archive_s** patches,
+                                 const(char)** prefixes, size_t count, const(char)* name,
+                                 mpq_stream_s** stream);
+    int libmpq__stream_open_patch_identity(mpq_archive_s* base, mpq_archive_s** patches,
+                                          const(char)** prefixes, size_t count,
+                                          const(char)* name, ushort locale, ushort platform,
+                                          mpq_stream_s** stream);
     int libmpq__stream_read(mpq_stream_s* stream, ubyte* buffer, off_t size,
                             off_t* transferred);
     int libmpq__stream_seek(mpq_stream_s* stream, off_t offset, int origin);

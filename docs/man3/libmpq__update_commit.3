@@ -19,7 +19,9 @@ libmpq__update_commit \- publish a staged MPQ update
 .nf
 .B #include <libmpq/mpq.h>
 .sp
-.BI "int32_t libmpq__update_commit(mpq_update_s *" "update" ");"
+.BI "int32_t libmpq__update_commit("
+.BI "        mpq_update_s *" "update"
+.BI ");"
 .fi
 .SH DESCRIPTION
 Validates and atomically publishes the private working copy over the original
@@ -27,8 +29,19 @@ filesystem file. Immediately before publication, libmpq performs a best-effort
 identity recheck. This is not a lock or a conditional replacement primitive.
 The handle is consumed on both success and failure; do not use it again. A
 no-op transaction preserves the complete original container byte-for-byte.
+.SH EXAMPLE
+.nf
+/* *owned is the caller's live update handle. Publish staged changes. */
+int32_t
+update_commit(mpq_update_s **owned)
+{
+    int32_t status = libmpq__update_commit(*owned);
+    *owned = NULL; /* Consumed even on error. */
+    return status;
+}
+.fi
 .SH RETURN VALUE
-Returns \fBLIBMPQ_SUCCESS\fP on success, or a negative libmpq error.
+Returns \fB0\fP on success, or a negative libmpq error.
 .SH ERRORS
 A failure before publication leaves the original file untouched. A negative
 LIBMPQ_ERROR_* result may report identity conflict, validation, flush, close,

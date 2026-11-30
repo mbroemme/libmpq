@@ -41,6 +41,58 @@
 #include <unistd.h>
 #endif
 
+/* Select an anchor path in the system temporary directory without creating it. */
+char *
+libmpq__file_temporary_anchor(void)
+{
+#ifdef _WIN32
+    DWORD capacity = GetTempPathW(0, NULL);
+    wchar_t *wide;
+    char *directory;
+    DWORD length;
+    int bytes;
+
+    if (capacity == 0)
+        return NULL;
+    wide = malloc((size_t)capacity * sizeof(*wide));
+    if (wide == NULL)
+        return NULL;
+    length = GetTempPathW(capacity, wide);
+    if (length == 0 || length >= capacity) {
+        free(wide);
+        return NULL;
+    }
+    bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+    directory = bytes > 0 ? malloc((size_t)bytes + sizeof("libmpq-temporary-anchor")) : NULL;
+    if (directory != NULL) {
+        if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, directory, bytes, NULL, NULL) == 0) {
+            free(directory);
+            directory = NULL;
+        } else {
+            strcat(directory, "libmpq-temporary-anchor");
+        }
+    }
+    free(wide);
+    return directory;
+#else
+    const char *directory = getenv("TMPDIR");
+    size_t length;
+    char *anchor;
+
+    if (directory == NULL || directory[0] != '/')
+        directory = "/tmp";
+    length = strlen(directory);
+    if (length > SIZE_MAX - sizeof("/libmpq-temporary-anchor"))
+        return NULL;
+    anchor = malloc(length + sizeof("/libmpq-temporary-anchor"));
+    if (anchor != NULL) {
+        memcpy(anchor, directory, length);
+        memcpy(anchor + length, "/libmpq-temporary-anchor", sizeof("/libmpq-temporary-anchor"));
+    }
+    return anchor;
+#endif
+}
+
 /* Both backends require the same 32-character random suffix placeholder. */
 static int
 valid_template(const char *suffix)
@@ -273,7 +325,7 @@ libmpq__file_open(const char *path, const char *mode)
 }
 
 int32_t
-libmpq__file_identity(FILE *file, uint64_t *device, uint64_t *inode)
+libmpq__file_handle_identity(FILE *file, uint64_t *device, uint64_t *inode)
 {
     BY_HANDLE_FILE_INFORMATION info;
 
@@ -329,15 +381,16 @@ libmpq__directory_file_open(mpq_directory_s *directory, const char *name, const 
     FILE *file = NULL;
 
     if (directory == NULL || name == NULL || name[0] == '\0' || mode == NULL ||
-        strcmp(mode, "rb") != 0) {
+        (strcmp(mode, "rb") != 0 && strcmp(mode, "r+b") != 0)) {
         errno = EINVAL;
         return NULL;
     }
     path = directory_path(directory, name);
     if (path != NULL) {
         handle = CreateFileW(
-            path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL
+            path, GENERIC_READ | (strcmp(mode, "r+b") == 0 ? GENERIC_WRITE : 0),
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL
         );
         if (handle != INVALID_HANDLE_VALUE) {
             BY_HANDLE_FILE_INFORMATION information;
@@ -681,13 +734,15 @@ libmpq__directory_file_open(mpq_directory_s *directory, const char *name, const 
     FILE *stream;
 
     if (directory == NULL || name == NULL || name[0] == '\0' || mode == NULL ||
-        strcmp(mode, "rb") != 0) {
+        (strcmp(mode, "rb") != 0 && strcmp(mode, "r+b") != 0)) {
         errno = EINVAL;
         return NULL;
     }
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
 #endif
+    if (strcmp(mode, "r+b") == 0)
+        flags |= O_RDWR;
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
 #endif
@@ -731,7 +786,7 @@ libmpq__file_open(const char *path, const char *mode)
 }
 
 int32_t
-libmpq__file_identity(FILE *file, uint64_t *device, uint64_t *inode)
+libmpq__file_handle_identity(FILE *file, uint64_t *device, uint64_t *inode)
 {
     struct stat status;
 

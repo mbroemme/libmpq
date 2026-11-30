@@ -17,17 +17,23 @@
  *  along with this file; if not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Verify every checked-in v1 and v2 fixture archive and extracted payload. */
-#include "mpq-archive.h"
+/* Verify checked-in synthetic feature and patch archives and extracted payloads. */
+#include "mpq-api.h"
 #include "mpq-attributes.h"
+#include "mpq-bit.h"
 #include "mpq-block.h"
+#include "mpq-crypto.h"
+#include "mpq-endian.h"
 #include "mpq-reader.h"
 #include "mpq-signature.h"
+#include "mpq-source.h"
 #include "test-mpq-helper.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
 
 /* Fixed source checksums independently calculated with Python zlib/hashlib. */
 static const struct
@@ -153,7 +159,7 @@ test_fixture_storage(
         TEST_CHECK(method == (name_index == 1 ? 0x08U : name_index == 7 ? 0x02U : expected_method));
 
     TEST_CHECK(libmpq__file_flags(archive, number, &flags) == 0);
-    TEST_CHECK(flags == archive->mpq_block[archive->mpq_map[number].block_table_indices].flags);
+    TEST_CHECK(flags == archive->mpq_entry[archive->mpq_map[number].entry_index].flags);
     compressed = flags & LIBMPQ_FILE_FLAG_COMPRESS;
     encrypted = flags & LIBMPQ_FILE_FLAG_ENCRYPTED;
     imploded = flags & LIBMPQ_FILE_FLAG_IMPLODE;
@@ -198,7 +204,7 @@ test_fixture_checksums(mpq_archive_s *archive, const uint8_t *raw, size_t size, 
 
     TEST_CHECK(libmpq__archive_files(archive, &files) == 0);
     for (number = 0; number < files; ++number) {
-        mpq_block_s *entry = &archive->mpq_block[archive->mpq_map[number].block_table_indices];
+        const mpq_entry_s *entry = &archive->mpq_entry[archive->mpq_map[number].entry_index];
         uint32_t verification = UINT32_MAX;
         int eligible = entry->unpacked_size != 0 && (entry->flags & LIBMPQ_FLAG_SINGLE) == 0 &&
                        (entry->flags & (LIBMPQ_FLAG_COMPRESSED | LIBMPQ_FLAG_COMPRESS_PKZIP));
@@ -598,12 +604,819 @@ refresh_fixture(const char *path, uint32_t version, size_t fixture_index)
     return 0;
 }
 
+/* Frame/encrypt only the payload, preserving the plaintext common envelope. */
+static int
+fixture_v3_store_table(
+    uint8_t *output, const uint8_t *input, size_t size, int packed, uint32_t key,
+    size_t *stored_size
+)
+{
+    memcpy(output, input, 12);
+    *stored_size = size;
+    if (packed) {
+        unsigned long length = (unsigned long)size - 13;
+        output[12] = LIBMPQ_COMPRESSION_ZLIB;
+        TEST_CHECK(
+            compress2(output + 13, &length, input + 12, (unsigned long)size - 12, 9) == Z_OK
+        );
+        *stored_size = (size_t)length + 13;
+        TEST_CHECK(*stored_size < size);
+    } else {
+        memcpy(output + 12, input + 12, size - 12);
+    }
+    TEST_CHECK(libmpq__crypto_encrypt_block(output + 12, (uint32_t)*stored_size - 12, key) == 0);
+    return 0;
+}
+
+/*
+ * Retain project-owned v2 payload bytes/positions, replacing only format tables.
+ * This private recipe is not public v3 writing. Unused rows remain unused;
+ * zero.bin is a BET-only tail. The existing corpus includes every native codec.
+ */
+static int
+build_v3_fixture(const char *path, int mixed, int packed)
+{
+    mpq_archive_s *source = NULL;
+    mpq_md5_s digest_context;
+    uint8_t digest[LIBMPQ_MD5_SIZE];
+    uint8_t encoded[LIBMPQ_RSA_SIZE];
+    uint8_t signature[LIBMPQ_RSA_SIZE];
+    uint8_t *original;
+    size_t original_size;
+    uint64_t extent;
+    mpq_header_s header;
+    mpq_header_ex_s ex = { 0 };
+    mpq_header_v3_s v3;
+    uint8_t het[162] = { 0 };
+    uint8_t bet[4096] = { 0 };
+    const char *names[33] = { 0 };
+    uint8_t *wire;
+    size_t position;
+    size_t record_bytes;
+    size_t hash_bytes;
+    size_t bet_size;
+    size_t stored_size;
+    uint32_t signature_row = 0;
+    FILE *file;
+    char input[512];
+    TEST_CHECK(snprintf(input, sizeof(input), "%s/mpq-v2-features.mpq", FIXTURE_DIR) > 0);
+    TEST_CHECK(test_read_path(input, &original, &original_size) == 0);
+    TEST_CHECK(libmpq__archive_open(&source, input, 0) == 0);
+    TEST_CHECK(libmpq__archive_signature_extent(source, &extent) == 0);
+    TEST_CHECK(extent >= 68 && (uint64_t)extent <= original_size);
+    TEST_CHECK(source->mpq_header.block_table_count == 32);
+    for (uint32_t i = 0; i < 17; i++) {
+        uint32_t number;
+        const char *name = i < 14    ? fixture_names[i]
+                           : i == 14 ? "(listfile)"
+                           : i == 15 ? "(attributes)"
+                                     : "(signature)";
+        TEST_CHECK(libmpq__file_number(source, name, &number) == 0);
+        uint32_t row = source->mpq_entry[source->mpq_map[number].entry_index].classic_source_index;
+        TEST_CHECK(row < 32 && names[row] == NULL);
+        names[row] = name;
+        if (i == 16)
+            signature_row = row;
+    }
+    names[32] = "zero.bin";
+    TEST_CHECK(libmpq__bit_bytes(33, 134, &record_bytes) == 0);
+    TEST_CHECK(libmpq__bit_bytes(33, 58, &hash_bytes) == 0);
+    bet_size = 88 + 33 * 4 + record_bytes + hash_bytes;
+    TEST_CHECK(bet_size <= sizeof(bet));
+    libmpq__store_le32(het, LIBMPQ_HET_SIGNATURE);
+    libmpq__store_le32(het + 4, 1);
+    libmpq__store_le32(het + 8, sizeof(het) - 12);
+    libmpq__store_le32(het + 12, sizeof(het) - 12);
+    libmpq__store_le32(het + 16, 33);
+    libmpq__store_le32(het + 20, 67);
+    libmpq__store_le32(het + 24, 64);
+    libmpq__store_le32(het + 28, 6);
+    libmpq__store_le32(het + 36, 6);
+    libmpq__store_le32(het + 40, 51);
+    libmpq__store_le32(bet, LIBMPQ_BET_SIGNATURE);
+    libmpq__store_le32(bet + 4, 1);
+    libmpq__store_le32(bet + 8, (uint32_t)bet_size - 12);
+    libmpq__store_le32(bet + 12, (uint32_t)bet_size - 12);
+    libmpq__store_le32(bet + 16, 33);
+    libmpq__store_le32(bet + 24, 134);
+    libmpq__store_le32(bet + 32, 64);
+    libmpq__store_le32(bet + 36, 96);
+    libmpq__store_le32(bet + 40, 128);
+    libmpq__store_le32(bet + 44, 134);
+    libmpq__store_le32(bet + 48, 64);
+    libmpq__store_le32(bet + 52, 32);
+    libmpq__store_le32(bet + 56, 32);
+    libmpq__store_le32(bet + 60, 6);
+    libmpq__store_le32(bet + 68, 58);
+    libmpq__store_le32(bet + 72, 2);
+    libmpq__store_le32(bet + 76, 56);
+    libmpq__store_le32(bet + 80, (uint32_t)hash_bytes);
+    libmpq__store_le32(bet + 84, 33);
+    for (uint32_t i = 0; i < 33; i++) {
+        const mpq_block_s zero = { (uint32_t)extent, 0, 0, LIBMPQ_FLAG_EXISTS };
+        const mpq_block_s *block = i < 32 ? &source->mpq_block[i] : &zero;
+        uint8_t *records = bet + 88 + 33 * 4;
+        uint64_t base = (uint64_t)i * 134;
+        libmpq__store_le32(bet + 88 + i * 4, block->flags);
+        TEST_CHECK(libmpq__bit_set(records, record_bytes, base, 64, block->offset) == 0);
+        TEST_CHECK(
+            libmpq__bit_set(records, record_bytes, base + 64, 32, block->unpacked_size) == 0
+        );
+        TEST_CHECK(libmpq__bit_set(records, record_bytes, base + 96, 32, block->packed_size) == 0);
+        TEST_CHECK(libmpq__bit_set(records, record_bytes, base + 128, 6, i) == 0);
+        if (names[i] != NULL) {
+            uint64_t hash;
+            mpq_het_hash_s parts;
+            TEST_CHECK(libmpq__het_hash_filename(names[i], &hash) == 0);
+            TEST_CHECK(libmpq__het_hash_partition(hash, 64, 67, &parts) == 0);
+            uint32_t slot = parts.initial_slot;
+            while (het[44 + slot] != 0)
+                slot = (slot + 1) % 67;
+            het[44 + slot] = parts.name_hash1;
+            TEST_CHECK(libmpq__bit_set(het + 111, 51, slot * 6, 6, i) == 0);
+            TEST_CHECK(
+                libmpq__bit_set(records + record_bytes, hash_bytes, i * 58, 56, parts.name_hash2) ==
+                0
+            );
+            TEST_CHECK(libmpq__bit_set(records + record_bytes, hash_bytes, i * 58 + 56, 2, 3) == 0);
+        }
+    }
+    wire = calloc(1, (size_t)extent + sizeof(het) + bet_size + 4096);
+    TEST_CHECK(wire != NULL);
+    memcpy(wire, original, (size_t)extent);
+    free(original);
+    position = (size_t)extent;
+    v3.het_table_offset = position;
+    TEST_CHECK(
+        fixture_v3_store_table(
+            wire + position, het, sizeof(het), packed, 0xc3af3770u, &stored_size
+        ) == 0
+    );
+    position += stored_size;
+    v3.bet_table_offset = position;
+    TEST_CHECK(
+        fixture_v3_store_table(wire + position, bet, bet_size, packed, 0xec83b3a3u, &stored_size) ==
+        0
+    );
+    position += stored_size;
+    header = source->mpq_header;
+    header.version = LIBMPQ_ARCHIVE_VERSION_3;
+    header.header_size = 68;
+    header.hash_table_offset = header.block_table_offset = 0;
+    if (mixed) {
+        size_t bytes = header.hash_table_count * LIBMPQ_HASH_ENTRY_WIRE_SIZE;
+        header.hash_table_offset = (uint32_t)position;
+        TEST_CHECK(
+            libmpq__hash_table_encode(
+                source->mpq_hash, header.hash_table_count, wire + position, bytes
+            ) == 0
+        );
+        TEST_CHECK(
+            libmpq__crypto_encrypt_block(wire + position, (uint32_t)bytes, 0xc3af3770u) == 0
+        );
+        position += bytes;
+        bytes = 32 * LIBMPQ_BLOCK_ENTRY_WIRE_SIZE;
+        header.block_table_offset = (uint32_t)position;
+        TEST_CHECK(libmpq__block_table_encode(source->mpq_block, 32, wire + position, bytes) == 0);
+        TEST_CHECK(
+            libmpq__crypto_encrypt_block(wire + position, (uint32_t)bytes, 0xec83b3a3u) == 0
+        );
+        position += bytes;
+    } else {
+        header.hash_table_count = header.block_table_count = 0;
+    }
+    v3.archive_size = position;
+    header.archive_size = (uint32_t)position;
+    TEST_CHECK(libmpq__header_encode(&header, wire, 32) == 0);
+    TEST_CHECK(libmpq__header_ex_encode(&ex, wire + 32, 12) == 0);
+    TEST_CHECK(libmpq__header_v3_encode(&v3, wire + 44, 24) == 0);
+    size_t signature_offset = source->mpq_block[signature_row].offset;
+    memset(wire + signature_offset, 0, LIBMPQ_SIGNATURE_SIZE);
+    libmpq__md5_init(&digest_context);
+    libmpq__md5_update(&digest_context, wire, position);
+    libmpq__md5_final(&digest_context, digest);
+    libmpq__rsa_md5_encode(digest, encoded);
+    TEST_CHECK(libmpq__rsa_weak_operation(test_signature_private_key, encoded, signature) == 0);
+    for (size_t i = 0; i < sizeof(signature); i++)
+        wire[signature_offset + 8 + i] = signature[sizeof(signature) - 1 - i];
+    file = fopen(path, "wb+");
+    TEST_CHECK(file != NULL);
+    TEST_CHECK(fwrite(wire, 1, position, file) == position);
+    TEST_CHECK(fclose(file) == 0);
+    free(wire);
+    TEST_CHECK(libmpq__archive_close(source) == 0);
+    return 0;
+}
+
+/* Compare every decoded codec against the independent existing synthetic corpus. */
+static int
+test_v3_fixture(const char *path, int mixed)
+{
+    mpq_archive_s *reference = NULL;
+    mpq_archive_s *archive = NULL;
+    char input[512];
+    uint32_t files;
+    uint32_t mismatches;
+    TEST_CHECK(build_v3_fixture(path, mixed, 0) == 0);
+    if (mixed) {
+        uint8_t *committed;
+        uint8_t *generated;
+        size_t committed_size;
+        size_t generated_size;
+        char fixture_path[512];
+        TEST_CHECK(
+            snprintf(fixture_path, sizeof(fixture_path), "%s/mpq-v3-features.mpq", FIXTURE_DIR) > 0
+        );
+        TEST_CHECK(test_read_path(fixture_path, &committed, &committed_size) == 0);
+        TEST_CHECK(test_read_path(path, &generated, &generated_size) == 0);
+        TEST_CHECK(
+            committed_size == generated_size && memcmp(committed, generated, committed_size) == 0
+        );
+        free(committed);
+        free(generated);
+    }
+    TEST_CHECK(snprintf(input, sizeof(input), "%s/mpq-v2-features.mpq", FIXTURE_DIR) > 0);
+    TEST_CHECK(libmpq__archive_open(&reference, input, 0) == 0);
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(libmpq__archive_files(archive, &files) == 0 && files == 18);
+    TEST_CHECK(archive->entry_count == 33);
+    TEST_CHECK(
+        libmpq__archive_verify(
+            archive, LIBMPQ_SIGNATURE_WEAK, test_signature_public_key,
+            sizeof(test_signature_public_key), &mismatches
+        ) == 0
+    );
+    TEST_CHECK(mismatches == 0);
+    for (uint32_t i = 0; i < 18; i++) {
+        const char *name = i < 14    ? fixture_names[i]
+                           : i == 14 ? "(listfile)"
+                           : i == 15 ? "(attributes)"
+                           : i == 16 ? "(signature)"
+                                     : "zero.bin";
+        uint32_t number;
+        uint32_t again;
+        uint32_t row;
+        uint8_t *actual;
+        uint8_t *expected = NULL;
+        size_t size;
+        size_t expected_size = 0;
+        mpq_stream_s *stream = NULL;
+        libmpq__off_t transferred;
+        libmpq__off_t position;
+        TEST_CHECK(libmpq__file_number(archive, name, &number) == 0);
+        TEST_CHECK(libmpq__file_number(archive, name, &again) == 0 && again == number);
+        row = archive->mpq_map[number].entry_index;
+        TEST_CHECK((archive->mpq_entry[row].source_mask & LIBMPQ_ENTRY_SOURCE_BET) != 0);
+        if (i != 17 && mixed) {
+            uint32_t h1;
+            uint32_t h2;
+            uint32_t h3;
+            libmpq__file_hash(name, &h1, &h2, &h3);
+            TEST_CHECK(libmpq__file_number_from_hash(archive, h1, h2, h3, &again) == 0);
+            TEST_CHECK(again == number);
+        }
+        TEST_CHECK(test_archive_read(archive, number, &actual, &size) == 0);
+        if (i < 16) {
+            TEST_CHECK(libmpq__file_number(reference, name, &again) == 0);
+            TEST_CHECK(test_archive_read(reference, again, &expected, &expected_size) == 0);
+            TEST_CHECK(size == expected_size && memcmp(actual, expected, size) == 0);
+        } else if (i == 17) {
+            TEST_CHECK(size == 0 && archive->mpq_entry[row].source_mask == LIBMPQ_ENTRY_SOURCE_BET);
+        }
+        TEST_CHECK(libmpq__stream_open_name(archive, name, &stream) == 0);
+        TEST_CHECK(libmpq__stream_size(stream, &position) == 0 && (uint64_t)position == size);
+        for (size_t offset = 0; offset < size;) {
+            uint8_t chunk[37];
+            size_t count = size - offset < sizeof(chunk) ? size - offset : sizeof(chunk);
+            memset(chunk, 0xa5, sizeof(chunk));
+            TEST_CHECK(libmpq__stream_read(stream, chunk, count, &transferred) == 0);
+            TEST_CHECK(
+                (uint64_t)transferred == count && memcmp(chunk, actual + offset, count) == 0
+            );
+            offset += count;
+        }
+        TEST_CHECK(libmpq__stream_tell(stream, &position) == 0 && (uint64_t)position == size);
+        TEST_CHECK(libmpq__stream_read(stream, NULL, 0, &transferred) == 0 && transferred == 0);
+        for (uint32_t seek = 0; seek < 7 && size != 0; seek++) {
+            uint8_t byte;
+            size_t offset = ((size_t)seek * 997) % size;
+            TEST_CHECK(libmpq__stream_seek(stream, (libmpq__off_t)offset, LIBMPQ_SEEK_SET) == 0);
+            TEST_CHECK(
+                libmpq__stream_read(stream, &byte, 1, &transferred) == 0 && transferred == 1
+            );
+            TEST_CHECK(byte == actual[offset]);
+        }
+        TEST_CHECK(libmpq__stream_close(stream) == 0);
+        free(actual);
+        free(expected);
+    }
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    TEST_CHECK(libmpq__archive_close(reference) == 0);
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
+typedef struct
+{
+    FILE *file;
+    uint64_t corrupt_offset;
+} patch_fixture_source_s;
+
+/* Corrupt only the borrowed patch-info digest, never the fixture on disk. */
+static int32_t
+patch_fixture_read_at(void *context, libmpq__off_t offset, uint8_t *buffer, size_t size)
+{
+    patch_fixture_source_s *source = context;
+
+    if (offset < 0 || (uint64_t)offset > LONG_MAX ||
+        fseek(source->file, (long)offset, SEEK_SET) != 0)
+        return LIBMPQ_ERROR_SEEK;
+    if (fread(buffer, 1, size, source->file) != size)
+        return LIBMPQ_ERROR_READ;
+    if ((uint64_t)offset <= source->corrupt_offset &&
+        source->corrupt_offset - (uint64_t)offset < size)
+        buffer[source->corrupt_offset - (uint64_t)offset] ^= 1;
+    return 0;
+}
+
+/* Validate digest failure through a borrowed source owned by the caller. */
+static int
+test_patch_fixture_integrity(FILE *file, const char *path, uint64_t member_offset)
+{
+    patch_fixture_source_s source = { file, member_offset + 12 };
+    mpq_archive_s *archive = NULL;
+    uint8_t payload[128];
+    uint32_t number;
+    libmpq__off_t size;
+    libmpq__off_t transferred = -1;
+    long source_size;
+
+    TEST_CHECK(fseek(file, 0, SEEK_END) == 0);
+    source_size = ftell(file);
+    TEST_CHECK(source_size > 0);
+    TEST_CHECK(
+        libmpq__archive_open_io(&archive, &source, patch_fixture_read_at, source_size, 0, path) == 0
+    );
+    TEST_CHECK(libmpq__file_number(archive, "overview.txt", &number) == 0);
+    TEST_CHECK(libmpq__patch_payload_size(archive, number, &size) == 0);
+    TEST_CHECK(
+        libmpq__patch_payload_read(archive, number, NULL, payload, sizeof(payload), &transferred) ==
+        LIBMPQ_ERROR_FORMAT
+    );
+    TEST_CHECK(transferred == 0);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    return 0;
+}
+
+/* Exercise public PTCH access against unchanged committed COPY fixtures. */
+static int
+test_patch_fixture(uint32_t version)
+{
+    static const uint8_t expected[2][86] = {
+        { 0x50, 0x54, 0x43, 0x48, 0x54, 0x00, 0x00, 0x00, 0x88, 0x01, 0x00, 0x00, 0x10, 0x00,
+          0x00, 0x00, 0x4d, 0x44, 0x35, 0x5f, 0x28, 0x00, 0x00, 0x00, 0xf5, 0xe5, 0x06, 0xc1,
+          0x64, 0x65, 0x86, 0xcd, 0x58, 0x76, 0x06, 0xb0, 0x62, 0x04, 0xf1, 0xed, 0xbd, 0x91,
+          0x30, 0x57, 0x4d, 0x91, 0x3d, 0x6c, 0xce, 0xc4, 0x7d, 0x34, 0x1a, 0x29, 0xd0, 0x62,
+          0x58, 0x46, 0x52, 0x4d, 0x1c, 0x00, 0x00, 0x00, 0x43, 0x4f, 0x50, 0x59, 0x50, 0x61,
+          0x74, 0x63, 0x68, 0x20, 0x6c, 0x61, 0x79, 0x65, 0x72, 0x20, 0x6f, 0x6e, 0x65, 0x0a },
+        { 0x50, 0x54, 0x43, 0x48, 0x56, 0x00, 0x00, 0x00, 0x88, 0x01, 0x00, 0x00, 0x12, 0x00, 0x00,
+          0x00, 0x4d, 0x44, 0x35, 0x5f, 0x28, 0x00, 0x00, 0x00, 0xf5, 0xe5, 0x06, 0xc1, 0x64, 0x65,
+          0x86, 0xcd, 0x58, 0x76, 0x06, 0xb0, 0x62, 0x04, 0xf1, 0xed, 0x78, 0xa9, 0x01, 0xdf, 0x03,
+          0x75, 0x8f, 0xa6, 0x2e, 0x8d, 0x04, 0x71, 0x96, 0x8d, 0x79, 0x34, 0x58, 0x46, 0x52, 0x4d,
+          0x1e, 0x00, 0x00, 0x00, 0x43, 0x4f, 0x50, 0x59, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e,
+          0x20, 0x74, 0x77, 0x6f, 0x20, 0x70, 0x61, 0x74, 0x63, 0x68, 0x0a }
+    };
+    char path[512];
+    mpq_archive_s *archive = NULL;
+    uint32_t number;
+    uint32_t flags;
+    libmpq__off_t size;
+    libmpq__off_t target_size;
+    libmpq__off_t member_offset;
+    libmpq__off_t transferred = -1;
+    uint8_t payload[86];
+    size_t expected_size = version == 1 ? 84 : 86;
+
+    TEST_CHECK(
+        snprintf(path, sizeof(path), "%s/mpq-v%u-features-patch.mpq", FIXTURE_DIR, version) > 0
+    );
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(libmpq__file_number(archive, "overview.txt", &number) == 0);
+    TEST_CHECK(libmpq__file_offset(archive, number, &member_offset) == 0);
+    TEST_CHECK(libmpq__file_flags(archive, number, &flags) == 0);
+    TEST_CHECK((flags & LIBMPQ_FILE_FLAG_PATCH_FILE) != 0);
+    TEST_CHECK(libmpq__patch_payload_size(archive, number, &size) == 0);
+    TEST_CHECK((uint64_t)size == expected_size);
+    TEST_CHECK(libmpq__file_size_unpacked(archive, number, &target_size) == 0);
+    TEST_CHECK(target_size != size);
+    TEST_CHECK(
+        libmpq__patch_payload_read(archive, number, NULL, payload, size - 1, &transferred) ==
+        LIBMPQ_ERROR_SIZE
+    );
+    TEST_CHECK(transferred == 0);
+    TEST_CHECK(
+        libmpq__patch_payload_read(
+            archive, number, "overview.txt", payload, sizeof(payload), &transferred
+        ) == 0
+    );
+    TEST_CHECK(transferred == size && memcmp(payload, expected[version - 1], expected_size) == 0);
+    TEST_CHECK(memcmp(payload, "PTCH", 4) == 0);
+    TEST_CHECK(
+        libmpq__patch_payload_read(archive, number, NULL, NULL, size, &transferred) ==
+        LIBMPQ_ERROR_SIZE
+    );
+    TEST_CHECK(transferred == 0);
+    TEST_CHECK(libmpq__patch_payload_size(archive, number, NULL) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(
+        libmpq__patch_payload_read(archive, number, NULL, payload, size, NULL) == LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(libmpq__patch_payload_size(archive, UINT32_MAX, &size) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(size == 0);
+    TEST_CHECK(
+        libmpq__patch_payload_read(
+            archive, UINT32_MAX, NULL, payload, sizeof(payload), &transferred
+        ) == LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(transferred == 0);
+    TEST_CHECK(libmpq__file_number(archive, "patch-only.txt", &number) == 0);
+    TEST_CHECK(libmpq__patch_payload_size(archive, number, &size) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(
+        libmpq__patch_payload_read(archive, number, NULL, payload, sizeof(payload), &transferred) ==
+        LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(transferred == 0);
+    TEST_CHECK(libmpq__file_number(archive, "pkware.txt", &number) == 0);
+    TEST_CHECK(libmpq__file_flags(archive, number, &flags) == 0);
+    TEST_CHECK((flags & LIBMPQ_FILE_FLAG_DELETE_MARKER) != 0);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+
+    /* A digest mismatch must fail public reads without escaping decoded bytes. */
+    {
+        FILE *file = fopen(path, "rb");
+        int result;
+        int close_status;
+
+        TEST_CHECK(file != NULL);
+        result = test_patch_fixture_integrity(file, path, (uint64_t)member_offset);
+        close_status = fclose(file);
+        TEST_CHECK(result == 0 && close_status == 0);
+    }
+    return 0;
+}
+
+/* Validate the committed v3 patch through public metadata and decoded PTCH APIs. */
+static int
+test_v3_patch_fixture(void)
+{
+    const char *path = FIXTURE_DIR "/mpq-v3-features-patch.mpq";
+    static const char *const names[] = { "overview.txt", "zlib.txt", "encrypted-compress.txt" };
+    mpq_archive_s *archive = NULL;
+    uint8_t *wire = NULL;
+    size_t wire_size;
+    libmpq__off_t overview_offset;
+    uint32_t number;
+    uint32_t flags;
+    TEST_CHECK(test_read_path(path, &wire, &wire_size) == 0);
+    TEST_CHECK(wire_size == 1611 && crc32(0, wire, (uInt)wire_size) == 0x7bea88dau);
+    TEST_CHECK(
+        wire_size >= 68 && libmpq__load_le32(wire + 4) == 0x44 && libmpq__load_le16(wire + 12) == 2
+    );
+    TEST_CHECK(libmpq__load_le64(wire + 44) == wire_size);
+    free(wire);
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_3 && archive->files == 7);
+    TEST_CHECK(
+        archive->mpq_het.header.entry_count == 7 && archive->mpq_bet.header.entry_count == 7
+    );
+    for (size_t i = 0; i < 3; i++) {
+        uint8_t *payload;
+        libmpq__off_t size;
+        libmpq__off_t transferred;
+        libmpq__off_t target;
+        TEST_CHECK(libmpq__file_number(archive, names[i], &number) == 0);
+        {
+            uint32_t hashes[3];
+            uint32_t classic;
+            libmpq__file_hash(names[i], &hashes[0], &hashes[1], &hashes[2]);
+            TEST_CHECK(
+                libmpq__file_number_from_hash(archive, hashes[0], hashes[1], hashes[2], &classic) ==
+                    0 &&
+                classic == number
+            );
+        }
+        TEST_CHECK(
+            libmpq__file_flags(archive, number, &flags) == 0 &&
+            (flags & LIBMPQ_FILE_FLAG_PATCH_FILE) != 0
+        );
+        TEST_CHECK(
+            libmpq__patch_payload_size(archive, number, &size) == 0 && size >= 68 && size <= 4096
+        );
+        TEST_CHECK(libmpq__file_size_unpacked(archive, number, &target) == 0 && target != size);
+        payload = malloc((size_t)size);
+        TEST_CHECK(payload != NULL);
+        TEST_CHECK(
+            libmpq__patch_payload_read(
+                archive, number, names[i], payload, size - 1, &transferred
+            ) == LIBMPQ_ERROR_SIZE &&
+            transferred == 0
+        );
+        TEST_CHECK(
+            libmpq__patch_payload_read(archive, number, names[i], payload, size, &transferred) ==
+                0 &&
+            transferred == size
+        );
+        TEST_CHECK(
+            memcmp(payload, "PTCH", 4) == 0 &&
+            memcmp(payload + 64, i == 1 ? "BSD0" : "COPY", 4) == 0
+        );
+        if (i == 0) {
+            static const uint8_t expected[] = "Version three patch\n";
+            TEST_CHECK(size == 68 + sizeof(expected) - 1 && target == sizeof(expected) - 1);
+            TEST_CHECK(memcmp(payload + 68, expected, sizeof(expected) - 1) == 0);
+            TEST_CHECK(libmpq__file_offset(archive, number, &overview_offset) == 0);
+        }
+        if (i == 2)
+            TEST_CHECK(
+                (flags &
+                 (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY)) ==
+                (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY)
+            );
+        if (i != 0) {
+            libmpq__off_t packed;
+            TEST_CHECK(
+                libmpq__file_size_packed(archive, number, &packed) == 0 && packed < size + 28
+            );
+        }
+        free(payload);
+    }
+    TEST_CHECK(libmpq__file_number(archive, "zero.bin", &number) == 0);
+    TEST_CHECK(
+        libmpq__file_flags(archive, number, &flags) == 0 &&
+        (flags & LIBMPQ_FILE_FLAG_DELETE_MARKER) != 0
+    );
+    TEST_CHECK(libmpq__file_number(archive, "folder/reference.bin", &number) == 0);
+    TEST_CHECK(
+        libmpq__file_flags(archive, number, &flags) == 0 &&
+        (flags & LIBMPQ_FILE_FLAG_PATCH_FILE) == 0
+    );
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    {
+        FILE *file = fopen(path, "rb");
+        int result;
+        int close_status;
+        TEST_CHECK(file != NULL);
+        result = test_patch_fixture_integrity(file, path, (uint64_t)overview_offset);
+        close_status = fclose(file);
+        TEST_CHECK(result == 0 && close_status == 0);
+    }
+    return 0;
+}
+
+/* Generate the same small v4 feature set through the public plain/MPQE writers. */
+static int
+build_v4_fixture(const char *path, int mpqe)
+{
+    static const uint8_t auth[] = "LIBMPQ-MPQE-TEST-AUTH-CODE-00001";
+    static const char *const names[] = { "overview.txt", "large.bin", "folder/sector.txt",
+                                         "remove.txt", "empty.bin" };
+    mpq_archive_create_options_s create = { LIBMPQ_ARCHIVE_VERSION_4, 16, 4096,
+                                            LIBMPQ_ARCHIVE_CREATE_LISTFILE,
+                                            LIBMPQ_ATTRIBUTE_CRC32 | LIBMPQ_ATTRIBUTE_MD5 |
+                                                LIBMPQ_ATTRIBUTE_FILETIME };
+    mpq_archive_s *writer = NULL;
+    uint8_t large[16421];
+    uint8_t sector[8192];
+    const uint8_t *payloads[] = { (const uint8_t *)"Synthetic MPQ v4 overview.\n", large, sector,
+                                  (const uint8_t *)"Delete this synthetic member.\n", NULL };
+    const size_t sizes[] = { 27, sizeof(large), sizeof(sector), 30, 0 };
+    for (size_t i = 0; i < sizeof(large); ++i)
+        large[i] = (uint8_t)(i * 37 + 11);
+    for (size_t i = 0; i < sizeof(sector); ++i)
+        sector[i] = (uint8_t)('A' + i % 23);
+    if (mpqe)
+        TEST_CHECK(
+            libmpq__archive_create_mpqe(&writer, path, auth, sizeof(auth) - 1, &create) == 0
+        );
+    else
+        TEST_CHECK(libmpq__archive_create(&writer, path, &create) == 0);
+    for (size_t i = 0; i < 5; ++i) {
+        mpq_writer_s *file = NULL;
+        mpq_file_options_s storage = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
+        if (i == 1)
+            storage.flags = LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY;
+        if (i == 2) {
+            storage.flags = LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_ENCRYPTED |
+                            LIBMPQ_FILE_FLAG_SECTOR_CRC;
+            storage.compression_first = storage.compression_next = LIBMPQ_COMPRESSION_ZLIB;
+        }
+        TEST_CHECK(
+            libmpq__writer_begin(writer, names[i], (libmpq__off_t)sizes[i], &storage, &file) == 0
+        );
+        TEST_CHECK(
+            libmpq__writer_timestamp(file, UINT64_C(132537600000000000) + i * 10000000) == 0
+        );
+        if (sizes[i] != 0)
+            TEST_CHECK(libmpq__writer_write(file, payloads[i], (libmpq__off_t)sizes[i]) == 0);
+        TEST_CHECK(libmpq__writer_finish(file) == 0);
+    }
+    TEST_CHECK(libmpq__archive_close(writer) == 0);
+    return 0;
+}
+
+/* Reproduce committed v4 bytes before checking contents, metadata and raw integrity. */
+static int
+test_v4_fixture(const char *path, int mpqe)
+{
+    static const uint8_t auth[] = "LIBMPQ-MPQE-TEST-AUTH-CODE-00001";
+    static const char *const names[] = { "overview.txt", "large.bin", "folder/sector.txt",
+                                         "remove.txt", "empty.bin" };
+    const size_t sizes[] = { 27, 16421, 8192, 30, 0 };
+    mpq_archive_s *archive = NULL;
+    uint32_t files;
+
+    {
+        char generated_path[512];
+        uint8_t *committed = NULL;
+        uint8_t *generated = NULL;
+        size_t committed_size = 0;
+        size_t generated_size = 0;
+        int reproduced;
+
+        TEST_CHECK(
+            test_temp_path(
+                generated_path, sizeof(generated_path), mpqe ? "v4-mpqe-recipe" : "v4-mpq-recipe"
+            ) == 0
+        );
+        reproduced = build_v4_fixture(generated_path, mpqe) == 0 &&
+                     test_read_path(path, &committed, &committed_size) == 0 &&
+                     test_read_path(generated_path, &generated, &generated_size) == 0 &&
+                     committed_size == generated_size &&
+                     memcmp(committed, generated, committed_size) == 0;
+        free(committed);
+        free(generated);
+        if (remove(generated_path) != 0)
+            reproduced = 0;
+        TEST_CHECK(reproduced);
+    }
+    if (mpqe)
+        TEST_CHECK(libmpq__archive_open_mpqe(&archive, path, 0, auth, sizeof(auth) - 1) == 0);
+    else
+        TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(libmpq__reader_verify_ext_raw_md5(archive, LIBMPQ_HET_SIGNATURE) == 0);
+    TEST_CHECK(libmpq__reader_verify_ext_raw_md5(archive, LIBMPQ_BET_SIGNATURE) == 0);
+    TEST_CHECK(archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4);
+    TEST_CHECK(
+        archive->mpq_header.header_size == 0xd0 && archive->mpq_header_v4.raw_chunk_size == 0x4000
+    );
+    TEST_CHECK(archive->mpq_het.header.entry_count == archive->mpq_bet.header.entry_count);
+    TEST_CHECK(libmpq__archive_files(archive, &files) == 0 && files == 7);
+    for (size_t i = 0; i < 5; ++i) {
+        uint32_t number;
+        uint32_t mismatch = UINT32_MAX;
+        uint8_t *data = NULL;
+        size_t size;
+        mpq_file_attributes_s attributes;
+        mpq_entry_s *entry;
+        TEST_CHECK(libmpq__file_number(archive, names[i], &number) == 0);
+        entry = &archive->mpq_entry[archive->mpq_map[number].entry_index];
+        {
+            uint32_t hashes[3];
+            uint32_t classic;
+            libmpq__file_hash(names[i], &hashes[0], &hashes[1], &hashes[2]);
+            TEST_CHECK(
+                libmpq__file_number_from_hash(archive, hashes[0], hashes[1], hashes[2], &classic) ==
+                0
+            );
+            TEST_CHECK(classic == number);
+        }
+
+        TEST_CHECK(entry->source_mask == (LIBMPQ_ENTRY_SOURCE_CLASSIC | LIBMPQ_ENTRY_SOURCE_BET));
+        TEST_CHECK(entry->classic_source_index == entry->bet_source_index);
+        TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, names[i]) == 0);
+        TEST_CHECK(test_archive_read(archive, number, &data, &size) == 0 && size == sizes[i]);
+        TEST_CHECK(
+            libmpq__file_verify(archive, number, LIBMPQ_VERIFY_ALL, &mismatch) == 0 && mismatch == 0
+        );
+        TEST_CHECK(libmpq__file_attributes(archive, number, &attributes) == 0);
+        TEST_CHECK(attributes.filetime == UINT64_C(132537600000000000) + i * 10000000);
+        if (i == 0)
+            TEST_CHECK(memcmp(data, "Synthetic MPQ v4 overview.\n", size) == 0);
+        if (i == 3)
+            TEST_CHECK(memcmp(data, "Delete this synthetic member.\n", size) == 0);
+        for (size_t j = 0; j < size && (i == 1 || i == 2); ++j)
+            TEST_CHECK(data[j] == (i == 1 ? (uint8_t)(j * 37 + 11) : (uint8_t)('A' + j % 23)));
+        if (i == 1)
+            TEST_CHECK(
+                (entry->flags & (LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY)) ==
+                (LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY)
+            );
+        if (i == 2)
+            TEST_CHECK(
+                (entry->flags & LIBMPQ_FILE_FLAG_SECTOR_CRC) != 0 && entry->packed_size < size
+            );
+        free(data);
+        TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+    }
+    if (mpqe) {
+        uint8_t *plain = NULL;
+        uint8_t *logical;
+        size_t length;
+        TEST_CHECK(test_read_path(FIXTURE_DIR "/mpq-v4-features.mpq", &plain, &length) == 0);
+        logical = malloc(length);
+        TEST_CHECK(logical != NULL);
+        TEST_CHECK(libmpq__source_read_at(archive->source, 0, logical, length) == 0);
+        TEST_CHECK(memcmp(plain, logical, length) == 0);
+        free(logical);
+        free(plain);
+    }
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    return 0;
+}
+
+/* Transactions operate on a fixture copy and preserve its bytes on abort. */
+static int
+test_v4_fixture_update(void)
+{
+    const char *path = "fixture-v4-update.mpq";
+    uint8_t *original = NULL;
+    uint8_t *actual = NULL;
+    size_t original_size;
+    size_t actual_size;
+    FILE *file;
+    mpq_update_s *update = NULL;
+    mpq_archive_s *archive = NULL;
+    uint32_t number;
+    uint32_t mismatch;
+    TEST_CHECK(test_read_path(FIXTURE_DIR "/mpq-v4-features.mpq", &original, &original_size) == 0);
+    file = fopen(path, "wb");
+    TEST_CHECK(file != NULL);
+    TEST_CHECK(fwrite(original, 1, original_size, file) == original_size && fclose(file) == 0);
+    TEST_CHECK(libmpq__update_begin(&update, path) == 0);
+    TEST_CHECK(libmpq__update_remove(update, "large.bin") == 0);
+    TEST_CHECK(libmpq__update_abort(update) == 0);
+    TEST_CHECK(test_read_path(path, &actual, &actual_size) == 0);
+    TEST_CHECK(actual_size == original_size && memcmp(actual, original, original_size) == 0);
+    free(actual);
+    free(original);
+    TEST_CHECK(libmpq__update_begin(&update, path) == 0);
+    TEST_CHECK(
+        libmpq__update_replace_data(
+            update, "overview.txt", (const uint8_t *)"updated\n", 8, NULL
+        ) == 0
+    );
+    TEST_CHECK(
+        libmpq__update_add_data(update, "added.txt", (const uint8_t *)"added\n", 6, NULL) == 0
+    );
+    TEST_CHECK(libmpq__update_remove(update, "remove.txt") == 0);
+    TEST_CHECK(libmpq__update_rename(update, "empty.bin", "renamed.bin") == 0);
+    TEST_CHECK(libmpq__update_commit(update) == 0);
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(
+        archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4 &&
+        archive->mpq_header_v4.raw_chunk_size == 0x4000
+    );
+    TEST_CHECK(libmpq__reader_verify_ext_raw_md5(archive, LIBMPQ_HET_SIGNATURE) == 0);
+    TEST_CHECK(libmpq__reader_verify_ext_raw_md5(archive, LIBMPQ_BET_SIGNATURE) == 0);
+    TEST_CHECK(libmpq__file_number(archive, "large.bin", &number) == 0);
+    TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, "large.bin") == 0);
+    TEST_CHECK(
+        libmpq__file_verify(archive, number, LIBMPQ_VERIFY_ALL, &mismatch) == 0 && mismatch == 0
+    );
+    TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+    TEST_CHECK(libmpq__file_number(archive, "remove.txt", &number) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__file_number(archive, "renamed.bin", &number) == 0);
+    TEST_CHECK(libmpq__file_number(archive, "overview.txt", &number) == 0);
+    actual = NULL;
+    TEST_CHECK(test_archive_read(archive, number, &actual, &actual_size) == 0);
+    TEST_CHECK(actual_size == 8 && memcmp(actual, "updated\n", 8) == 0);
+    free(actual);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
 /* Verify both deterministic fixture formats against the embedded manifest. */
 int
 main(int argc, char **argv)
 {
     char path[512];
     size_t i;
+
+    if (argc == 3 &&
+        (strcmp(argv[1], "--v4-output") == 0 || strcmp(argv[1], "--v4-mpqe-output") == 0))
+        return build_v4_fixture(argv[2], strcmp(argv[1], "--v4-mpqe-output") == 0);
+
+    if (argc == 3 &&
+        (strcmp(argv[1], "--v3-output") == 0 || strcmp(argv[1], "--v3-only-output") == 0 ||
+         strcmp(argv[1], "--v3-packed-output") == 0)) {
+        TEST_CHECK(
+            build_v3_fixture(
+                argv[2], strcmp(argv[1], "--v3-only-output") != 0,
+                strcmp(argv[1], "--v3-packed-output") == 0
+            ) == 0
+        );
+        return 0;
+    }
 
     for (i = 0; i < 2; ++i) {
         TEST_CHECK(
@@ -614,6 +1427,15 @@ main(int argc, char **argv)
             continue;
         }
         TEST_CHECK(test_fixture(path, (uint32_t)(i + 1), i) == 0);
+        TEST_CHECK(test_patch_fixture((uint32_t)(i + 1)) == 0);
+    }
+    if (argc == 1) {
+        TEST_CHECK(test_v4_fixture(FIXTURE_DIR "/mpq-v4-features.mpq", 0) == 0);
+        TEST_CHECK(test_v4_fixture(FIXTURE_DIR "/mpq-v4-features.mpqe", 1) == 0);
+        TEST_CHECK(test_v4_fixture_update() == 0);
+        TEST_CHECK(test_v3_patch_fixture() == 0);
+        TEST_CHECK(test_v3_fixture("fixture-v3-mixed.mpq", 1) == 0);
+        TEST_CHECK(test_v3_fixture("fixture-v3-bet.mpq", 0) == 0);
     }
     return 0;
 }
