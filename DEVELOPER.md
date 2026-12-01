@@ -1451,7 +1451,7 @@ matching JDK. The launcher compiles for Java 22 and exercises both default
 discovery and the explicit override, including positioned-source reads:
 
 ```sh
-bash scripts/test-java.sh sdk /path/to/sdk 0.9.0 x86_64
+bash scripts/test-java.sh sdk /path/to/sdk 0.9.1 x86_64
 ```
 
 Use `aarch64` for an ARM64 SDK. On Windows, run the launcher in Git Bash

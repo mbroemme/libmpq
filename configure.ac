@@ -1,5 +1,5 @@
 # Initialize the Autoconf package metadata.
-AC_INIT([libmpq], [0.9.0], [mbroemme@libmpq.org], [libmpq])
+AC_INIT([libmpq], [0.9.1], [mbroemme@libmpq.org], [libmpq])
 AC_SUBST(LIBMPQ_ABI, [6:0:2])
 
 # Detect the canonical host and target build environments.
