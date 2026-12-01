@@ -24,7 +24,7 @@ MPQ is a proprietary archive format created by Mike O'Brien in 1996. It is
 used by Blizzard games including Diablo, Diablo II, StarCraft, Warcraft II:
 Battle.net Edition, Warcraft III, and World of Warcraft.
 
-libmpq reads, creates, and modifies MPQ v1–v4 archives, including
+libmpq reads, creates, and modifies MPQ v1-v4 archives, including
 HET/BET extended tables, MPQE wrapping, compression, encryption, and
 signatures. Its C API supports transactional add, replace, remove, and rename
 operations and patch archive creation. Internal patch views apply ordered

@@ -138,7 +138,7 @@ KEY adjustments, generated listfile defaults and physical patch defaults remain.
 
 ## Archive creation
 
-Creation supports MPQ v1–v4. `ArchiveCreateOptions.version_` uses
+Creation supports MPQ v1-v4. `ArchiveCreateOptions.version_` uses
 `ARCHIVE_VERSION_*` selectors (0 through 3):
 
 ```d
