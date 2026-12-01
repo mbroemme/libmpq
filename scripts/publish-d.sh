@@ -16,30 +16,74 @@
 # along with this file; if not, see <https://www.gnu.org/licenses/>.
 
 set -euo pipefail
+set +x
 
-# Manual D release publication relies on DUB's tag discovery.
-publish_d_discovery() {
-	set -euo pipefail
-	version="${LIBMPQ_D_VERSION}"
-	page_url="https://code.dlang.org/packages/libmpq"
-	response="$(mktemp)"
-	trap 'rm -f -- "${response}"' EXIT
-	for _ in $(seq 1 40); do
-		if curl --fail --silent --show-error --location "${page_url}" >"${response}" &&
-			grep -Fq -- "/packages/libmpq/${version}\"" "${response}"; then
-			echo "code.dlang.org exposes libmpq version ${version}."
-			return 0
-		fi
-		sleep 60
-	done
-	echo "code.dlang.org did not expose libmpq version ${version} within the allowed time: ${page_url}" >&2
-	return 1
-
+fail() {
+	echo "DUB publication: $*" >&2
+	exit 1
 }
 
-if [[ "$#" -ne 1 || "${1}" != discovery ]]; then
-	echo 'Usage: publish-d.sh discovery' >&2
+if [[ "$#" -ne 1 || "$1" != publish ]]; then
+	echo 'Usage: publish-d.sh publish' >&2
 	exit 2
 fi
-: "${LIBMPQ_D_VERSION:?D version is required}"
-publish_d_discovery
+
+version="${LIBMPQ_D_VERSION:-}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'a stable LIBMPQ_D_VERSION is required'
+if [[ -n "${GITHUB_REF:-}" && "${GITHUB_REF}" != "refs/tags/v${version}" ]]; then
+	fail "release ref must be refs/tags/v${version}"
+fi
+commit="$(git rev-parse -q --verify "refs/tags/v${version}^{commit}")" || fail "release tag v${version} is missing"
+[[ "$(git rev-parse HEAD)" == "$commit" ]] || fail "checkout does not match peeled tag v${version}"
+
+info_url="https://code.dlang.org/api/packages/libmpq/info"
+update_url="https://code.dlang.org/api/packages/libmpq/update"
+response="$(mktemp)"
+trap 'rm -f -- "$response"' EXIT
+
+check_registry() {
+	local status registered
+	if ! status="$(curl --silent --max-redirs 0 --connect-timeout 10 --max-time 30 \
+		--output "$response" --write-out '%{http_code}' "$info_url")"; then
+		fail 'registry info API request failed'
+	fi
+	[[ "$status" == 200 ]] || fail "registry info API returned HTTP ${status}"
+	jq -e '.name == "libmpq" and .repository.kind == "github" and
+		.repository.owner == "mbroemme" and .repository.project == "libmpq" and
+		(.versions | type == "array")' "$response" >/dev/null 2>&1 ||
+		fail 'invalid registry package info'
+	registered="$(jq -r --arg version "$version" \
+		'.versions[] | select(.version == $version) | .commitID // ""' "$response")" ||
+		fail 'invalid registry version data'
+	[[ -n "$registered" ]] || return 1
+	[[ "$registered" == "$commit" ]] || fail "registry version ${version} has commit ${registered}, expected ${commit}"
+	echo "code.dlang.org has libmpq ${version} at ${commit}."
+	return 0
+}
+
+if check_registry; then
+	exit 0
+fi
+
+[[ -n "${DUB_PACKAGE_SECRET:-}" ]] || fail 'DUB_PACKAGE_SECRET is required to refresh an absent version'
+# The upstream endpoint accepts a form field. Keep the secret out of the URL,
+# command arguments, response logs, and redirects.
+if ! status="$(printf '%s' "$DUB_PACKAGE_SECRET" | curl --silent --max-redirs 0 \
+	--connect-timeout 10 --max-time 30 --request POST --data-urlencode 'secret@-' \
+	--output "$response" --write-out '%{http_code}' "$update_url")"; then
+	fail 'registry refresh request failed'
+fi
+[[ "$status" == 200 ]] || fail "registry refresh request returned HTTP ${status}"
+jq -e '. == "Queued package update"' "$response" >/dev/null 2>&1 ||
+	fail 'registry refresh was rejected'
+echo "Registry refresh queued for libmpq ${version}."
+
+for ((attempt = 1; attempt <= 12; attempt++)); do
+	if ((attempt > 1)); then
+		sleep 10
+	fi
+	if check_registry; then
+		exit 0
+	fi
+done
+fail "version ${version} at ${commit} was not discovered after refresh"

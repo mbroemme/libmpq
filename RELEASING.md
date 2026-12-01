@@ -283,10 +283,13 @@ D `validate` may run from a branch or tag and validates the complete D release
 package set: source and the compiler-specific Linux, macOS, and Windows
 packages described above. It performs no registry activity. D `release`
 requires an exact `v*` tag where the tag, native project, and DUB versions
-agree; code.dlang.org independently discovers that tag, and the workflow waits
-until the exact package version appears. It does not upload anything to
-code.dlang.org. Both modes reuse the canonical D package pipeline used by the
-signed GitHub Release.
+agree. DUB discovers versions from repository Git tags. Configure the
+repository secret `DUB_PACKAGE_SECRET` with the package-specific secret from
+code.dlang.org. After package validation, the workflow requests a registry
+refresh if needed, then verifies the exact version and peeled tag commit.
+Publication is idempotent and fails if registration cannot be confirmed.
+The refresh does not upload a locally built D package. Both modes reuse the
+canonical D package pipeline used by the signed GitHub Release.
 
 ## Registry publication dispatch
 

@@ -50,18 +50,19 @@ jobs:
     steps:
       - run: |
           echo 'D package validation completed successfully.'
-          echo 'No registry publication or code.dlang.org discovery check was performed.'
+          echo 'No registry publication or refresh was performed.'
 
-  verify-discovery:
+  publish-registry:
     if: inputs.mode == 'release'
     needs: validate-packages
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Wait for code.dlang.org tag discovery
+      - name: Refresh and verify code.dlang.org registration
         env:
           LIBMPQ_D_VERSION: ${{ needs.validate-packages.outputs.package_version }}
-        run: bash scripts/publish-d.sh discovery
+          DUB_PACKAGE_SECRET: ${{ secrets.DUB_PACKAGE_SECRET }}
+        run: bash scripts/publish-d.sh publish
