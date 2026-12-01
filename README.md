@@ -101,11 +101,10 @@ documentation below for build, test, and library-loading instructions.
 
 ## Building
 
-Use Autotools for release builds on Linux (glibc and musl), macOS (x86_64
-and ARM64), and Windows with MinGW-w64. Use CMake for native Windows builds
-with MSVC (x64 and ARM64). CMake builds with other toolchains are for
-development and validation. Linux release shared libraries use Libtool
-versioning and carry the SONAME `libmpq.so.4`.
+Use Autotools for builds on Linux (glibc and musl), macOS (x86_64
+and ARM64), and Windows with MinGW-w64. CMake is exclusively for native
+Windows builds with Microsoft MSVC (x64 and ARM64). Linux release shared
+libraries use Libtool versioning and carry the SONAME `libmpq.so.4`.
 
 Linux i686 and ARMv7 hard-float source builds use glibc. See the
 [ILP32 qualification and toolchain requirements](DEVELOPER.md#linux-ilp32-qualification).
@@ -233,8 +232,8 @@ archives do not bundle private copies of these codec libraries.
 
 ### Windows
 
-The native C library supports MSVC x64 and ARM64 through CMake. Regular CI
-runs the CTest suite on both architectures. Release packaging also
+The native C library supports Microsoft MSVC x64 and ARM64 through CMake.
+Regular CI runs the CTest suite on both architectures. Release packaging also
 checks installed SDK consumers. Autotools remains the POSIX and MinGW-w64
 build frontend, including native aarch64 via MSYS2 CLANGARM64.
 

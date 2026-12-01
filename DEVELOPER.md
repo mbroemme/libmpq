@@ -22,9 +22,8 @@ neutral `(0,0)`, without fallback. Storage options remain independent and
 must match the selected identity on replacement.
 
 Autotools uses Libtool `6:0:2` and retains the published v0.8.1 function ABI
-and public layouts. A Linux CMake development build produces an unversioned
-`libmpq.so`. See the [build policy](README.md#building) for the versioned
-Linux release configuration.
+and public layouts. CMake is exclusively for native Windows builds with
+Microsoft MSVC. Linux, macOS and MinGW-w64 use Autotools.
 
 ## Getting started
 

@@ -52,9 +52,9 @@ build_c_source() (
 	temporary="$(mktemp -d)"
 	trap 'rm -rf "${temporary}"' EXIT
 	tar -xzf "dist/libmpq-${RELEASE_VERSION}.tar.gz" -C "${temporary}"
-	cmake -S "${temporary}/libmpq-${RELEASE_VERSION}" -B "${temporary}/build" \
-		-DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
-	cmake --build "${temporary}/build" --parallel
+	cd "${temporary}/libmpq-${RELEASE_VERSION}"
+	./configure --prefix="${temporary}/install"
+	make -j2
 )
 
 # Assemble an installed Linux C SDK
