@@ -153,6 +153,17 @@ install(FILES include/libmpq/mpq.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libmpq
 )
 
+# Install the official branding assets in the documentation directory.
+install(FILES
+    branding/LICENSE
+    branding/README.md
+    branding/libmpq-logo-dark.png
+    branding/libmpq-logo-dark.webp
+    branding/libmpq-logo.png
+    branding/libmpq-logo.webp
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}/branding"
+)
+
 # Keep CMake installs aligned with the section-3 API manuals shipped by Autotools.
 file(GLOB man3_pages CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/man3/*.3")
 install(FILES ${man3_pages}

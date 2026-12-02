@@ -1241,6 +1241,11 @@ compiler; see the
 [release package summary](RELEASING.md#release-package-summary) for the
 complete download list.
 
+The official PNG and WebP logos are installed under
+`share/doc/libmpq/branding/` in every native C SDK. Their CC-BY-4.0
+artwork license is separate from the libmpq source license. Language runtime
+packages do not include these images.
+
 #### Linux
 
 Linux SDKs are available as individual relocatable x86_64 and aarch64 release

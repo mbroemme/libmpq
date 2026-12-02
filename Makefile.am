@@ -1,9 +1,10 @@
 # Subdirectories that are built and installed.
 SUBDIRS = \
-	include/libmpq \
-	src \
+	branding \
 	docs/man1 \
 	docs/man3 \
+	include/libmpq \
+	src \
 	tests
 
 # Add fuzzing targets only for explicit fuzzing configurations.
@@ -13,13 +14,14 @@ endif
 
 # Subdirectories included in source distributions.
 DIST_SUBDIRS = \
-	include/libmpq \
-	src \
+	bindings \
+	branding \
 	docs/man1 \
 	docs/man3 \
-	tests \
 	fuzz \
-	bindings
+	include/libmpq \
+	src \
+	tests
 
 # Install the libmpq runtime configuration script.
 bin_SCRIPTS = libmpq-config

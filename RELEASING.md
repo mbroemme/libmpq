@@ -49,6 +49,13 @@ includes `SHA256SUMS` covering every archive, its detached signature
 
 ## Native package creation
 
+The official branding assets are included in source distributions and
+installed under the standard documentation directory. Native C SDKs
+include them at `share/doc/libmpq/branding/`.
+
+The PNG and WebP logos are licensed separately under CC-BY-4.0. Language
+runtime packages do not include branding assets.
+
 ### Linux
 
 The release set includes the four native Linux glibc and musl SDK archives

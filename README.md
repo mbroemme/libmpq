@@ -393,3 +393,8 @@ or later. See [COPYING.LESSER](COPYING.LESSER) for the library license and
 [COPYING](COPYING) for the corresponding GNU GPL license text. The
 relicensing history and approval record are available in
 [RELICENSING.md](RELICENSING.md).
+
+The official PNG and WebP logos are documented in
+[branding/README.md](branding/README.md). Their artwork is licensed
+separately under [CC-BY-4.0](branding/LICENSE); the libmpq source license
+is unchanged.

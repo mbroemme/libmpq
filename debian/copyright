@@ -19,5 +19,12 @@ License:
     (at your option) any later version.
 
 
+Branding artwork (branding/libmpq-logo*.png, branding/libmpq-logo*.webp):
+
+    Attribution: libmpq logo, libmpq project.
+    License: CC-BY-4.0.
+    License text: https://creativecommons.org/licenses/by/4.0/legalcode
+    This license applies only to the branding artwork, not the source code.
+
 The Debian packaging is (C) 2008-2026, Georg Lukas <georg@op-co.de> and
 is licensed under the LGPL-2.1-or-later, see `/usr/share/common-licenses/LGPL-2.1'.
