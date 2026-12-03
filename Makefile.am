@@ -14,7 +14,9 @@ endif
 
 # Subdirectories included in source distributions.
 DIST_SUBDIRS = \
-	bindings \
+	bindings/d \
+	bindings/java \
+	bindings/python \
 	branding \
 	docs/man1 \
 	docs/man3 \

@@ -100,7 +100,6 @@ AC_CONFIG_FILES([
 	Makefile
 	include/libmpq/Makefile
 	src/Makefile
-	bindings/Makefile
 	bindings/d/Makefile
 	bindings/java/Makefile
 	bindings/python/Makefile
