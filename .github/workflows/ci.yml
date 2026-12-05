@@ -920,7 +920,12 @@ jobs:
             ./configure CC=clang --prefix=/usr/local
             gmake -j"$(sysctl -n hw.ncpu)" V=1
             ldd src/.libs/libmpq.so
-            gmake -j2 check || { cat tests/test-suite.log; exit 1; }
+            gmake -j2 check || {
+              if [ -f tests/test-suite.log ]; then
+                cat tests/test-suite.log
+              fi
+              exit 1
+            }
             stage=$(mktemp -d)
             gmake DESTDIR="${stage}" install
             gmake DESTDIR="${stage}" uninstall
