@@ -17,7 +17,9 @@
  *  along with this file; if not, see <https://www.gnu.org/licenses/>.
  */
 
+#ifndef _WIN32
 #define _XOPEN_SOURCE 700
+#endif
 
 #include "mpq-api.h"
 #include "mpq-attributes.h"
