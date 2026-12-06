@@ -81,8 +81,8 @@ for staging and publication details.
 The native library requires a C compiler and development headers and libraries
 for zlib, bzip2, and lzma. Build tools depend on the platform:
 
-* Linux and other Unix systems: a C99-capable compiler, GNU Autoconf,
-  Automake, and Libtool.
+* Linux and BSD: a C99-capable compiler, GNU Autoconf, Automake, Libtool,
+  and GNU Make on BSD.
 * macOS: Xcode or the standalone Command Line Tools for Xcode, providing
   Apple Clang, the Apple linker, make, and the macOS SDK. Git checkouts also
   require GNU Autoconf, Automake, and GNU Libtool; the CI-tested setup obtains
@@ -101,10 +101,11 @@ documentation below for build, test, and library-loading instructions.
 
 ## Building
 
-Use Autotools for builds on Linux (glibc and musl), macOS (x86_64
-and ARM64), and Windows with MinGW-w64. CMake is exclusively for native
-Windows builds with Microsoft MSVC (x64 and ARM64). Linux release shared
-libraries use Libtool versioning and carry the SONAME `libmpq.so.4`.
+Use Autotools for builds on Linux (glibc and musl), FreeBSD, OpenBSD,
+NetBSD, macOS (x86_64 and ARM64), and Windows with MinGW-w64. CMake is
+exclusively for native Windows builds with Microsoft MSVC (x64 and ARM64).
+Linux release shared libraries use Libtool versioning and carry the SONAME
+`libmpq.so.4`.
 
 Linux i686 and ARMv7 hard-float source builds use glibc. See the
 [ILP32 qualification and toolchain requirements](DEVELOPER.md#linux-ilp32-qualification).
@@ -121,6 +122,9 @@ bindings are built and installed separately with their native package managers.
 make &&
 make install
 ```
+
+On FreeBSD, OpenBSD and NetBSD, use GNU Make (`gmake`) instead of `make`
+in these commands.
 
 Use `./configure --prefix=DIR` to select a different installation prefix. Use
 `./configure --help` to list the available configuration options. C99 is the
@@ -167,6 +171,38 @@ Install the base build tools and required libraries with:
 ```sh
 sudo pacman -S --needed base-devel autoconf automake libtool \
   zlib bzip2 xz
+```
+
+#### FreeBSD
+
+Install the Autotools packages and GNU Make with appropriate administrative
+privileges. The compiler and compression libraries are in the base system:
+
+```sh
+pkg install autoconf automake libtool gmake
+```
+
+#### OpenBSD
+
+Install Autotools, GNU Make, bzip2 and xz with appropriate administrative
+privileges. Select the installed Autotools versions and package search paths:
+
+```sh
+pkg_add autoconf%2.72 automake%1.19 libtool gmake bzip2 xz
+export AUTOCONF_VERSION=2.72
+export AUTOMAKE_VERSION=1.19
+export CPPFLAGS="-I/usr/local/include ${CPPFLAGS:-}"
+export LDFLAGS="-L/usr/local/lib ${LDFLAGS:-}"
+```
+
+#### NetBSD
+
+Install Autotools and GNU Make with appropriate administrative privileges.
+The compiler and compression libraries are in the base system:
+
+```sh
+pkg_add autoconf automake libtool-base gmake
+export PATH="/usr/pkg/bin:${PATH}"
 ```
 
 ### macOS (Apple toolchain with Autotools)
@@ -325,6 +361,9 @@ SDK includes public headers, a shared library, platform-appropriate import
 libraries or development metadata, licenses, and documentation. The macOS SDKs
 are relocatable, architecture-specific `.tar.gz` development archives, not
 application installers.
+
+BSD platforms are supported through source builds; BSD binary SDKs are not
+published.
 
 Linux and macOS SDKs use their relevant system runtime and codec dependencies.
 Windows SDK ZIPs bundle the required non-system runtime DLLs under `bin/`;

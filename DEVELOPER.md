@@ -23,7 +23,8 @@ must match the selected identity on replacement.
 
 Autotools uses Libtool `6:0:2` and retains the published v0.8.1 function ABI
 and public layouts. CMake is exclusively for native Windows builds with
-Microsoft MSVC. Linux, macOS and MinGW-w64 use Autotools.
+Microsoft MSVC. Linux, FreeBSD, OpenBSD, NetBSD, macOS and MinGW-w64
+use Autotools.
 
 ## Getting started
 
@@ -310,6 +311,9 @@ focused fault scenarios too. Output identifies reached allocation sites, and
 huge-input tests veto allocations before allocating. Caller ownership, realloc
 failure and recovery assertions are retained in the focused driver. Test-only
 archives, headers and replacement objects are never installed.
+
+Some `fopencookie` stdio fault cases in `test-writer` are guarded by
+`__GLIBC__` and do not run on BSD. The native test executable still runs.
 
 Archive creation accepts only `LIBMPQ_ARCHIVE_CREATE_LISTFILE` and
 `LIBMPQ_ARCHIVE_CREATE_COMPRESSION_EXTENDED`. Ordinary member writes accept
@@ -1097,6 +1101,14 @@ suite with GCC on Linux x86-64, ARM64, i686, ARMv7 armhf and big-endian s390x,
 with MSVC shared builds on Windows x64 and ARM64, and with Apple Clang on
 macOS x86-64 and ARM64. A separate Linux x86-64 Clang run enables ASan, UBSan
 and leak checks.
+
+Independent FreeBSD, OpenBSD and NetBSD x86-64 jobs run after lint. Each
+uses Autotools, builds and tests as an unprivileged user, runs the complete
+existing native C suite, and checks staged installation and uninstallation.
+The jobs provide source-level portability coverage. They do not run language
+binding suites or build BSD binary SDKs. See
+[BSD qualification](#bsd-qualification) for the tested configurations.
+
 The scheduled fuzz workflow runs the instrumented fuzz targets daily.
 The CI workflow has no manual validation matrix. Publishing a mutable GitHub
 Release through the website triggers artifact validation, including the shared
@@ -1230,6 +1242,21 @@ the workflow selects a target sysroot and runs `make check` with explicit
 QEMU through Automake's `LOG_COMPILER`. Both strict GCC jobs check the
 installed headers, static archive, ELF32 metadata and shared-library
 exports. Native 32-bit SDKs are built from source.
+
+### BSD qualification
+
+Native source builds are qualified on FreeBSD 15.1 x86-64 with base-system
+Clang, OpenBSD 8.0 x86-64 with base-system Clang, and NetBSD 11.1 x86-64
+with base-system GCC. These are tested configurations, not minimum supported
+operating system releases.
+
+Each target uses Autotools and GNU Make. FreeBSD and NetBSD use base-system
+zlib, bzip2 and liblzma; OpenBSD uses base-system zlib and packaged bzip2
+and xz. Native builds and the complete existing C regression suite run as
+an unprivileged user. OpenBSD uses a disk-backed workspace under `/home`;
+NetBSD uses one under `/var/tmp`. Staged installation and uninstallation
+also pass. The BSD CI jobs provide source portability coverage; no BSD
+binary SDKs are published.
 
 ## SDK integration and language bindings
 
