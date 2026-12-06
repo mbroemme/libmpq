@@ -1663,10 +1663,8 @@ writer_mpqe_transform(
 
     if (input == NULL || (output == NULL && sink == NULL) || key == NULL)
         return LIBMPQ_ERROR_EXIST;
-    if (fflush(input) != 0)
-        return LIBMPQ_ERROR_WRITE;
     if (libmpq__file_seek(input, 0, SEEK_SET) < 0)
-        return LIBMPQ_ERROR_SEEK;
+        return ferror(input) ? LIBMPQ_ERROR_WRITE : LIBMPQ_ERROR_SEEK;
     while ((read = fread(buffer, 1, capacity, input)) != 0) {
         size_t tail = read % LIBMPQ_MPQE_CHUNK_SIZE;
 
