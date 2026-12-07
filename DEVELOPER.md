@@ -312,8 +312,10 @@ huge-input tests veto allocations before allocating. Caller ownership, realloc
 failure and recovery assertions are retained in the focused driver. Test-only
 archives, headers and replacement objects are never installed.
 
-Some `fopencookie` stdio fault cases in `test-writer` are guarded by
-`__GLIBC__` and do not run on BSD. The native test executable still runs.
+The `test-writer` stdio fault cases use `fopencookie` on Linux and `funopen`
+on FreeBSD, OpenBSD, NetBSD and macOS. Native execution is qualified on
+Linux glibc and musl and on all three BSDs. macOS has compile-only coverage.
+Windows runs the portable writer tests without a custom stdio stream.
 
 Archive creation accepts only `LIBMPQ_ARCHIVE_CREATE_LISTFILE` and
 `LIBMPQ_ARCHIVE_CREATE_COMPRESSION_EXTENDED`. Ordinary member writes accept
