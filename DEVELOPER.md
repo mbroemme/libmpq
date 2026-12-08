@@ -23,8 +23,8 @@ must match the selected identity on replacement.
 
 Autotools uses Libtool `6:0:2` and retains the published v0.8.1 function ABI
 and public layouts. CMake is exclusively for native Windows builds with
-Microsoft MSVC. Linux, FreeBSD, OpenBSD, NetBSD, macOS and MinGW-w64
-use Autotools.
+Microsoft MSVC. Linux, FreeBSD, OpenBSD, NetBSD, OmniOS, Oracle Solaris,
+macOS and MinGW-w64 use Autotools.
 
 ## Getting started
 
@@ -314,8 +314,12 @@ archives, headers and replacement objects are never installed.
 
 The `test-writer` stdio fault cases use `fopencookie` on Linux and `funopen`
 on FreeBSD, OpenBSD, NetBSD and macOS. Native execution is qualified on
-Linux glibc and musl and on all three BSDs. macOS has compile-only coverage.
-Windows runs the portable writer tests without a custom stdio stream.
+Linux glibc and musl and on all three BSDs. Both macOS CI jobs run
+`test-writer` natively.
+
+On Windows, OmniOS and Oracle Solaris, `test-writer` runs the portable
+scenarios but omits the 16 custom stream fault calls. No suitable public
+`fopencookie` or `funopen` interface has been established on these platforms.
 
 Archive creation accepts only `LIBMPQ_ARCHIVE_CREATE_LISTFILE` and
 `LIBMPQ_ARCHIVE_CREATE_COMPRESSION_EXTENDED`. Ordinary member writes accept
@@ -1111,6 +1115,11 @@ The jobs provide source-level portability coverage. They do not run language
 binding suites or build BSD binary SDKs. See
 [BSD qualification](#bsd-qualification) for the tested configurations.
 
+The `native-omnios` and `native-solaris` jobs run independently after lint.
+They cover native source builds without running binding suites or producing
+binary SDKs. See
+[Solaris and illumos qualification](#solaris-and-illumos-qualification).
+
 The scheduled fuzz workflow runs the instrumented fuzz targets daily.
 The CI workflow has no manual validation matrix. Publishing a mutable GitHub
 Release through the website triggers artifact validation, including the shared
@@ -1259,6 +1268,21 @@ an unprivileged user. OpenBSD uses a disk-backed workspace under `/home`;
 NetBSD uses one under `/var/tmp`. Staged installation and uninstallation
 also pass. The BSD CI jobs provide source portability coverage; no BSD
 binary SDKs are published.
+
+### Solaris and illumos qualification
+
+Hosted CI passed on both x86-64 LP64 configurations with GCC 14.2.0 and
+GNU Make 4.4.1. These are tested configurations, not minimum versions.
+
+- OmniOS r151054 LTS uses Autoconf 2.72, Automake 1.17, GNU Libtool 2.5.4
+  and the native illumos linker.
+- Oracle Solaris 11.4 CBE uses Autoconf 2.71, Automake 1.16.3, GNU Libtool
+  2.4.6 and Solaris Link Editors 5.11-1.3322.
+
+Both jobs prefer native utilities in `/usr/bin` over `/usr/gnu/bin`.
+An unprivileged user builds with Autotools in a disk-backed ZFS workspace
+under `/var/tmp`, runs the complete native C regression suite and checks
+staged installation and uninstallation.
 
 ## SDK integration and language bindings
 

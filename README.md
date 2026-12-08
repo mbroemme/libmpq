@@ -83,6 +83,7 @@ for zlib, bzip2, and lzma. Build tools depend on the platform:
 
 * Linux and BSD: a C99-capable compiler, GNU Autoconf, Automake, Libtool,
   and GNU Make on BSD.
+* OmniOS and Oracle Solaris: GCC, GNU Autoconf, Automake, Libtool, and GNU Make.
 * macOS: Xcode or the standalone Command Line Tools for Xcode, providing
   Apple Clang, the Apple linker, make, and the macOS SDK. Git checkouts also
   require GNU Autoconf, Automake, and GNU Libtool; the CI-tested setup obtains
@@ -102,8 +103,9 @@ documentation below for build, test, and library-loading instructions.
 ## Building
 
 Use Autotools for builds on Linux (glibc and musl), FreeBSD, OpenBSD,
-NetBSD, macOS (x86_64 and ARM64), and Windows with MinGW-w64. CMake is
-exclusively for native Windows builds with Microsoft MSVC (x64 and ARM64).
+NetBSD, OmniOS (illumos), Oracle Solaris, macOS (x86_64 and ARM64), and
+Windows with MinGW-w64. CMake is exclusively for native Windows builds
+with Microsoft MSVC (x64 and ARM64).
 Linux release shared libraries use Libtool versioning and carry the SONAME
 `libmpq.so.4`.
 
@@ -123,8 +125,8 @@ make &&
 make install
 ```
 
-On FreeBSD, OpenBSD and NetBSD, use GNU Make (`gmake`) instead of `make`
-in these commands.
+On FreeBSD, OpenBSD, NetBSD, OmniOS and Oracle Solaris, use GNU Make
+(`gmake`) instead of `make` in these commands.
 
 Use `./configure --prefix=DIR` to select a different installation prefix. Use
 `./configure --help` to list the available configuration options. C99 is the
@@ -204,6 +206,37 @@ The compiler and compression libraries are in the base system:
 pkg_add autoconf automake libtool-base gmake
 export PATH="/usr/pkg/bin:${PATH}"
 ```
+
+#### OmniOS
+
+Install GCC, system headers, compression libraries, Autotools and GNU Make
+with appropriate administrative privileges. Prefer native utilities in the
+build shell:
+
+```sh
+pkg install developer/gcc14 system/header \
+    library/zlib compress/bzip2 compress/xz
+pkg install developer/build/autoconf developer/build/automake \
+    developer/build/libtool developer/build/gnu-make
+export PATH="/usr/bin:/usr/gnu/bin:${PATH}"
+```
+
+#### Oracle Solaris
+
+Install GCC, system headers, compression libraries, Autotools and GNU Make
+with appropriate administrative privileges. Prefer native utilities in the
+build shell:
+
+```sh
+pkg install developer/gcc-14 system/header \
+    library/zlib compress/bzip2 compress/xz
+pkg install developer/build/autoconf developer/build/automake \
+    developer/build/libtool developer/build/gnu-make
+export PATH="/usr/bin:/usr/gnu/bin:${PATH}"
+```
+
+The OmniOS and Oracle Solaris CI images already provide GCC and the
+development files for zlib, bzip2 and liblzma (XZ).
 
 ### macOS (Apple toolchain with Autotools)
 
@@ -362,8 +395,8 @@ libraries or development metadata, licenses, and documentation. The macOS SDKs
 are relocatable, architecture-specific `.tar.gz` development archives, not
 application installers.
 
-BSD platforms are supported through source builds; BSD binary SDKs are not
-published.
+BSD platforms, OmniOS and Oracle Solaris are supported through source
+builds. No binary SDKs are published for BSD, illumos or Oracle Solaris.
 
 Linux and macOS SDKs use their relevant system runtime and codec dependencies.
 Windows SDK ZIPs bundle the required non-system runtime DLLs under `bin/`;
