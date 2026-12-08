@@ -1097,7 +1097,9 @@ jobs:
             gmake --version
             sh autogen.sh
             ./configure CC=gcc
-            gmake -j"$(getconf NPROCESSORS_ONLN)" V=1
+            jobs=$(getconf NPROCESSORS_ONLN)
+            test "${jobs}" -gt 0
+            gmake -j"${jobs}" V=1
             file src/.libs/libmpq.so
             ldd src/.libs/libmpq.so
             gmake -j2 check || {
