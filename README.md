@@ -15,8 +15,12 @@ LGPL-2.1-or-later](https://img.shields.io/badge/license-LGPL--2.1--or--later-blu
 [![GitHub
 downloads](https://img.shields.io/github/downloads/mbroemme/libmpq/total?style=flat&label=downloads&cacheSeconds=21600)](https://github.com/mbroemme/libmpq/releases)
 
-A portable C library for creating, reading, decrypting, decompressing, and
-extracting files from MoPaQ (MPQ) archives.
+A portable, open-source C library for reading, creating, modifying, and
+extracting Blizzard MPQ (MoPaQ) archives.
+
+libmpq supports MPQ v1-v4, MPQE wrapping, compression, encryption,
+decryption, archive signatures, and transactional modifications. It provides
+a native C API and language bindings across multiple platforms.
 
 ## Overview
 
@@ -30,6 +34,9 @@ signatures. Its C API supports transactional add, replace, remove, and rename
 operations and patch archive creation. Internal patch views apply ordered
 multi-layer patch chains. Python, Java, and D bindings expose the public C
 API.
+
+[mpq-tools](https://github.com/mbroemme/mpq-tools) provides command-line
+utilities for working with MPQ archives using libmpq.
 
 ## Features
 
@@ -387,7 +394,8 @@ available through `man 3 libmpq`.
 
 ## Native C SDK packages
 
-Individual release downloads provide prebuilt native C SDKs for Linux glibc
+Prebuilt native C SDKs are available from
+[GitHub Releases](https://github.com/mbroemme/libmpq/releases) for Linux glibc
 and musl (both x86_64 and aarch64), macOS arm64 and x86_64, Windows MSVC x64
 and ARM64, and Windows MinGW-w64 x86_64 and aarch64 (MSYS2 CLANGARM64). Each
 SDK includes public headers, a shared library, platform-appropriate import
@@ -409,9 +417,12 @@ libmpq consumer preprocessor define is required. See the
 
 Optional language bindings are distributed through their native ecosystems:
 
-* [Python](bindings/python/README.md): Python 3.11+ ctypes bindings on PyPI.
-* [D](bindings/d/README.md): high-level wrappers and native declarations on DUB.
-* [Java](bindings/java/README.md): JDK 22+ FFM bindings on Maven Central.
+* [Python](bindings/python/README.md): Python 3.11+ ctypes bindings on
+  [PyPI](https://pypi.org/project/libmpq/).
+* [D](bindings/d/README.md): high-level wrappers and native declarations on
+  [DUB](https://code.dlang.org/packages/libmpq).
+* [Java](bindings/java/README.md): JDK 22+ FFM bindings on
+  [Maven Central](https://central.sonatype.com/artifact/org.libmpq/libmpq-java).
 
 Autotools does not install the bindings. See each binding's README for usage
 and installation, or the [developer guide](DEVELOPER.md#binding-development)
