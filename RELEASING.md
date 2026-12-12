@@ -49,6 +49,13 @@ includes `SHA256SUMS` covering every archive, its detached signature
 
 ## Native package creation
 
+The official branding assets are included in source distributions and
+installed under the standard documentation directory. Native C SDKs
+include them at `share/doc/libmpq/branding/`.
+
+The PNG and WebP logos are licensed separately under CC-BY-4.0. Language
+runtime packages do not include branding assets.
+
 ### Linux
 
 The release set includes the four native Linux glibc and musl SDK archives
@@ -74,10 +81,10 @@ extraction location. macOS packages do not bundle system codec libraries.
 
 ### Windows MSVC and MinGW-w64
 
-MSVC x64 and ARM64 use CMake; MinGW x86_64 and aarch64 use Autotools with
-MINGW64 and CLANGARM64 respectively. Windows SDKs contain shared libraries
-only, with `bin/mpq.dll` as the runtime DLL for both toolchains. MSVC includes
-the Release PDB when available. Bash packaging helpers
+Microsoft MSVC x64 and ARM64 use CMake; MinGW x86_64 and aarch64 use
+Autotools with MINGW64 and CLANGARM64 respectively. Windows SDKs contain
+shared libraries only, with `bin/mpq.dll` as the runtime DLL for both
+toolchains. MSVC includes the Release PDB when available. Bash packaging helpers
 inspect PE imports recursively with `dumpbin` or `objdump`. Non-system DLLs
 are bundled from the selected toolchain. Their licenses are copied using vcpkg
 ownership metadata or MSYS2 `pacman` package records. Windows packaging checks
@@ -211,9 +218,9 @@ with an external consumer before uploading it.
 ## Release validation
 
 Source packaging runs `make dist-gzip` and `make dist-bzip2` separately to
-produce gzip and bzip2 archives. It builds the production library with CMake
-from an extracted source archive with native test targets disabled. Ordinary
-CI runs `make distcheck` in its native Linux ARM64 job. Native SDKs follow the
+produce gzip and bzip2 archives. It builds the production library with
+Autotools from an extracted source archive. Ordinary CI runs `make distcheck`
+in its native Linux ARM64 job. Native SDKs follow the
 [platform build policy](README.md#building).
 
 ## Source release publication
@@ -283,10 +290,13 @@ D `validate` may run from a branch or tag and validates the complete D release
 package set: source and the compiler-specific Linux, macOS, and Windows
 packages described above. It performs no registry activity. D `release`
 requires an exact `v*` tag where the tag, native project, and DUB versions
-agree; code.dlang.org independently discovers that tag, and the workflow waits
-until the exact package version appears. It does not upload anything to
-code.dlang.org. Both modes reuse the canonical D package pipeline used by the
-signed GitHub Release.
+agree. DUB discovers versions from repository Git tags. Configure the
+repository secret `DUB_PACKAGE_SECRET` with the package-specific secret from
+code.dlang.org. After package validation, the workflow requests a registry
+refresh if needed, then verifies the exact version and peeled tag commit.
+Publication is idempotent and fails if registration cannot be confirmed.
+The refresh does not upload a locally built D package. Both modes reuse the
+canonical D package pipeline used by the signed GitHub Release.
 
 ## Registry publication dispatch
 

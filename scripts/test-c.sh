@@ -18,6 +18,24 @@
 # Moved platform operations retain their existing shell idioms and isolated scopes.
 set -euo pipefail
 
+readonly branding_assets=(
+	LICENSE
+	README.md
+	libmpq-logo-dark.png
+	libmpq-logo-dark.webp
+	libmpq-logo.png
+	libmpq-logo.webp
+)
+
+test_c_branding_sdk() {
+	local source="$1" sdk="$2" asset
+	local directory="${sdk}/share/doc/libmpq/branding"
+
+	for asset in "${branding_assets[@]}"; do
+		cmp "${source}/branding/${asset}" "${directory}/${asset}"
+	done
+}
+
 # Validate a Linux C SDK and installed consumer
 # The extracted Linux SDK consumer uses a local cleanup trap.
 # shellcheck disable=SC2030,SC2155,SC2329
@@ -136,6 +154,7 @@ test_c_linux() (
 			exit 1
 		fi
 	done
+	test_c_branding_sdk "${project_root}" "${sdk_root}"
 
 	if [[ "$(buildinfo_value libmpq_version)" != "${expected_version}" ]] ||
 		[[ "$(buildinfo_value architecture)" != "${expected_architecture}" ]] ||
@@ -435,6 +454,7 @@ test_c_macos() (
 				exit 1
 			fi
 		done
+		test_c_branding_sdk "${project_root}" "${sdk_root}"
 
 		if [[ "$(buildinfo_value libmpq_version)" != "${expected_version}" ]] ||
 			[[ "$(buildinfo_value architecture)" != "${architecture}" ]] ||
@@ -706,7 +726,11 @@ EOF
 
 	reset_stage() {
 		rm -rf "${stage}"
-		mkdir -p "${stage}/bin" "${stage}/lib/pkgconfig" "${stage}/include/libmpq"
+		mkdir -p "${stage}/bin" "${stage}/lib/pkgconfig" "${stage}/include/libmpq" \
+			"${stage}/share/doc/libmpq/branding"
+		for asset in "${branding_assets[@]}"; do
+			cp "${project}/branding/${asset}" "${stage}/share/doc/libmpq/branding/"
+		done
 		touch "${stage}/include/libmpq/mpq.h" "${stage}/lib/${library}"
 		printf 'CODEC.DLL\nKERNEL32.dll\napi-ms-win-crt-runtime-l1-1-0.dll\n' >"${stage}/bin/mpq.dll"
 		printf 'prefix=/usr\n' >"${stage}/lib/pkgconfig/libmpq.pc"
@@ -768,9 +792,10 @@ EOF
 		grep -q 'PE architecture mismatch' "${temporary}/failure.log"
 		reset_stage
 		bash "${project}/scripts/build-c.sh" windows prepare "${options[@]}"
-		for document in README.md DEVELOPER.md RELEASING.md MPQ.md; do
+		for document in DEVELOPER.md RELEASING.md MPQ.md; do
 			cmp "${project}/${document}" "${stage}/${document}"
 		done
+		test_c_branding_sdk "${project}" "${stage}"
 		[[ -f "${stage}/bin/Codec.DLL" && -f "${stage}/bin/helper.dll" ]]
 		[[ ! -e "${stage}/bin/KERNEL32.DLL" && ! -e "${stage}/runtime-dependencies.json" ]]
 		if [[ "${toolchain}" == msvc ]]; then
@@ -784,8 +809,13 @@ EOF
 		grep -q 'PE architecture mismatch' "${temporary}/failure.log"
 		bash "${project}/scripts/build-c.sh" windows archive "${options[@]}" >"${temporary}/zip.log"
 		unzip -t "${output}" >/dev/null
-		for document in README.md DEVELOPER.md RELEASING.md MPQ.md; do
+		for document in DEVELOPER.md RELEASING.md MPQ.md; do
 			unzip -p "${output}" "${stage##*/}/${document}" | cmp "${project}/${document}" -
+		done
+		unzip -p "${output}" "${stage##*/}/README.md" | cmp "${stage}/README.md" -
+		for asset in "${branding_assets[@]}"; do
+			unzip -p "${output}" "${stage##*/}/share/doc/libmpq/branding/${asset}" | \
+				cmp "${project}/branding/${asset}" -
 		done
 		expect_failure bash "${project}/scripts/build-c.sh" windows archive "${options[@]}"
 		grep -q 'Refusing to overwrite' "${temporary}/failure.log"

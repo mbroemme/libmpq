@@ -454,9 +454,9 @@ stream_finish(mpq_writer_s *writer)
             : block_offset >> 32 > UINT16_MAX)
         return LIBMPQ_ERROR_SIZE;
 
-    /* Restore the append position after rewriting the table at the file start. */
+    /* Restoring the append position can flush buffered output. */
     if (libmpq__writer_output_seek(archive, (writer->payload_offset + total), SEEK_SET) < 0)
-        return LIBMPQ_ERROR_SEEK;
+        return archive->fp != NULL && ferror(archive->fp) ? LIBMPQ_ERROR_WRITE : LIBMPQ_ERROR_SEEK;
 
     result = writer_raw_md5(archive, block_offset, total + writer->prefix_size);
     if (result != 0)
@@ -1663,10 +1663,8 @@ writer_mpqe_transform(
 
     if (input == NULL || (output == NULL && sink == NULL) || key == NULL)
         return LIBMPQ_ERROR_EXIST;
-    if (fflush(input) != 0)
-        return LIBMPQ_ERROR_WRITE;
     if (libmpq__file_seek(input, 0, SEEK_SET) < 0)
-        return LIBMPQ_ERROR_SEEK;
+        return ferror(input) ? LIBMPQ_ERROR_WRITE : LIBMPQ_ERROR_SEEK;
     while ((read = fread(buffer, 1, capacity, input)) != 0) {
         size_t tail = read % LIBMPQ_MPQE_CHUNK_SIZE;
 

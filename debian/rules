@@ -98,7 +98,7 @@ binary-arch: build install
 	dh_installman
 	dh_link
 	dh_strip --dbg-package=libmpq0-dbg
-	dh_compress
+	dh_compress -Xbranding/
 	dh_fixperms
 #	dh_perl
 	dh_makeshlibs
