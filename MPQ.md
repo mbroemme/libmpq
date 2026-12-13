@@ -1092,7 +1092,7 @@ creation still requires memory for reserved tables and can fail with an
 allocation error. Completed HET/BET tables must also fit the separate 1 MiB
 limit, so this ceiling is not a promise of that many writable files.
 
-Creation, transactional updates and patch writing support MPQ v1–v4,
+Creation, transactional updates and patch writing support MPQ v1-v4,
 including MPQE output. Compressed classic-table writing remains unsupported.
 Ordinary creation in v3 and v4 emits mixed HET/BET and classic tables.
 Transactions with incomplete names preserve the source table representations:

@@ -2,14 +2,13 @@
 # Keep the release version synchronized with AC_INIT in configure.ac;
 # it is independent of the Libtool ABI version.
 cmake_minimum_required(VERSION 3.21)
-project(libmpq VERSION 0.9.0 LANGUAGES C)
+project(libmpq VERSION 0.9.1 LANGUAGES C)
 
 # Native Windows/MSVC frontend. Autotools is canonical for Unix and MinGW-w64.
-if(NOT MSVC)
-    message(WARNING
-        "CMake with a non-MSVC toolchain is for development and validation. "
-        "Use Autotools for Linux, macOS, and MinGW-w64 release builds, "
-        "including versioned Linux shared libraries."
+if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    message(FATAL_ERROR
+        "CMake requires MSVC. "
+        "Use Autotools for Unix and MinGW-w64 builds."
     )
 endif()
 
@@ -105,12 +104,8 @@ set(codec_libraries
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
-if(MSVC)
-    add_compile_options(/utf-8)
-    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
-else()
-    add_compile_definitions(_FILE_OFFSET_BITS=64 _POSIX_C_SOURCE=200809L)
-endif()
+add_compile_options(/utf-8)
+add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 
 # Tests reuse these production objects to reach hidden helpers without exporting
 # private APIs or compiling a second implementation with test-only definitions.
@@ -134,21 +129,18 @@ set_target_properties(mpq PROPERTIES
     C_VISIBILITY_PRESET hidden
 )
 target_link_libraries(mpq PRIVATE ${codec_libraries})
-if(WIN32)
+# Secure random filenames and owner-only temporary-file security descriptors.
+target_link_libraries(mpq-core PUBLIC bcrypt advapi32)
+target_link_libraries(mpq PRIVATE bcrypt advapi32)
 
-    # Secure random filenames and owner-only temporary-file security descriptors.
-    target_link_libraries(mpq-core PUBLIC bcrypt advapi32)
-    target_link_libraries(mpq PRIVATE bcrypt advapi32)
-
-    # Link the DLL as mpq.dll while retaining the development library name.
-    set_target_properties(mpq PROPERTIES
-        RUNTIME_OUTPUT_NAME mpq
-        ARCHIVE_OUTPUT_NAME libmpq
-        PDB_NAME libmpq
-        PREFIX ""
-        IMPORT_PREFIX ""
-    )
-endif()
+# Link the DLL as mpq.dll while retaining the development library name.
+set_target_properties(mpq PROPERTIES
+    RUNTIME_OUTPUT_NAME mpq
+    ARCHIVE_OUTPUT_NAME libmpq
+    PDB_NAME libmpq
+    PREFIX ""
+    IMPORT_PREFIX ""
+)
 
 # Install only the public header; private filesystem/codec headers stay internal.
 include(GNUInstallDirs)
@@ -161,6 +153,17 @@ install(FILES include/libmpq/mpq.h
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/libmpq
 )
 
+# Install the official branding assets in the documentation directory.
+install(FILES
+    branding/LICENSE
+    branding/README.md
+    branding/libmpq-logo-dark.png
+    branding/libmpq-logo-dark.webp
+    branding/libmpq-logo.png
+    branding/libmpq-logo.webp
+    DESTINATION "${CMAKE_INSTALL_DOCDIR}/branding"
+)
+
 # Keep CMake installs aligned with the section-3 API manuals shipped by Autotools.
 file(GLOB man3_pages CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/docs/man3/*.3")
 install(FILES ${man3_pages}
@@ -168,7 +171,7 @@ install(FILES ${man3_pages}
 )
 
 # Release builds may provide debugging symbols without requiring them to exist.
-if(MSVC AND BUILD_SHARED_LIBS)
+if(BUILD_SHARED_LIBS)
     install(FILES "$<TARGET_PDB_FILE:mpq>"
         DESTINATION ${CMAKE_INSTALL_BINDIR}
         OPTIONAL
@@ -232,11 +235,7 @@ if(BUILD_TESTING)
     set_target_properties(mpq-fault-alloc PROPERTIES C_VISIBILITY_PRESET hidden)
 
     set(alloc_header "${CMAKE_CURRENT_SOURCE_DIR}/tests/test-mpq-helper.h")
-    if(MSVC)
-        target_compile_options(mpq-fault-alloc PRIVATE "/FI${alloc_header}")
-    else()
-        target_compile_options(mpq-fault-alloc PRIVATE -include "${alloc_header}")
-    endif()
+    target_compile_options(mpq-fault-alloc PRIVATE "/FI${alloc_header}")
 
     # Compile plain API wrappers so calls resolve to the replacements in this
     # executable. Linking the shared library would use its ordinary wrappers
@@ -250,9 +249,7 @@ if(BUILD_TESTING)
     target_include_directories(test-writer-alloc PRIVATE include src tests)
     target_compile_definitions(test-writer-alloc PRIVATE VERSION="${PROJECT_VERSION}")
     target_link_libraries(test-writer-alloc PRIVATE mpq-fault-base ${codec_libraries})
-    if(WIN32)
-        target_link_libraries(test-writer-alloc PRIVATE bcrypt advapi32)
-    endif()
+    target_link_libraries(test-writer-alloc PRIVATE bcrypt advapi32)
 
     set(alloc_work_dir "${CMAKE_CURRENT_BINARY_DIR}/test-work/writer-alloc")
     file(MAKE_DIRECTORY "${alloc_work_dir}")

@@ -1,5 +1,5 @@
 # Initialize the Autoconf package metadata.
-AC_INIT([libmpq], [0.9.0], [mbroemme@libmpq.org], [libmpq])
+AC_INIT([libmpq], [0.9.1], [mbroemme@libmpq.org], [libmpq])
 AC_SUBST(LIBMPQ_ABI, [6:0:2])
 
 # Detect the canonical host and target build environments.
@@ -100,10 +100,10 @@ AC_CONFIG_FILES([
 	Makefile
 	include/libmpq/Makefile
 	src/Makefile
-	bindings/Makefile
 	bindings/d/Makefile
 	bindings/java/Makefile
 	bindings/python/Makefile
+	branding/Makefile
 	docs/man1/Makefile
 	docs/man3/Makefile
 	tests/Makefile

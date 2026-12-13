@@ -74,6 +74,19 @@ if git grep -nI '[[:blank:]]$' -- .; then
 	exit 1
 fi
 
+printf 'Checking documentation punctuation...\n'
+punctuation_error=0
+if git grep -nI -e $'\u2013' -e $'\u2014' -- '*.md' 'docs/man[0-9]/*.[0-9]'; then
+	punctuation_error=1
+fi
+if git grep -nF -e '\(en' -e '\(em' -- 'docs/man[0-9]/*.[0-9]'; then
+	punctuation_error=1
+fi
+if ((punctuation_error)); then
+	printf 'Documentation uses an en dash or em dash.\n' >&2
+	exit 1
+fi
+
 printf 'Checking private native filename namespace...\n'
 for source in src/*.c src/*.h; do
 	if [[ "$(basename -- "${source}")" != mpq-* ]]; then

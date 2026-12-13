@@ -17,7 +17,9 @@
  *  along with this file; if not, see <https://www.gnu.org/licenses/>.
  */
 
-#define _POSIX_C_SOURCE 200809L
+#ifndef _WIN32
+#define _XOPEN_SOURCE 700
+#endif
 
 #include "mpq-api.h"
 #include "mpq-attributes.h"

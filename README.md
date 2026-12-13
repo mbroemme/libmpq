@@ -15,8 +15,12 @@ LGPL-2.1-or-later](https://img.shields.io/badge/license-LGPL--2.1--or--later-blu
 [![GitHub
 downloads](https://img.shields.io/github/downloads/mbroemme/libmpq/total?style=flat&label=downloads&cacheSeconds=21600)](https://github.com/mbroemme/libmpq/releases)
 
-A portable C library for creating, reading, decrypting, decompressing, and
-extracting files from MoPaQ (MPQ) archives.
+A portable, open-source C library for reading, creating, modifying, and
+extracting Blizzard MPQ (MoPaQ) archives.
+
+libmpq supports MPQ v1-v4, MPQE wrapping, compression, encryption,
+decryption, archive signatures, and transactional modifications. It provides
+a native C API and language bindings across multiple platforms.
 
 ## Overview
 
@@ -24,12 +28,15 @@ MPQ is a proprietary archive format created by Mike O'Brien in 1996. It is
 used by Blizzard games including Diablo, Diablo II, StarCraft, Warcraft II:
 Battle.net Edition, Warcraft III, and World of Warcraft.
 
-libmpq reads, creates, and modifies MPQ v1–v4 archives, including
+libmpq reads, creates, and modifies MPQ v1-v4 archives, including
 HET/BET extended tables, MPQE wrapping, compression, encryption, and
 signatures. Its C API supports transactional add, replace, remove, and rename
 operations and patch archive creation. Internal patch views apply ordered
 multi-layer patch chains. Python, Java, and D bindings expose the public C
 API.
+
+[mpq-tools](https://github.com/mbroemme/mpq-tools) provides command-line
+utilities for working with MPQ archives using libmpq.
 
 ## Features
 
@@ -81,8 +88,9 @@ for staging and publication details.
 The native library requires a C compiler and development headers and libraries
 for zlib, bzip2, and lzma. Build tools depend on the platform:
 
-* Linux and other Unix systems: a C99-capable compiler, GNU Autoconf,
-  Automake, and Libtool.
+* Linux and BSD: a C99-capable compiler, GNU Autoconf, Automake, Libtool,
+  and GNU Make on BSD.
+* OmniOS and Oracle Solaris: GCC, GNU Autoconf, Automake, Libtool, and GNU Make.
 * macOS: Xcode or the standalone Command Line Tools for Xcode, providing
   Apple Clang, the Apple linker, make, and the macOS SDK. Git checkouts also
   require GNU Autoconf, Automake, and GNU Libtool; the CI-tested setup obtains
@@ -101,11 +109,12 @@ documentation below for build, test, and library-loading instructions.
 
 ## Building
 
-Use Autotools for release builds on Linux (glibc and musl), macOS (x86_64
-and ARM64), and Windows with MinGW-w64. Use CMake for native Windows builds
-with MSVC (x64 and ARM64). CMake builds with other toolchains are for
-development and validation. Linux release shared libraries use Libtool
-versioning and carry the SONAME `libmpq.so.4`.
+Use Autotools for builds on Linux (glibc and musl), FreeBSD, OpenBSD,
+NetBSD, OmniOS (illumos), Oracle Solaris, macOS (x86_64 and ARM64), and
+Windows with MinGW-w64. CMake is exclusively for native Windows builds
+with Microsoft MSVC (x64 and ARM64).
+Linux release shared libraries use Libtool versioning and carry the SONAME
+`libmpq.so.4`.
 
 Linux i686 and ARMv7 hard-float source builds use glibc. See the
 [ILP32 qualification and toolchain requirements](DEVELOPER.md#linux-ilp32-qualification).
@@ -122,6 +131,9 @@ bindings are built and installed separately with their native package managers.
 make &&
 make install
 ```
+
+On FreeBSD, OpenBSD, NetBSD, OmniOS and Oracle Solaris, use GNU Make
+(`gmake`) instead of `make` in these commands.
 
 Use `./configure --prefix=DIR` to select a different installation prefix. Use
 `./configure --help` to list the available configuration options. C99 is the
@@ -169,6 +181,69 @@ Install the base build tools and required libraries with:
 sudo pacman -S --needed base-devel autoconf automake libtool \
   zlib bzip2 xz
 ```
+
+#### FreeBSD
+
+Install the Autotools packages and GNU Make with appropriate administrative
+privileges. The compiler and compression libraries are in the base system:
+
+```sh
+pkg install autoconf automake libtool gmake
+```
+
+#### OpenBSD
+
+Install Autotools, GNU Make, bzip2 and xz with appropriate administrative
+privileges. Select the installed Autotools versions and package search paths:
+
+```sh
+pkg_add autoconf%2.72 automake%1.19 libtool gmake bzip2 xz
+export AUTOCONF_VERSION=2.72
+export AUTOMAKE_VERSION=1.19
+export CPPFLAGS="-I/usr/local/include ${CPPFLAGS:-}"
+export LDFLAGS="-L/usr/local/lib ${LDFLAGS:-}"
+```
+
+#### NetBSD
+
+Install Autotools and GNU Make with appropriate administrative privileges.
+The compiler and compression libraries are in the base system:
+
+```sh
+pkg_add autoconf automake libtool-base gmake
+export PATH="/usr/pkg/bin:${PATH}"
+```
+
+#### OmniOS
+
+Install GCC, system headers, compression libraries, Autotools and GNU Make
+with appropriate administrative privileges. Prefer native utilities in the
+build shell:
+
+```sh
+pkg install developer/gcc14 system/header \
+    library/zlib compress/bzip2 compress/xz
+pkg install developer/build/autoconf developer/build/automake \
+    developer/build/libtool developer/build/gnu-make
+export PATH="/usr/bin:/usr/gnu/bin:${PATH}"
+```
+
+#### Oracle Solaris
+
+Install GCC, system headers, compression libraries, Autotools and GNU Make
+with appropriate administrative privileges. Prefer native utilities in the
+build shell:
+
+```sh
+pkg install developer/gcc-14 system/header \
+    library/zlib compress/bzip2 compress/xz
+pkg install developer/build/autoconf developer/build/automake \
+    developer/build/libtool developer/build/gnu-make
+export PATH="/usr/bin:/usr/gnu/bin:${PATH}"
+```
+
+The OmniOS and Oracle Solaris CI images already provide GCC and the
+development files for zlib, bzip2 and liblzma (XZ).
 
 ### macOS (Apple toolchain with Autotools)
 
@@ -233,8 +308,8 @@ archives do not bundle private copies of these codec libraries.
 
 ### Windows
 
-The native C library supports MSVC x64 and ARM64 through CMake. Regular CI
-runs the CTest suite on both architectures. Release packaging also
+The native C library supports Microsoft MSVC x64 and ARM64 through CMake.
+Regular CI runs the CTest suite on both architectures. Release packaging also
 checks installed SDK consumers. Autotools remains the POSIX and MinGW-w64
 build frontend, including native aarch64 via MSYS2 CLANGARM64.
 
@@ -319,13 +394,17 @@ available through `man 3 libmpq`.
 
 ## Native C SDK packages
 
-Individual release downloads provide prebuilt native C SDKs for Linux glibc
+Prebuilt native C SDKs are available from
+[GitHub Releases](https://github.com/mbroemme/libmpq/releases) for Linux glibc
 and musl (both x86_64 and aarch64), macOS arm64 and x86_64, Windows MSVC x64
 and ARM64, and Windows MinGW-w64 x86_64 and aarch64 (MSYS2 CLANGARM64). Each
 SDK includes public headers, a shared library, platform-appropriate import
 libraries or development metadata, licenses, and documentation. The macOS SDKs
 are relocatable, architecture-specific `.tar.gz` development archives, not
 application installers.
+
+BSD platforms, OmniOS and Oracle Solaris are supported through source
+builds. No binary SDKs are published for BSD, illumos or Oracle Solaris.
 
 Linux and macOS SDKs use their relevant system runtime and codec dependencies.
 Windows SDK ZIPs bundle the required non-system runtime DLLs under `bin/`;
@@ -338,9 +417,12 @@ libmpq consumer preprocessor define is required. See the
 
 Optional language bindings are distributed through their native ecosystems:
 
-* [Python](bindings/python/README.md): Python 3.11+ ctypes bindings on PyPI.
-* [D](bindings/d/README.md): high-level wrappers and native declarations on DUB.
-* [Java](bindings/java/README.md): JDK 22+ FFM bindings on Maven Central.
+* [Python](bindings/python/README.md): Python 3.11+ ctypes bindings on
+  [PyPI](https://pypi.org/project/libmpq/).
+* [D](bindings/d/README.md): high-level wrappers and native declarations on
+  [DUB](https://code.dlang.org/packages/libmpq).
+* [Java](bindings/java/README.md): JDK 22+ FFM bindings on
+  [Maven Central](https://central.sonatype.com/artifact/org.libmpq/libmpq-java).
 
 Autotools does not install the bindings. See each binding's README for usage
 and installation, or the [developer guide](DEVELOPER.md#binding-development)
@@ -394,3 +476,8 @@ or later. See [COPYING.LESSER](COPYING.LESSER) for the library license and
 [COPYING](COPYING) for the corresponding GNU GPL license text. The
 relicensing history and approval record are available in
 [RELICENSING.md](RELICENSING.md).
+
+The official PNG and WebP logos are documented in
+[branding/README.md](branding/README.md). Their artwork is licensed
+separately under [CC-BY-4.0](branding/LICENSE); the libmpq source license
+is unchanged.

@@ -18,6 +18,15 @@
 # Moved platform operations retain their existing shell idioms and isolated scopes.
 set -euo pipefail
 
+readonly branding_assets=(
+	LICENSE
+	README.md
+	libmpq-logo-dark.png
+	libmpq-logo-dark.webp
+	libmpq-logo.png
+	libmpq-logo.webp
+)
+
 # Return the exact project version for the C source package job.
 build_c_validate_tag() {
 	local tag version autoconf_version cmake_version
@@ -46,16 +55,32 @@ build_c_source() (
 	mkdir -p dist
 	mv "libmpq-${RELEASE_VERSION}.tar.gz" "libmpq-${RELEASE_VERSION}.tar.bz2" dist/
 	for archive in dist/*.tar.*; do
-		tar -tf "${archive}" | grep -Fx "libmpq-${RELEASE_VERSION}/CMakeLists.txt"
-		tar -tf "${archive}" | grep -Fx "libmpq-${RELEASE_VERSION}/configure"
+		listing="$(tar -tf "${archive}")"
+		grep -Fx "libmpq-${RELEASE_VERSION}/CMakeLists.txt" <<<"${listing}"
+		grep -Fx "libmpq-${RELEASE_VERSION}/configure" <<<"${listing}"
+		for asset in Makefile.am Makefile.in "${branding_assets[@]}"; do
+			grep -Fx "libmpq-${RELEASE_VERSION}/branding/${asset}" <<<"${listing}"
+		done
 	done
 	temporary="$(mktemp -d)"
 	trap 'rm -rf "${temporary}"' EXIT
 	tar -xzf "dist/libmpq-${RELEASE_VERSION}.tar.gz" -C "${temporary}"
-	cmake -S "${temporary}/libmpq-${RELEASE_VERSION}" -B "${temporary}/build" \
-		-DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
-	cmake --build "${temporary}/build" --parallel
+	cd "${temporary}/libmpq-${RELEASE_VERSION}"
+	./configure --prefix="${temporary}/install"
+	make -j2
 )
+
+# Adjust branding paths in the staged SDK README.
+build_c_stage_branding() {
+	local stage="$1"
+
+	sed \
+		-e 's|srcset="branding/|srcset="share/doc/libmpq/branding/|g' \
+		-e 's|src="branding/|src="share/doc/libmpq/branding/|g' \
+		-e 's|](branding/|](share/doc/libmpq/branding/|g' \
+		"${stage}/README.md" >"${stage}/README.md.branding"
+	mv "${stage}/README.md.branding" "${stage}/README.md"
+}
 
 # Assemble an installed Linux C SDK
 # Literal pkg-config paths and trap cleanup belong to this Linux package operation.
@@ -141,6 +166,7 @@ build_c_linux() (
 		fi
 	done
 	cp README.md DEVELOPER.md RELEASING.md MPQ.md COPYING COPYING.LESSER "${package_dir}/"
+	build_c_stage_branding "${package_dir}"
 
 	readonly package_config="${package_dir}/bin/libmpq-config"
 	if [[ ! -f "${package_config}" ]]; then
@@ -269,6 +295,7 @@ build_c_macos() (
 		fi
 	done
 	cp README.md DEVELOPER.md RELEASING.md MPQ.md COPYING COPYING.LESSER "${package_dir}/"
+	build_c_stage_branding "${package_dir}"
 
 	readonly package_config="${package_dir}/bin/libmpq-config"
 	if [[ ! -f "${package_config}" ]]; then
@@ -553,6 +580,7 @@ build_c_windows() (
 		cp "${source}/README.md" "${source}/DEVELOPER.md" \
 			"${source}/RELEASING.md" "${source}/MPQ.md" \
 			"${source}/COPYING" "${source}/COPYING.LESSER" "${stage}/"
+		build_c_stage_branding "${stage}"
 		if [[ "${toolchain}" == mingw ]]; then
 			pc="${stage}/lib/pkgconfig/libmpq.pc"
 			config="${stage}/bin/libmpq-config"

@@ -17,7 +17,7 @@
  *  along with this file; if not, see <https://www.gnu.org/licenses/>.
  */
 
-/* GNU stream cookies provide local write-error injection, never production hooks. */
+/* Custom stdio streams provide test-only I/O faults. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
 #endif
@@ -46,8 +46,45 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#ifdef __GLIBC__
+#if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+                         defined(__NetBSD__) || defined(__APPLE__))
+#include <errno.h>
 #include <sys/types.h>
+#endif
+
+#if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+                         defined(__NetBSD__) || defined(__APPLE__))
+
+/* Select native callback types without wrapping the fault state. */
+#ifdef __linux__
+typedef size_t writer_io_size_t;
+typedef ssize_t writer_io_result_t;
+#ifdef __GLIBC__
+typedef off64_t writer_seek_offset_t;
+#else
+typedef off_t writer_seek_offset_t;
+#endif
+typedef writer_seek_offset_t *writer_seek_arg_t;
+typedef int writer_seek_result_t;
+#define WRITER_SEEK_POSITION(offset) (offset)
+#define WRITER_SEEK_SUCCESS(offset) 0
+#define WRITER_FAULT_STREAM(context, readfn, writefn, seekfn, closefn) \
+    fopencookie(context, "w+b", ((cookie_io_functions_t){ readfn, writefn, seekfn, closefn }))
+#else
+typedef int writer_io_size_t;
+typedef int writer_io_result_t;
+#ifdef __APPLE__
+typedef fpos_t writer_seek_offset_t;
+#else
+typedef off_t writer_seek_offset_t;
+#endif
+typedef writer_seek_offset_t writer_seek_arg_t;
+typedef writer_seek_offset_t writer_seek_result_t;
+#define WRITER_SEEK_POSITION(offset) (&(offset))
+#define WRITER_SEEK_SUCCESS(offset) (offset)
+#define WRITER_FAULT_STREAM(context, readfn, writefn, seekfn, closefn) \
+    funopen(context, readfn, writefn, seekfn, closefn)
+#endif
 #endif
 
 typedef struct
@@ -1038,7 +1075,8 @@ test_writer_displaced_duplicate(void)
     return 0;
 }
 
-#ifdef __GLIBC__
+#if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+                         defined(__NetBSD__) || defined(__APPLE__))
 typedef struct
 {
     uint64_t position;
@@ -1048,8 +1086,8 @@ typedef struct
 } writer_signature_io_s;
 
 /* Virtual storage checks wide signing positions without hashing a 4 GiB hole. */
-static ssize_t
-writer_signature_read(void *context, char *output, size_t size)
+static writer_io_result_t
+writer_signature_read(void *context, char *output, writer_io_size_t size)
 {
     writer_signature_io_s *io = context;
     (void)output;
@@ -1057,29 +1095,40 @@ writer_signature_read(void *context, char *output, size_t size)
     return 0;
 }
 
-static ssize_t
-writer_signature_write(void *context, const char *input, size_t size)
+static writer_io_result_t
+writer_signature_write(void *context, const char *input, writer_io_size_t size)
 {
     writer_signature_io_s *io = context;
     (void)input;
-    if (size > (uint64_t)INT64_MAX - io->position)
+    if (size > (uint64_t)INT64_MAX - io->position) {
+#ifdef __linux__
         return 0;
+#else
+        errno = EIO;
+        return -1;
+#endif
+    }
     io->position += size;
     if (io->position > io->size)
         io->size = io->position;
-    return (ssize_t)size;
+    return (writer_io_result_t)size;
 }
 
-static int
-writer_signature_seek(void *context, off64_t *offset, int origin)
+static writer_seek_result_t
+writer_signature_seek(void *context, writer_seek_arg_t offset, int origin)
 {
     writer_signature_io_s *io = context;
-    off64_t base = origin == SEEK_SET ? 0 : (off64_t)(origin == SEEK_END ? io->size : io->position);
-    if (*offset < -base || *offset > INT64_MAX - base)
+    writer_seek_offset_t *position = WRITER_SEEK_POSITION(offset);
+    writer_seek_offset_t base =
+        origin == SEEK_SET ? 0
+                           : (writer_seek_offset_t)(origin == SEEK_END ? io->size : io->position);
+    if (*position < -base || *position > INT64_MAX - base) {
+        errno = EIO;
         return -1;
-    *offset += base;
-    io->position = (uint64_t)*offset;
-    return 0;
+    }
+    *position += base;
+    io->position = (uint64_t)*position;
+    return WRITER_SEEK_SUCCESS(offset);
 }
 
 static int
@@ -1092,15 +1141,16 @@ writer_signature_close(void *context)
 static int
 test_v3_high_signature_io(void)
 {
-    cookie_io_functions_t ops = { writer_signature_read, writer_signature_write,
-                                  writer_signature_seek, writer_signature_close };
     mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_3, 4, 512, 0, 0 };
     uint8_t strong_key[sizeof(test_strong_signature_public_key)];
     test_strong_signature_private_key(strong_key);
     for (unsigned int strong = 0; strong < 2; ++strong) {
         writer_signature_io_s io = { 0 };
         mpq_archive_s *archive = NULL;
-        FILE *fp = fopencookie(&io, "w+b", ops);
+        FILE *fp = WRITER_FAULT_STREAM(
+            &io, writer_signature_read, writer_signature_write, writer_signature_seek,
+            writer_signature_close
+        );
         TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
         TEST_CHECK(
             libmpq__writer_archive_create_file(&archive, "wide-signature", fp, &options) == 0
@@ -1134,40 +1184,51 @@ typedef struct
     uint64_t end_override;
 } writer_v3_fault_s;
 
-static ssize_t
-writer_v3_fault_write(void *context, const char *input, size_t size)
+static writer_io_result_t
+writer_v3_fault_write(void *context, const char *input, writer_io_size_t size)
 {
     writer_v3_fault_s *fault = context;
     if (fault->position > sizeof(fault->bytes) || fault->position >= fault->fail_at ||
-        size > fault->fail_at - fault->position || size > sizeof(fault->bytes) - fault->position)
+        size > fault->fail_at - fault->position || size > sizeof(fault->bytes) - fault->position) {
+#ifdef __linux__
         return 0;
+#else
+        errno = EIO;
+        return -1;
+#endif
+    }
     memcpy(fault->bytes + fault->position, input, size);
     fault->position += size;
     if (fault->position > fault->size)
         fault->size = fault->position;
-    return (ssize_t)size;
+    return (writer_io_result_t)size;
 }
 
-static int
-writer_v3_fault_seek(void *context, off64_t *offset, int origin)
+static writer_seek_result_t
+writer_v3_fault_seek(void *context, writer_seek_arg_t offset, int origin)
 {
     writer_v3_fault_s *fault = context;
+    writer_seek_offset_t *position = WRITER_SEEK_POSITION(offset);
 
     /* Report virtual near-limit ends without allocating or writing at those positions. */
-    if (*offset == 0 && ((origin == SEEK_END && fault->end_override != 0) ||
-                         (origin == SEEK_CUR && fault->position > sizeof(fault->bytes)))) {
+    if (*position == 0 && ((origin == SEEK_END && fault->end_override != 0) ||
+                           (origin == SEEK_CUR && fault->position > sizeof(fault->bytes)))) {
         if (origin == SEEK_END)
             fault->position = fault->end_override;
-        *offset = (off64_t)fault->position;
-        return 0;
+        *position = (writer_seek_offset_t)fault->position;
+        return WRITER_SEEK_SUCCESS(offset);
     }
-    off64_t base =
-        origin == SEEK_SET ? 0 : (off64_t)(origin == SEEK_END ? fault->size : fault->position);
-    if (*offset < -base || *offset > (off64_t)sizeof(fault->bytes) - base)
+    writer_seek_offset_t base =
+        origin == SEEK_SET
+            ? 0
+            : (writer_seek_offset_t)(origin == SEEK_END ? fault->size : fault->position);
+    if (*position < -base || *position > (writer_seek_offset_t)sizeof(fault->bytes) - base) {
+        errno = EIO;
         return -1;
-    *offset += base;
-    fault->position = (size_t)*offset;
-    return 0;
+    }
+    *position += base;
+    fault->position = (size_t)*position;
+    return WRITER_SEEK_SUCCESS(offset);
 }
 
 static int
@@ -1181,14 +1242,14 @@ writer_v3_fault_close(void *context)
 static int
 test_v3_failures(void)
 {
-    cookie_io_functions_t ops = { NULL, writer_v3_fault_write, writer_v3_fault_seek,
-                                  writer_v3_fault_close };
     mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_3, 4, 512, 0, 0 };
     uint64_t positions[6];
     writer_v3_fault_s reference = { { 0 }, 0, 0, SIZE_MAX, 0, 0 };
     mpq_archive_s *archive = NULL;
     uint8_t data[600] = { 1 };
-    FILE *fp = fopencookie(&reference, "w+b", ops);
+    FILE *fp = WRITER_FAULT_STREAM(
+        &reference, NULL, writer_v3_fault_write, writer_v3_fault_seek, writer_v3_fault_close
+    );
     size_t i;
     TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
     TEST_CHECK(libmpq__writer_archive_create_file(&archive, "cookie-v3", fp, &options) == 0);
@@ -1204,7 +1265,9 @@ test_v3_failures(void)
     for (i = 0; i < 6; ++i) {
         writer_v3_fault_s fault = { { 0 }, 0, 0, SIZE_MAX, 0, 0 };
         int32_t result;
-        fp = fopencookie(&fault, "w+b", ops);
+        fp = WRITER_FAULT_STREAM(
+            &fault, NULL, writer_v3_fault_write, writer_v3_fault_seek, writer_v3_fault_close
+        );
         TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
         TEST_CHECK(libmpq__writer_archive_create_file(&archive, "cookie-v3", fp, &options) == 0);
         if (i == 0)
@@ -1226,7 +1289,9 @@ test_v3_failures(void)
     /* At the last representable classic table position, layout succeeds before I/O fails. */
     {
         writer_v3_fault_s fault = { { 0 }, 0, 0, SIZE_MAX, 0, 0 };
-        fp = fopencookie(&fault, "w+b", ops);
+        fp = WRITER_FAULT_STREAM(
+            &fault, NULL, writer_v3_fault_write, writer_v3_fault_seek, writer_v3_fault_close
+        );
         TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
         TEST_CHECK(libmpq__writer_archive_create_file(&archive, "cookie-v3", fp, &options) == 0);
         TEST_CHECK(libmpq__archive_add_data(archive, "payload", data, sizeof(data), NULL) == 0);
@@ -1241,7 +1306,9 @@ test_v3_failures(void)
     /* Reject each overflowing prefix, then both kinds of unrepresentable classic offset. */
     for (i = 0; i < 7; ++i) {
         writer_v3_fault_s fault = { { 0 }, 0, 0, SIZE_MAX, 0, 0 };
-        fp = fopencookie(&fault, "w+b", ops);
+        fp = WRITER_FAULT_STREAM(
+            &fault, NULL, writer_v3_fault_write, writer_v3_fault_seek, writer_v3_fault_close
+        );
         TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
         TEST_CHECK(libmpq__writer_archive_create_file(&archive, "cookie-v3", fp, &options) == 0);
         TEST_CHECK(libmpq__archive_add_data(archive, "payload", data, sizeof(data), NULL) == 0);
@@ -1675,40 +1742,45 @@ test_v3_capacity_options(void)
     return 0;
 }
 
-#ifdef __GLIBC__
+#if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+                         defined(__NetBSD__) || defined(__APPLE__))
 
 /* Reuse the existing bounded stream cookie for stored-byte read failures. */
-static ssize_t
-writer_v4_fault_read(void *context, char *output, size_t size)
+static writer_io_result_t
+writer_v4_fault_read(void *context, char *output, writer_io_size_t size)
 {
     writer_v3_fault_s *fault = context;
-    if (fault->position >= fault->fail_at || size > fault->fail_at - fault->position)
+    if (fault->position >= fault->fail_at || size > fault->fail_at - fault->position) {
+        errno = EIO;
         return -1;
+    }
     if (fault->position > fault->size)
         return 0;
     if (size > fault->size - fault->position)
         size = fault->size - fault->position;
     memcpy(output, fault->bytes + fault->position, size);
     fault->position += size;
-    return (ssize_t)size;
+    return (writer_io_result_t)size;
 }
 
 /* Reserve the existing virtual-end sentinel for a deterministic seek failure. */
-static int
-writer_v4_fault_seek(void *context, off64_t *offset, int origin)
+static writer_seek_result_t
+writer_v4_fault_seek(void *context, writer_seek_arg_t offset, int origin)
 {
-    if (((writer_v3_fault_s *)context)->end_override == UINT64_MAX)
+    if (((writer_v3_fault_s *)context)->end_override == UINT64_MAX) {
+        errno = EIO;
         return -1;
+    }
     return writer_v3_fault_seek(context, offset, origin);
 }
 
 /* Return a genuine short write after storing the permitted prefix bytes. */
-static ssize_t
-writer_v4_partial_write(void *context, const char *input, size_t size)
+static writer_io_result_t
+writer_v4_partial_write(void *context, const char *input, writer_io_size_t size)
 {
     writer_v3_fault_s *fault = context;
     if (fault->position < fault->fail_at && size > fault->fail_at - fault->position)
-        size = (size_t)(fault->fail_at - fault->position);
+        size = (writer_io_size_t)(fault->fail_at - fault->position);
     return writer_v3_fault_write(context, input, size);
 }
 
@@ -1733,8 +1805,6 @@ writer_copy_source_read(void *context, uint64_t offset, uint8_t *buffer, size_t 
 static int
 test_v4_copy_errors(unsigned int which)
 {
-    cookie_io_functions_t ops = { writer_v4_fault_read, writer_v4_partial_write,
-                                  writer_v4_fault_seek, writer_v3_fault_close };
     writer_v3_fault_s fault = { { 0 }, 0, 0, SIZE_MAX, 0, 0 };
     mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_4, 4, 512, 0, 0 };
     mpq_archive_s *source = NULL;
@@ -1756,7 +1826,10 @@ test_v4_copy_errors(unsigned int which)
     TEST_CHECK(libmpq__archive_close(source) == 0);
     TEST_CHECK(libmpq__archive_open(&source, path, 0) == 0);
     TEST_CHECK(libmpq__file_number(source, "payload", &number) == 0);
-    fp = fopencookie(&fault, "w+b", ops);
+    fp = WRITER_FAULT_STREAM(
+        &fault, writer_v4_fault_read, writer_v4_partial_write, writer_v4_fault_seek,
+        writer_v3_fault_close
+    );
     TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
     TEST_CHECK(
         libmpq__writer_archive_create_v4(&writer, "cookie-v4-copy", fp, &options, 0x4000) == 0
@@ -1824,8 +1897,6 @@ test_v4_copy_errors(unsigned int which)
 static int
 test_v4_error_state(unsigned int which)
 {
-    cookie_io_functions_t ops = { writer_v4_fault_read, writer_v4_partial_write,
-                                  writer_v4_fault_seek, writer_v3_fault_close };
     writer_v3_fault_s fault = { { 0 }, 0, 0, SIZE_MAX, 0, 0 };
     mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_4, 4, 512, 0,
                                              LIBMPQ_ATTRIBUTE_FILETIME };
@@ -1833,7 +1904,10 @@ test_v4_error_state(unsigned int which)
     mpq_writer_s *writer = NULL;
     mpq_entry_s entry = { 0 };
     uint8_t data[512] = { 1 };
-    FILE *fp = fopencookie(&fault, "w+b", ops);
+    FILE *fp = WRITER_FAULT_STREAM(
+        &fault, writer_v4_fault_read, writer_v4_partial_write, writer_v4_fault_seek,
+        writer_v3_fault_close
+    );
     TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
     TEST_CHECK(
         libmpq__writer_archive_create_v4(
@@ -1899,14 +1973,15 @@ test_v4_error_state(unsigned int which)
 static int
 test_v4_failures(void)
 {
-    cookie_io_functions_t ops = { writer_v4_fault_read, writer_v3_fault_write, writer_v4_fault_seek,
-                                  writer_v3_fault_close };
     mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_4, 4, 512, 0, 0 };
     writer_v3_fault_s reference = { { 0 }, 0, 0, SIZE_MAX, 0, 0 };
     mpq_archive_s *archive = NULL;
     uint64_t positions[7];
     uint8_t data[512] = { 1 };
-    FILE *fp = fopencookie(&reference, "w+b", ops);
+    FILE *fp = WRITER_FAULT_STREAM(
+        &reference, writer_v4_fault_read, writer_v3_fault_write, writer_v4_fault_seek,
+        writer_v3_fault_close
+    );
     TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
     TEST_CHECK(libmpq__writer_archive_create_v4(&archive, "cookie-v4", fp, &options, 64) == 0);
     TEST_CHECK(libmpq__archive_add_data(archive, "payload", data, sizeof(data), NULL) == 0);
@@ -1921,7 +1996,10 @@ test_v4_failures(void)
     TEST_CHECK(libmpq__archive_close(archive) == 0 && reference.closed);
     for (size_t i = 0; i < 7; ++i) {
         writer_v3_fault_s fault = { { 0 }, 0, 0, SIZE_MAX, 0, 0 };
-        fp = fopencookie(&fault, "w+b", ops);
+        fp = WRITER_FAULT_STREAM(
+            &fault, writer_v4_fault_read, writer_v3_fault_write, writer_v4_fault_seek,
+            writer_v3_fault_close
+        );
         TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
         TEST_CHECK(libmpq__writer_archive_create_v4(&archive, "cookie-v4", fp, &options, 64) == 0);
         if (i < 2)
@@ -1946,7 +2024,10 @@ test_v4_failures(void)
         int32_t expected = which == 0   ? LIBMPQ_ERROR_READ
                            : which >= 3 ? LIBMPQ_ERROR_SEEK
                                         : LIBMPQ_ERROR_SIZE;
-        fp = fopencookie(&fault, "w+b", ops);
+        fp = WRITER_FAULT_STREAM(
+            &fault, writer_v4_fault_read, writer_v3_fault_write, writer_v4_fault_seek,
+            writer_v3_fault_close
+        );
         TEST_CHECK(fp != NULL && setvbuf(fp, NULL, _IONBF, 0) == 0);
         TEST_CHECK(
             libmpq__writer_archive_create_v4(
@@ -3292,7 +3373,8 @@ test_single_incomplete(uint32_t version)
     return 0;
 }
 
-#ifdef __GLIBC__
+#if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+                         defined(__NetBSD__) || defined(__APPLE__))
 typedef struct
 {
     writer_v3_fault_s stream;
@@ -3300,27 +3382,32 @@ typedef struct
     int armed;
 } single_io_fault_s;
 
-static ssize_t
-single_io_read(void *context, char *output, size_t size)
+static writer_io_result_t
+single_io_read(void *context, char *output, writer_io_size_t size)
 {
     single_io_fault_s *fault = context;
-    if (fault->armed && fault->failure == 1)
+    if (fault->armed && fault->failure == 1) {
+        errno = EIO;
         return -1;
+    }
     return writer_v4_fault_read(&fault->stream, output, size);
 }
 
-static ssize_t
-single_io_write(void *context, const char *input, size_t size)
+static writer_io_result_t
+single_io_write(void *context, const char *input, writer_io_size_t size)
 {
     return writer_v4_partial_write(&((single_io_fault_s *)context)->stream, input, size);
 }
 
-static int
-single_io_seek(void *context, off64_t *offset, int origin)
+static writer_seek_result_t
+single_io_seek(void *context, writer_seek_arg_t offset, int origin)
 {
     single_io_fault_s *fault = context;
-    if (fault->armed && fault->failure == 2 && origin == SEEK_SET && *offset == 208)
+    if (fault->armed && fault->failure == 2 && origin == SEEK_SET &&
+        *WRITER_SEEK_POSITION(offset) == 208) {
+        errno = EIO;
         return -1;
+    }
     return writer_v3_fault_seek(&fault->stream, offset, origin);
 }
 
@@ -3334,8 +3421,6 @@ single_io_close(void *context)
 static int
 test_single_io(unsigned failure)
 {
-    cookie_io_functions_t ops = { single_io_read, single_io_write, single_io_seek,
-                                  single_io_close };
     single_io_fault_s fault = { { { 0 }, 0, 0, SIZE_MAX, 0, 0 }, failure, 0 };
     mpq_archive_create_options_s create = { LIBMPQ_ARCHIVE_VERSION_4, 8, 4096, 0, 0 };
     mpq_file_options_s options = {
@@ -3344,7 +3429,9 @@ test_single_io(unsigned failure)
     mpq_archive_s *archive = NULL;
     mpq_writer_s *writer = NULL;
     uint8_t data[9001] = { 1 };
-    FILE *file = fopencookie(&fault, "w+b", ops);
+    FILE *file = WRITER_FAULT_STREAM(
+        &fault, single_io_read, single_io_write, single_io_seek, single_io_close
+    );
     TEST_CHECK(file != NULL && setvbuf(file, NULL, _IONBF, 0) == 0);
     TEST_CHECK(libmpq__writer_archive_create_v4(&archive, "single-io", file, &create, 0x4000) == 0);
     TEST_CHECK(libmpq__writer_file_begin(archive, "data", sizeof(data), &options, &writer) == 0);
@@ -4292,7 +4379,8 @@ test_sink_failures(void)
 int
 main(void)
 {
-#ifdef __GLIBC__
+#if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+                         defined(__NetBSD__) || defined(__APPLE__))
     for (unsigned failure = 0; failure < 5; failure++)
         TEST_CHECK(test_single_io(failure) == 0);
 #endif
@@ -4326,7 +4414,8 @@ main(void)
             for (int empty = 0; empty < 2; ++empty)
                 TEST_CHECK(test_finalize_cursor(version, metadata, 0, empty) == 0);
     TEST_CHECK(test_finalize_cursor(LIBMPQ_ARCHIVE_VERSION_4, 3, 1, 0) == 0);
-#ifdef __GLIBC__
+#if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+                         defined(__NetBSD__) || defined(__APPLE__))
     for (unsigned int which = 0; which < 4; ++which)
         TEST_CHECK(test_v4_error_state(which) == 0);
     TEST_CHECK(test_v4_failures() == 0);
@@ -4350,7 +4439,8 @@ main(void)
     TEST_CHECK(test_v2_writer_high_offsets() == 0);
     TEST_CHECK(test_v2_writer_invalid_extent() == 0);
     TEST_CHECK(test_legacy_writer_capacity(LIBMPQ_ARCHIVE_VERSION_2) == 0);
-#ifdef __GLIBC__
+#if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+                         defined(__NetBSD__) || defined(__APPLE__))
     TEST_CHECK(test_v3_failures() == 0);
     TEST_CHECK(test_v3_high_signature_io() == 0);
 #endif

@@ -875,3 +875,311 @@ jobs:
           ./configure --prefix=/usr --enable-shared --disable-static
           /usr/bin/make -j"$(sysctl -n hw.ncpu)" V=1
           /usr/bin/make check
+
+  native-freebsd:
+    name: Native FreeBSD x86-64 (Clang)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and run the native regression suite
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          release: '15.1'
+          arch: x86_64
+          sync: rsync
+          copyback: 'false'
+          prepare: |
+            set -eu
+            pkg install -y autoconf automake libtool gmake
+          run: |
+            set -eu
+            work=$(mktemp -d)
+            cp -R . "${work}/source"
+            chown -R nobody "${work}"
+            cd "${work}/source"
+            export HOME="${work}" PATH="/usr/local/bin:${PATH}"
+            su -m nobody -c 'exec /bin/sh -eu' <<'BUILD'
+            test "$(id -u)" -ne 0
+            test "$(uname -m)" = amd64
+            freebsd-version
+            clang --version
+            clang -E -v -x c /dev/null >/dev/null
+            ld --version
+            autoconf --version
+            automake --version
+            libtoolize --version
+            gmake --version
+            sh autogen.sh
+            ./configure CC=clang --prefix=/usr/local
+            gmake -j"$(sysctl -n hw.ncpu)" V=1
+            ldd src/.libs/libmpq.so
+            gmake -j2 check || {
+              if [ -f tests/test-suite.log ]; then
+                cat tests/test-suite.log
+              fi
+              exit 1
+            }
+            stage=$(mktemp -d)
+            gmake DESTDIR="${stage}" install
+            gmake DESTDIR="${stage}" uninstall
+            test -z "$(find "${stage}" ! -type d -print)"
+            BUILD
+
+  native-openbsd:
+    name: Native OpenBSD x86-64 (Clang)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and run the native regression suite
+        uses: vmactions/openbsd-vm@f1ca8bc8ecc5b6ef7218e5b914836e067e1546d3 # v1.4.9
+        with:
+          release: '8.0'
+          arch: x86_64
+          sync: rsync
+          copyback: 'false'
+          prepare: |
+            set -eu
+            pkg_add autoconf%2.72 automake%1.19 libtool gmake bzip2 xz
+          run: |
+            set -eu
+            work=$(mktemp -d /home/libmpq.XXXXXX)
+            cp -R . "${work}/source"
+            chown -R nobody "${work}"
+            cd "${work}/source"
+            export HOME="${work}" PATH="/usr/local/bin:${PATH}" AUTOCONF_VERSION=2.72 AUTOMAKE_VERSION=1.19
+            su -m nobody -c 'exec /bin/sh -eu' <<'BUILD'
+            test "$(id -u)" -ne 0
+            test "$(uname -m)" = amd64
+            uname -sr
+            clang --version
+            clang -E -v -x c /dev/null >/dev/null
+            ld --version
+            autoconf --version
+            automake --version
+            libtoolize --version
+            gmake --version
+            sh autogen.sh
+            ./configure CC=clang --prefix=/usr/local CPPFLAGS=-I/usr/local/include LDFLAGS=-L/usr/local/lib
+            gmake -j"$(sysctl -n hw.ncpu)" V=1
+            ldd src/.libs/libmpq.so.*
+            gmake -j2 check || {
+              if [ -f tests/test-suite.log ]; then
+                cat tests/test-suite.log
+              fi
+              exit 1
+            }
+            stage=$(mktemp -d)
+            gmake DESTDIR="${stage}" install
+            gmake DESTDIR="${stage}" uninstall
+            test -z "$(find "${stage}" ! -type d -print)"
+            BUILD
+
+  native-netbsd:
+    name: Native NetBSD x86-64 (GCC)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and run the native regression suite
+        uses: vmactions/netbsd-vm@5957cf330aef2e6ddc63c604364c99ce2e02b91d # v1.5.3
+        with:
+          release: '11.1'
+          arch: x86_64
+          sync: rsync
+          copyback: 'false'
+          prepare: |
+            set -eu
+            pkg_add autoconf automake libtool-base gmake
+          run: |
+            set -eu
+            work=$(mktemp -d /var/tmp/libmpq.XXXXXX)
+            cp -R . "${work}/source"
+            chown -R nobody "${work}"
+            cd "${work}/source"
+            export HOME="${work}" PATH="/usr/pkg/bin:${PATH}"
+            su -m nobody -c 'exec /bin/sh -eu' <<'BUILD'
+            test "$(id -u)" -ne 0
+            test "$(uname -m)" = amd64
+            uname -sr
+            cc --version
+            cc -E -v -x c /dev/null >/dev/null
+            ld --version
+            autoconf --version
+            automake --version
+            libtoolize --version
+            gmake --version
+            sh autogen.sh
+            ./configure CC=cc --prefix=/usr/pkg
+            gmake -j"$(sysctl -n hw.ncpu)" V=1
+            ldd src/.libs/libmpq.so
+            gmake -j2 check || {
+              if [ -f tests/test-suite.log ]; then
+                cat tests/test-suite.log
+              fi
+              exit 1
+            }
+            stage=$(mktemp -d)
+            gmake DESTDIR="${stage}" install
+            gmake DESTDIR="${stage}" uninstall
+            test -z "$(find "${stage}" ! -type d -print)"
+            BUILD
+
+  native-omnios:
+    name: Native OmniOS x86-64 (GCC)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and run the native regression suite
+        uses: vmactions/omnios-vm@aeee92416495d9685b2997d954f6b063ae5b832d # v1.3.8
+        with:
+          release: r151054-build
+          arch: x86_64
+          sync: rsync
+          copyback: 'false'
+          prepare: |
+            set -eu
+            export PATH="/usr/bin:/usr/gnu/bin:${PATH}"
+            if ! command -v autoconf >/dev/null 2>&1 ||
+               ! command -v automake >/dev/null 2>&1 ||
+               ! command -v libtoolize >/dev/null 2>&1 ||
+               ! command -v gmake >/dev/null 2>&1; then
+              pkg install developer/build/autoconf developer/build/automake \
+                developer/build/libtool developer/build/gnu-make
+            fi
+          run: |
+            set -eu
+            df -h /var/tmp /tmp
+            work=$(mktemp -d /var/tmp/libmpq.XXXXXX)
+            cp -R . "${work}/source"
+            chown -R nobody "${work}"
+            cd "${work}/source"
+            export HOME="${work}"
+            su nobody -c 'exec /bin/sh -eu' <<'BUILD'
+            export PATH="/usr/bin:/usr/gnu/bin:${PATH}"
+            test "$(id -u)" -ne 0
+            test "$(uname -m)" = i86pc
+            test "$(isainfo -b)" = 64
+            uname -sr
+            gcc --version
+            gcc -E -v -x c /dev/null >/dev/null
+            gcc -dM -E -x c /dev/null | grep -q '^#define __LP64__ 1$'
+            ld -V
+            autoconf --version
+            automake --version
+            libtoolize --version
+            gmake --version
+            sh autogen.sh
+            ./configure CC=gcc
+            jobs=$(getconf NPROCESSORS_ONLN)
+            test "${jobs}" -gt 0
+            gmake -j"${jobs}" V=1
+            file src/.libs/libmpq.so
+            ldd src/.libs/libmpq.so
+            gmake -j2 check || {
+              if [ -f tests/test-suite.log ]; then
+                cat tests/test-suite.log
+              fi
+              exit 1
+            }
+            stage=$(mktemp -d)
+            gmake DESTDIR="${stage}" install
+            gmake DESTDIR="${stage}" uninstall
+            test -z "$(find "${stage}" ! -type d -print)"
+            BUILD
+
+  native-solaris:
+    name: Native Solaris x86-64 (GCC)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and run the native regression suite
+        uses: vmactions/solaris-vm@1c166978f5a2c1f87f1c9d4d8dd85ae3d1eff6f7 # v1.4.2
+        with:
+          release: 11.4-gcc-14
+          arch: x86_64
+          sync: rsync
+          copyback: 'false'
+          prepare: |
+            set -eu
+            export PATH="/usr/bin:/usr/gnu/bin:${PATH}"
+            if ! command -v autoconf >/dev/null 2>&1 ||
+               ! command -v automake >/dev/null 2>&1 ||
+               ! command -v libtoolize >/dev/null 2>&1 ||
+               ! command -v gmake >/dev/null 2>&1; then
+              pkg install developer/build/autoconf developer/build/automake \
+                developer/build/libtool developer/build/gnu-make
+            fi
+          run: |
+            set -eu
+            df -h /var/tmp /tmp
+            work=$(mktemp -d /var/tmp/libmpq.XXXXXX)
+            cp -R . "${work}/source"
+            chown -R nobody "${work}"
+            cd "${work}/source"
+            export HOME="${work}"
+            su nobody -c 'exec /bin/sh -eu' <<'BUILD'
+            export PATH="/usr/bin:/usr/gnu/bin:${PATH}"
+            test "$(id -u)" -ne 0
+            test "$(uname -m)" = i86pc
+            test "$(isainfo -b)" = 64
+            uname -sr
+            gcc --version
+            gcc -E -v -x c /dev/null >/dev/null
+            gcc -dM -E -x c /dev/null | grep -q '^#define __LP64__ 1$'
+            ld -V
+            autoconf --version
+            automake --version
+            libtoolize --version
+            gmake --version
+            sh autogen.sh
+            ./configure CC=gcc
+            jobs=$(LC_ALL=C psrinfo | awk '$2 == "on-line" { n++ } END { print n+0 }')
+            test "${jobs}" -gt 0
+            gmake -j"${jobs}" V=1
+            file src/.libs/libmpq.so
+            ldd src/.libs/libmpq.so
+            gmake -j2 check || {
+              if [ -f tests/test-suite.log ]; then
+                cat tests/test-suite.log
+              fi
+              exit 1
+            }
+            stage=$(mktemp -d)
+            gmake DESTDIR="${stage}" install
+            gmake DESTDIR="${stage}" uninstall
+            test -z "$(find "${stage}" ! -type d -print)"
+            BUILD
