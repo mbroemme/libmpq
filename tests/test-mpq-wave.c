@@ -95,6 +95,52 @@ make_wave(size_t samples, uint16_t channels, size_t *size)
     return wave;
 }
 
+/* Check prefix chunk-header boundaries without buffering the PCM payload. */
+static int
+test_wave_prefix_boundaries(void)
+{
+    uint8_t wave[64];
+    uint8_t shifted[64];
+    uint8_t *canonical;
+    libmpq_wave_info_s info;
+    size_t size;
+
+    canonical = make_wave(2, 1, &size);
+    TEST_CHECK(canonical != NULL && size == 48);
+    memcpy(wave, canonical, size);
+    free(canonical);
+
+    TEST_CHECK(libmpq__wave_probe_pcm16_prefix(wave, 44, 48, &info) == 0);
+    TEST_CHECK(info.channels == 1 && info.data_offset == 44 && info.data_size == 4);
+    TEST_CHECK(libmpq__wave_probe_pcm16_prefix(wave, 43, 48, &info) == LIBMPQ_ERROR_FORMAT);
+    TEST_CHECK(libmpq__wave_probe_pcm16_prefix(wave, 35, 48, &info) == LIBMPQ_ERROR_FORMAT);
+    put_le32(wave + 40, 0);
+    TEST_CHECK(libmpq__wave_probe_pcm16_prefix(wave, 44, 44, &info) == 0);
+    TEST_CHECK(info.data_offset == 44 && info.data_size == 0);
+    put_le32(wave + 40, UINT32_MAX);
+    TEST_CHECK(libmpq__wave_probe_pcm16_prefix(wave, 44, 48, &info) == LIBMPQ_ERROR_FORMAT);
+
+    memcpy(shifted, wave, 12);
+    memcpy(shifted + 12, "JUNK", 4);
+    put_le32(shifted + 16, 0);
+    memcpy(shifted + 20, wave + 12, 36);
+    put_le32(shifted + 48, 4);
+    TEST_CHECK(libmpq__wave_probe_pcm16_prefix(shifted, 52, 56, &info) == 0);
+    TEST_CHECK(info.channels == 1 && info.data_offset == 52 && info.data_size == 4);
+
+    put_le32(shifted + 16, 1);
+    shifted[20] = 0x7f;
+    shifted[21] = 0;
+    memcpy(shifted + 22, wave + 12, 36);
+    put_le32(shifted + 50, 4);
+    TEST_CHECK(libmpq__wave_probe_pcm16_prefix(shifted, 54, 58, &info) == 0);
+    TEST_CHECK(info.channels == 1 && info.data_offset == 54 && info.data_size == 4);
+
+    put_le32(shifted + 16, 1000);
+    TEST_CHECK(libmpq__wave_probe_pcm16_prefix(shifted, 20, 2000, &info) == LIBMPQ_ERROR_FORMAT);
+    return 0;
+}
+
 /* Exercise direct mono/stereo ADPCM encoding, decoding, determinism, and quality. */
 static int
 test_adpcm_codec(uint16_t channels)
@@ -730,6 +776,7 @@ main(void)
     uint32_t number;
 
     TEST_CHECK(test_temp_path(path, sizeof(path), "wave") == 0);
+    TEST_CHECK(test_wave_prefix_boundaries() == 0);
     TEST_CHECK(test_adpcm_codec(1) == 0);
     TEST_CHECK(test_adpcm_codec(2) == 0);
     TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_1, 1) == 0);
