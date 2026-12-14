@@ -464,6 +464,249 @@ test_adpcm_rejects_invalid_wave(void)
     return 0;
 }
 
+/* Check explicit stored sector methods and all extracted non-PCM bytes. */
+static int
+test_wave_member(
+    mpq_archive_s *archive, const uint8_t *raw, size_t raw_size, const char *name,
+    const uint8_t *wave, size_t wave_size, size_t pcm_offset, size_t pcm_size, uint32_t sector_size,
+    const char *methods
+)
+{
+    uint8_t *output = NULL;
+    uint8_t *lossy = NULL;
+    uint32_t number;
+    uint32_t blocks;
+    uint32_t block;
+    size_t output_size;
+    libmpq__off_t offset;
+    libmpq__off_t packed;
+    int result = 1;
+
+    if (libmpq__file_number(archive, name, &number) != 0 ||
+        libmpq__file_blocks(archive, number, &blocks) != 0 ||
+        libmpq__file_offset(archive, number, &offset) != 0 ||
+        libmpq__file_size_packed(archive, number, &packed) != 0 || strlen(methods) != blocks ||
+        offset < 0 || (uint64_t)offset > raw_size || (uint64_t)packed > raw_size - (size_t)offset ||
+        (uint64_t)packed < (uint64_t)(blocks + 1u) * 4u ||
+        get_le32(raw + offset) != (blocks + 1u) * 4u)
+        goto cleanup;
+    lossy = calloc(blocks ? blocks : 1, 1);
+    if (lossy == NULL)
+        goto cleanup;
+    for (block = 0; block < blocks; block++) {
+        size_t begin = (size_t)block * sector_size;
+        size_t length = wave_size - begin;
+        size_t start = (size_t)offset + get_le32(raw + offset + block * 4u);
+        size_t end = (size_t)offset + get_le32(raw + offset + (block + 1u) * 4u);
+        uint8_t expected;
+
+        if (length > sector_size)
+            length = sector_size;
+        if (start >= end || end > raw_size)
+            goto cleanup;
+        switch (methods[block]) {
+        case 'r':
+            expected = 0;
+            break;
+        case 'z':
+            expected = LIBMPQ_COMPRESSION_ZLIB;
+            break;
+        case 'm':
+            expected = LIBMPQ_COMPRESSION_WAVE_MONO;
+            break;
+        case 's':
+            expected = LIBMPQ_COMPRESSION_WAVE_STEREO;
+            break;
+        case 'h':
+            expected = LIBMPQ_COMPRESSION_HUFFMAN | LIBMPQ_COMPRESSION_WAVE_MONO;
+            break;
+        case 't':
+            expected = LIBMPQ_COMPRESSION_HUFFMAN | LIBMPQ_COMPRESSION_WAVE_STEREO;
+            break;
+        case 'c':
+            expected = LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_WAVE_MONO;
+            break;
+        default:
+            goto cleanup;
+        }
+        if (expected == 0) {
+            if (end - start != length)
+                goto cleanup;
+        } else if (end - start >= length || raw[start] != expected)
+            goto cleanup;
+        lossy[block] =
+            (uint8_t)(expected & (LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO));
+    }
+    if (test_archive_read(archive, number, &output, &output_size) != 0 ||
+        output_size != wave_size || memcmp(wave, output, pcm_offset) != 0 ||
+        memcmp(
+            wave + pcm_offset + pcm_size, output + pcm_offset + pcm_size,
+            wave_size - pcm_offset - pcm_size
+        ) != 0)
+        goto cleanup;
+    for (block = 0; block < blocks; block++) {
+        size_t begin = (size_t)block * sector_size;
+        size_t length = wave_size - begin;
+        if (length > sector_size)
+            length = sector_size;
+        if (!lossy[block] && memcmp(wave + begin, output + begin, length) != 0)
+            goto cleanup;
+    }
+    if (strpbrk(methods, "mshtc") != NULL) {
+        uint64_t error_sum = 0;
+        uint32_t maximum_error = 0;
+        size_t frame;
+        for (frame = 0; frame < pcm_size; frame += 2) {
+            size_t pos = pcm_offset + frame;
+            int32_t original = (int16_t)(wave[pos] | ((uint16_t)wave[pos + 1] << 8));
+            int32_t decoded = (int16_t)(output[pos] | ((uint16_t)output[pos + 1] << 8));
+            uint32_t error = (uint32_t)abs(original - decoded);
+            error_sum += error;
+            if (error > maximum_error)
+                maximum_error = error;
+        }
+        if (maximum_error >= 16000 || error_sum / (pcm_size / 2) >= 6000)
+            goto cleanup;
+    }
+    result = 0;
+
+cleanup:
+    free(output);
+    free(lossy);
+    TEST_CHECK(result == 0);
+    return 0;
+}
+
+/* Preserve RIFF bytes outside the PCM range in mixed WAVE sectors. */
+static int
+test_wave_extent(
+    uint32_t version, uint16_t channels, uint32_t sector_size, size_t pcm_size, size_t before_size,
+    size_t after_size, int split, const char *methods
+)
+{
+    char path[128];
+    uint8_t *base = NULL;
+    uint8_t *wave = NULL;
+    uint8_t *raw = NULL;
+    uint8_t *output = NULL;
+    uint8_t *next_wave = NULL;
+    size_t base_size;
+    size_t wave_size;
+    size_t raw_size;
+    size_t output_size;
+    size_t next_size = 0;
+    size_t pcm_offset = 44 + (before_size ? 8 + before_size + (before_size & 1u) : 0);
+    uint32_t number;
+    mpq_archive_s *archive = NULL;
+    mpq_archive_create_options_s create = { version, 16, sector_size, 0, 0 };
+    mpq_file_options_s options = { LIBMPQ_FILE_FLAG_COMPRESS, LIBMPQ_COMPRESSION_ZLIB,
+                                   channels == 1 ? LIBMPQ_COMPRESSION_WAVE_MONO
+                                                 : LIBMPQ_COMPRESSION_WAVE_STEREO,
+                                   0, 0 };
+    int result = 1;
+
+    TEST_CHECK(test_temp_path(path, sizeof(path), "wave-extent") == 0);
+    base = make_wave(pcm_size / (channels * 2u), channels, &base_size);
+    if (base == NULL)
+        goto cleanup;
+    if (before_size == 4 || version >= LIBMPQ_ARCHIVE_VERSION_2)
+        options.compression_next |= LIBMPQ_COMPRESSION_HUFFMAN;
+    if (before_size == 6)
+        options.compression_next |= LIBMPQ_COMPRESSION_ZLIB;
+    wave_size = base_size + pcm_offset - 44 + (after_size ? 8 + after_size + (after_size & 1u) : 0);
+    wave = calloc(1, wave_size);
+    if (wave == NULL)
+        goto cleanup;
+    memcpy(wave, base, 36);
+    put_le32(wave + 4, (uint32_t)wave_size - 8);
+    if (before_size) {
+        memcpy(wave + 36, "JUNK", 4);
+        put_le32(wave + 40, (uint32_t)before_size);
+        memset(wave + 44, 0x53, before_size);
+    }
+    memcpy(wave + pcm_offset - 8, "data", 4);
+    put_le32(wave + pcm_offset - 4, (uint32_t)pcm_size);
+    memcpy(wave + pcm_offset, base + 44, pcm_size);
+    if (after_size) {
+        size_t tail = pcm_offset + pcm_size;
+        memcpy(wave + tail, "JUNK", 4);
+        put_le32(wave + tail + 4, (uint32_t)after_size);
+        memset(wave + tail + 8, 0x53, after_size);
+    }
+    if (libmpq__archive_create(&archive, path, &create) != 0)
+        goto cleanup;
+    if (split) {
+        mpq_writer_s *writer = NULL;
+        if (libmpq__writer_begin(archive, "tone.wav", wave_size, &options, &writer) != 0 ||
+            libmpq__writer_write(writer, wave, 37) != 0 ||
+            libmpq__writer_write(writer, wave + 37, wave_size - 37) != 0 ||
+            libmpq__writer_finish(writer) != 0)
+            goto cleanup;
+    } else if (libmpq__archive_add_data(archive, "tone.wav", wave, wave_size, &options) != 0)
+        goto cleanup;
+    if (split) {
+        uint16_t other_channels = channels == 1 ? 2 : 1;
+        mpq_file_options_s next_options = options;
+        next_wave = make_wave(7000, other_channels, &next_size);
+        next_options.compression_next =
+            other_channels == 1 ? LIBMPQ_COMPRESSION_WAVE_MONO : LIBMPQ_COMPRESSION_WAVE_STEREO;
+        if (next_wave == NULL ||
+            libmpq__archive_add_data(archive, "next.wav", next_wave, next_size, &next_options) !=
+                0 ||
+            libmpq__archive_add_data(archive, "plain", (const uint8_t *)"plain", 5, NULL) != 0)
+            goto cleanup;
+    }
+    if (libmpq__archive_close(archive) != 0)
+        goto cleanup;
+    archive = NULL;
+    if (split) {
+        mpq_update_s *update = NULL;
+        if (libmpq__update_begin(&update, path) != 0)
+            goto cleanup;
+        if (libmpq__update_add_data(update, "updated.wav", wave, wave_size, &options) != 0) {
+            (void)libmpq__update_abort(update);
+            goto cleanup;
+        }
+        if (libmpq__update_commit(update) != 0)
+            goto cleanup;
+    }
+    if (test_read_path(path, &raw, &raw_size) != 0 ||
+        libmpq__archive_open(&archive, path, 0) != 0 ||
+        test_wave_member(
+            archive, raw, raw_size, "tone.wav", wave, wave_size, pcm_offset, pcm_size, sector_size,
+            methods
+        ) != 0)
+        goto cleanup;
+    if (split) {
+        const char *next_methods = channels == 1 ? "zssssss" : "zmmm";
+        if (test_wave_member(
+                archive, raw, raw_size, "next.wav", next_wave, next_size, 44, next_size - 44,
+                sector_size, next_methods
+            ) != 0 ||
+            test_wave_member(
+                archive, raw, raw_size, "updated.wav", wave, wave_size, pcm_offset, pcm_size,
+                sector_size, methods
+            ) != 0 ||
+            libmpq__file_number(archive, "plain", &number) != 0 ||
+            test_archive_read(archive, number, &output, &output_size) != 0 || output_size != 5 ||
+            memcmp(output, "plain", 5) != 0)
+            goto cleanup;
+    }
+    result = 0;
+
+cleanup:
+    if (archive != NULL)
+        libmpq__archive_close(archive);
+    remove(path);
+    free(base);
+    free(wave);
+    free(raw);
+    free(output);
+    free(next_wave);
+    TEST_CHECK(result == 0);
+    return 0;
+}
+
 /* Store and extract empty, sector-boundary, XML, WAVE, and nested payloads. */
 int
 main(void)
@@ -500,6 +743,26 @@ main(void)
     TEST_CHECK(test_wave_fixtures(1) == 0);
     TEST_CHECK(test_wave_fixtures(2) == 0);
     TEST_CHECK(test_adpcm_rejects_invalid_wave() == 0);
+
+    /* r=raw, z=zlib, m/s=ADPCM, h/t=Huffman+ADPCM, c=zlib+mono ADPCM. */
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 5000, 0, 8000, 0, "zrrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 0, 0, 8000, 0, "zr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 0, 0, 8000, 1, "zr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 2000, 0, 8000, 0, "zrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 5000, 0, 0, 0, "zm") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 8192 - 44, 0, 8000, 0, "zmrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 12248, 0, 8001, 0, "zmmrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 12288 - 44, 0, 8000, 1, "zmmrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 2, 4096, 12288 - 44, 0, 8001, 0, "zssrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 2, 4096, 12288 - 44, 0, 8001, 1, "zssrr") == 0);
+    TEST_CHECK(test_wave_extent(1, 1, 512, 2048, 2, 4000, 0, "rhhhrrrrrrrr") == 0);
+    TEST_CHECK(test_wave_extent(1, 2, 4096, 12288, 2, 8000, 0, "zrrrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 12244, 4, 8000, 0, "zhhrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 12244, 6, 8000, 0, "zcczz") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 12244, 1, 8001, 0, "zmmrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 2, 4096, 12244, 1, 8001, 0, "zrrrr") == 0);
+    TEST_CHECK(test_wave_extent(2, 1, 4096, 12288 - 44, 0, 8000, 0, "zhhrr") == 0);
+    TEST_CHECK(test_wave_extent(3, 2, 4096, 12288 - 44, 0, 8000, 0, "zttrr") == 0);
     TEST_CHECK(test_temp_path(inner_path, sizeof(inner_path), "wave-inner") == 0);
     TEST_CHECK(test_temp_path(extracted_path, sizeof(extracted_path), "wave-extracted") == 0);
     test_payload(exact, sizeof(exact), 7);

@@ -290,6 +290,29 @@ stream_flush_sector(mpq_writer_s *writer)
     /* Reject an extra flush before touching the archive stream. */
     if (writer->sector_index >= writer->block_count)
         return LIBMPQ_ERROR_SIZE;
+    if (writer->sector_index != 0 &&
+        (requested & (LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO))) {
+        uint64_t start = (uint64_t)writer->sector_index * writer->data_capacity;
+        uint64_t end = start + writer->data_size;
+        uint64_t pcm_end = (uint64_t)writer->wave_data_offset + writer->wave_data_size;
+        uint32_t frame_size = (uint32_t)writer->wave_channels * 2u;
+        uint32_t mode = writer->wave_channels == 1 ? LIBMPQ_COMPRESSION_WAVE_MONO
+                                                   : LIBMPQ_COMPRESSION_WAVE_STEREO;
+
+        if (writer->wave_channels == 0 || (requested & mode) == 0 ||
+            start < writer->wave_data_offset || end > pcm_end ||
+            (start - writer->wave_data_offset) % frame_size != 0 ||
+            writer->data_size < frame_size || writer->data_size % frame_size != 0) {
+            requested &= ~(LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO);
+
+            /* Huffman alone is disallowed by v2+ standard and failed a v1 mixed sector. */
+            if (requested == LIBMPQ_COMPRESSION_HUFFMAN ||
+                !libmpq__compression_allowed(
+                    writer_codec_version(archive), requested, compression_policy(archive)
+                ))
+                requested = 0;
+        }
+    }
     if ((writer->options.flags & LIBMPQ_FILE_FLAG_COMPRESS) != 0)
         result = libmpq__compression_encode_sector(
             writer->data, writer->data_size, requested, writer_codec_version(archive),
@@ -334,6 +357,9 @@ stream_flush_sector(mpq_writer_s *writer)
         if (libmpq__wave_probe_pcm16_prefix(
                 writer->data, writer->data_size, (uint64_t)writer->expected, &wave
             ) == 0) {
+            writer->wave_channels = wave.channels;
+            writer->wave_data_offset = wave.data_offset;
+            writer->wave_data_size = wave.data_size;
             writer->options.compression_next &=
                 ~(LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO);
             writer->options.compression_next |=

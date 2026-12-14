@@ -76,6 +76,9 @@ struct mpq_writer
     uint32_t data_capacity;           /* Sector size, or declared oversized SINGLE size. */
     uint32_t sector_index;            /* Index of the next sector to flush. */
     uint32_t block_count;             /* Number of sectors expected for this file. */
+    uint32_t wave_data_offset;        /* PCM16 data start in the uncompressed member. */
+    uint32_t wave_data_size;          /* PCM16 data length in the member. */
+    uint16_t wave_channels;           /* Validated PCM16 channel count. */
     uint64_t payload_offset;          /* Archive offset where this file's payload begins. */
     uint32_t prefix_size;             /* Plaintext patch prefix before stored member data. */
     uint32_t patch_result_size;       /* Reconstructed size recorded for a patch-file block. */
