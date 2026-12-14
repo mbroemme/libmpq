@@ -36,9 +36,6 @@ typedef struct
     uint32_t data_size;
 } libmpq_wave_info_s;
 
-/* Validate a RIFF/WAVE PCM16 payload and return its channel/data boundaries. */
-int32_t libmpq__wave_probe_pcm16(const uint8_t *data, uint32_t size, libmpq_wave_info_s *info);
-
 /* Validate a RIFF/WAVE PCM16 prefix against the complete declared file size. */
 int32_t libmpq__wave_probe_pcm16_prefix(
     const uint8_t *data, uint32_t prefix_size, uint64_t file_size, libmpq_wave_info_s *info

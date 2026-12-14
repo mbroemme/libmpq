@@ -90,51 +90,6 @@ wave_encode_delta(int32_t difference, int32_t *predictor, int32_t *step_index, u
 }
 
 /*
- * Inspect a RIFF/WAVE prefix and validate its PCM16 channel configuration.
- * Chunk boundaries, padding, channel count, sample width, and complete PCM
- * frames are checked before offsets and sizes are returned to the caller.
- */
-int32_t
-libmpq__wave_probe_pcm16(const uint8_t *data, uint32_t size, libmpq_wave_info_s *info)
-{
-    uint32_t pos = 12;
-    uint32_t end;
-    uint16_t channels = 0;
-    uint16_t format = 0;
-    uint16_t bits = 0;
-    uint32_t data_offset = 0;
-    uint32_t data_size = 0;
-    if (data == NULL || info == NULL || size < 12 || memcmp(data, "RIFF", 4) != 0 ||
-        memcmp(data + 8, "WAVE", 4) != 0)
-        return LIBMPQ_ERROR_FORMAT;
-    end = size;
-
-    /* Walk RIFF chunks while honoring the required even-byte chunk padding. */
-    while (pos + 8 <= end) {
-        uint32_t chunk_size = libmpq__load_le32(data + pos + 4);
-        uint32_t next = pos + 8 + chunk_size + (chunk_size & 1u);
-        if (next < pos || next > end)
-            return LIBMPQ_ERROR_FORMAT;
-        if (memcmp(data + pos, "fmt ", 4) == 0 && chunk_size >= 16) {
-            format = libmpq__load_le16(data + pos + 8);
-            channels = libmpq__load_le16(data + pos + 10);
-            bits = libmpq__load_le16(data + pos + 22);
-        } else if (memcmp(data + pos, "data", 4) == 0) {
-            data_offset = pos + 8;
-            data_size = chunk_size;
-        }
-        pos = next;
-    }
-    if (format != 1 || (channels != 1 && channels != 2) || bits != 16 || data_offset == 0 ||
-        data_offset > size || (data_size % (channels * 2)) != 0)
-        return LIBMPQ_ERROR_FORMAT;
-    info->channels = channels;
-    info->data_offset = data_offset;
-    info->data_size = data_size;
-    return 0;
-}
-
-/*
  * Validate a RIFF/WAVE prefix when later PCM bytes are not buffered yet.
  * The available prefix must contain the format and data chunk headers, while
  * the declared data range must fit within the complete writer file size.
