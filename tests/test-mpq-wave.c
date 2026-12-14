@@ -141,6 +141,133 @@ test_wave_prefix_boundaries(void)
     return 0;
 }
 
+/* Check each PCM16 prefix validation outcome with independent expectations. */
+static int
+test_wave_prefix_validation(void)
+{
+    enum
+    {
+        VALID,
+        BAD_RIFF,
+        BAD_WAVE,
+        BAD_FORMAT,
+        ZERO_CHANNELS,
+        THREE_CHANNELS,
+        EIGHT_BITS,
+        TWENTY_FOUR_BITS,
+        MONO_TWO_BYTES,
+        MONO_ODD_BYTES,
+        STEREO,
+        STEREO_TWO_BYTES,
+        EMPTY_DATA,
+        NO_FORMAT,
+        NO_DATA,
+        SHORT_FORMAT,
+        SHORT_THEN_VALID,
+        FIXTURE_COUNT
+    };
+    typedef struct
+    {
+        const char *name;
+        uint8_t fixture;
+        uint32_t prefix_size;
+        uint64_t file_size;
+        int32_t status;
+        uint16_t channels;
+        uint32_t data_offset;
+        uint32_t data_size;
+        uint8_t null_data;
+        uint8_t null_info;
+    } wave_prefix_case_s;
+    const wave_prefix_case_s cases[] = {
+        { "mono prefix", VALID, 44, 48, 0, 1, 44, 4, 0, 0 },
+        { "mono complete", VALID, 48, 48, 0, 1, 44, 4, 0, 0 },
+        { "null data", VALID, 44, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 1, 0 },
+        { "null info", VALID, 44, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 1 },
+        { "zero prefix", VALID, 0, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "short RIFF header", VALID, 11, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "RIFF header only", VALID, 12, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "file below prefix", VALID, 44, 43, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "bad RIFF", BAD_RIFF, 44, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "bad WAVE", BAD_WAVE, 44, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "short format", SHORT_FORMAT, 42, 46, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "short then valid format", SHORT_THEN_VALID, 66, 70, 0, 1, 66, 4, 0, 0 },
+        { "missing format", NO_FORMAT, 20, 24, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "non-PCM format", BAD_FORMAT, 44, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "zero channels", ZERO_CHANNELS, 44, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "three channels", THREE_CHANNELS, 44, 50, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "eight-bit samples", EIGHT_BITS, 44, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "24-bit samples", TWENTY_FOUR_BITS, 44, 48, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "missing data", NO_DATA, 36, 36, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "empty data", EMPTY_DATA, 44, 44, 0, 1, 44, 0, 0, 0 },
+        { "mono two bytes", MONO_TWO_BYTES, 44, 46, 0, 1, 44, 2, 0, 0 },
+        { "mono incomplete sample", MONO_ODD_BYTES, 44, 46, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 },
+        { "stereo frame", STEREO, 44, 48, 0, 2, 44, 4, 0, 0 },
+        { "stereo incomplete frame", STEREO_TWO_BYTES, 44, 46, LIBMPQ_ERROR_FORMAT, 0, 0, 0, 0, 0 }
+    };
+    uint8_t fixture[FIXTURE_COUNT][80] = { { 0 } };
+    uint8_t *canonical;
+    size_t wave_size;
+    size_t i;
+
+    canonical = make_wave(2, 1, &wave_size);
+    TEST_CHECK(canonical != NULL && wave_size == 48);
+    for (i = 0; i < FIXTURE_COUNT; ++i)
+        memcpy(fixture[i], canonical, wave_size);
+    free(canonical);
+
+    fixture[BAD_RIFF][0] = 'X';
+    fixture[BAD_WAVE][8] = 'X';
+    put_le16(fixture[BAD_FORMAT] + 20, 3);
+    put_le16(fixture[ZERO_CHANNELS] + 22, 0);
+    put_le16(fixture[THREE_CHANNELS] + 22, 3);
+    put_le32(fixture[THREE_CHANNELS] + 4, 42);
+    put_le32(fixture[THREE_CHANNELS] + 40, 6);
+    put_le16(fixture[EIGHT_BITS] + 34, 8);
+    put_le16(fixture[TWENTY_FOUR_BITS] + 34, 24);
+    put_le32(fixture[MONO_TWO_BYTES] + 4, 38);
+    put_le32(fixture[MONO_TWO_BYTES] + 40, 2);
+    put_le32(fixture[MONO_ODD_BYTES] + 4, 38);
+    put_le32(fixture[MONO_ODD_BYTES] + 40, 1);
+    put_le16(fixture[STEREO] + 22, 2);
+    put_le32(fixture[STEREO] + 28, 32000);
+    put_le16(fixture[STEREO] + 32, 4);
+    memcpy(fixture[STEREO_TWO_BYTES], fixture[STEREO], wave_size);
+    put_le32(fixture[STEREO_TWO_BYTES] + 4, 38);
+    put_le32(fixture[STEREO_TWO_BYTES] + 40, 2);
+    put_le32(fixture[EMPTY_DATA] + 4, 36);
+    put_le32(fixture[EMPTY_DATA] + 40, 0);
+    put_le32(fixture[NO_FORMAT] + 4, 16);
+    memcpy(fixture[NO_FORMAT] + 12, fixture[VALID] + 36, 12);
+    put_le32(fixture[NO_DATA] + 4, 28);
+    put_le32(fixture[SHORT_FORMAT] + 4, 38);
+    put_le32(fixture[SHORT_FORMAT] + 16, 14);
+    memcpy(fixture[SHORT_FORMAT] + 34, fixture[VALID] + 36, 12);
+    put_le32(fixture[SHORT_THEN_VALID] + 4, 62);
+    memcpy(fixture[SHORT_THEN_VALID] + 12, fixture[SHORT_FORMAT] + 12, 22);
+    memcpy(fixture[SHORT_THEN_VALID] + 34, fixture[VALID] + 12, 36);
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const wave_prefix_case_s *item = &cases[i];
+        libmpq_wave_info_s info = { 0x55aa, 0x13579bdf, 0x2468ace0 };
+        int32_t status = libmpq__wave_probe_pcm16_prefix(
+            item->null_data ? NULL : fixture[item->fixture], item->prefix_size, item->file_size,
+            item->null_info ? NULL : &info
+        );
+        if (status != item->status ||
+            (status == 0 &&
+             (info.channels != item->channels || info.data_offset != item->data_offset ||
+              info.data_size != item->data_size)) ||
+            (status != 0 && !item->null_info &&
+             (info.channels != 0x55aa || info.data_offset != 0x13579bdf ||
+              info.data_size != 0x2468ace0))) {
+            test_failure(__FILE__, __LINE__, item->name);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Exercise direct mono/stereo ADPCM encoding, decoding, determinism, and quality. */
 static int
 test_adpcm_codec(uint16_t channels)
@@ -777,6 +904,7 @@ main(void)
 
     TEST_CHECK(test_temp_path(path, sizeof(path), "wave") == 0);
     TEST_CHECK(test_wave_prefix_boundaries() == 0);
+    TEST_CHECK(test_wave_prefix_validation() == 0);
     TEST_CHECK(test_adpcm_codec(1) == 0);
     TEST_CHECK(test_adpcm_codec(2) == 0);
     TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_1, 1) == 0);
