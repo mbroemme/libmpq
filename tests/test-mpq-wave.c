@@ -268,6 +268,214 @@ test_wave_prefix_validation(void)
     return 0;
 }
 
+/* Check a fixed ADPCM stream and every byte outside its decoded output. */
+static int
+test_adpcm_control_vector(
+    const char *name, uint8_t *input, size_t input_size, int32_t channels, int32_t capacity,
+    int32_t expected_size, const int16_t *samples, size_t sample_count
+)
+{
+    uint8_t output[128];
+    uint8_t *pcm = output + 3;
+    int32_t result;
+    size_t i;
+
+    TEST_CHECK(capacity >= 0 && (size_t)capacity <= sizeof(output) - 3);
+    TEST_CHECK(expected_size == (int32_t)(sample_count * 2) && expected_size <= capacity);
+    memset(output, 0xa5, sizeof(output));
+    result = libmpq__wave_decompress(pcm, capacity, input, (int32_t)input_size, channels);
+    if (result != expected_size)
+        goto failure;
+    for (i = 0; i < sample_count; i++) {
+        uint16_t sample = (uint16_t)samples[i];
+        if (pcm[i * 2] != (uint8_t)sample || pcm[i * 2 + 1] != (uint8_t)(sample >> 8))
+            goto failure;
+    }
+    for (i = 0; i < sizeof(output); i++) {
+        if ((i < 3 || i >= 3 + (size_t)result) && output[i] != 0xa5)
+            goto failure;
+    }
+    return 0;
+
+failure:
+    test_failure(__FILE__, __LINE__, name);
+    return 1;
+}
+
+/* Exercise agreed controls and explicitly preserve historical libmpq controls. */
+static int
+test_adpcm_controls(void)
+{
+    typedef struct
+    {
+        const char *name;
+        uint8_t input[16];
+        uint8_t input_size;
+        uint8_t channels;
+        uint8_t capacity;
+        uint8_t expected_size;
+        int16_t samples[10];
+        uint8_t sample_count;
+    } wave_control_case_s;
+    wave_control_case_s cases[] = {
+        { "mono repeat", { 0, 4, 0, 0, 0x80, 0, 0 }, 7, 1, 16, 8, { 0, 0, 28, 53 }, 4 },
+        { "negative repeat", { 0, 4, 0x9c, 0xff, 0x80, 0 }, 6, 1, 8, 6, { -100, -100, -72 }, 3 },
+        { "stereo repeat",
+          { 0, 4, 100, 0, 0xe8, 3, 0x80, 0x80, 0, 0 },
+          10,
+          2,
+          20,
+          12,
+          { 100, 1000, 100, 1000, 128, 1028 },
+          6 },
+        { "repeat capacity", { 0, 4, 0, 0, 0x80, 0 }, 6, 1, 3, 2, { 0 }, 1 },
+        { "repeat exact capacity", { 0, 4, 0, 0, 0x80 }, 5, 1, 4, 4, { 0, 0 }, 2 },
+        { "mono index increase", { 0, 4, 0, 0, 0x81, 0, 0 }, 7, 1, 8, 6, { 0, 66, 126 }, 3 },
+        { "index ceiling",
+          { 0, 4, 0, 0, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0 },
+          11,
+          1,
+          8,
+          4,
+          { 0, 2047 },
+          2 },
+        { "index above ceiling",
+          { 0, 4, 0, 0, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0 },
+          12,
+          1,
+          8,
+          4,
+          { 0, 2047 },
+          2 },
+        { "stereo index both",
+          { 0, 4, 100, 0, 0xe8, 3, 0x81, 0, 0x81, 0 },
+          10,
+          2,
+          16,
+          8,
+          { 100, 1000, 166, 1066 },
+          4 },
+        { "stereo index first",
+          { 0, 4, 100, 0, 0xe8, 3, 0x81, 0, 0 },
+          9,
+          2,
+          16,
+          8,
+          { 100, 1000, 166, 1030 },
+          4 },
+        { "stereo index second",
+          { 0, 4, 100, 0, 0xe8, 3, 0, 0x81, 0 },
+          9,
+          2,
+          16,
+          8,
+          { 100, 1000, 130, 1066 },
+          4 },
+
+        /* These values preserve historical libmpq behavior, not a format rule. */
+        { "historical mono skip", { 0, 4, 0, 0, 0x82, 0, 0 }, 7, 1, 16, 6, { 0, 30, 58 }, 3 },
+        { "historical stereo skip",
+          { 0, 4, 100, 0, 0xe8, 3, 0x82, 0, 0 },
+          9,
+          2,
+          16,
+          8,
+          { 100, 1000, 1030, 130 },
+          4 },
+        { "historical stereo skip other",
+          { 0, 4, 100, 0, 0xe8, 3, 0, 0x82, 0 },
+          9,
+          2,
+          16,
+          8,
+          { 100, 1000, 130, 158 },
+          4 },
+        { "historical repeated skip",
+          { 0, 4, 100, 0, 0xe8, 3, 0x82, 0x82, 0, 0 },
+          10,
+          2,
+          16,
+          8,
+          { 100, 1000, 130, 1030 },
+          4 },
+        { "historical mono reduction", { 0, 4, 0, 0, 0x83, 0, 0 }, 7, 1, 16, 6, { 0, 14, 27 }, 3 },
+        { "historical stereo reduction",
+          { 0, 4, 100, 0, 0xe8, 3, 0x83, 0, 0 },
+          9,
+          2,
+          16,
+          8,
+          { 100, 1000, 114, 1030 },
+          4 },
+        { "historical stereo reduction other",
+          { 0, 4, 100, 0, 0xe8, 3, 0, 0x83, 0 },
+          9,
+          2,
+          16,
+          8,
+          { 100, 1000, 130, 1014 },
+          4 },
+        { "historical maximum control", { 0, 4, 0, 0, 0xff, 0, 0 }, 7, 1, 16, 6, { 0, 14, 27 }, 3 },
+        { "historical mixed stereo",
+          { 0, 4, 100, 0, 0xe8, 3, 0x81, 0, 0x82, 0x83, 0x41, 0 },
+          12,
+          2,
+          16,
+          10,
+          { 100, 1000, 166, -311, 1030 },
+          5 }
+    };
+    uint8_t repeat_floor[51] = { 0, 4, 0, 0 };
+    uint8_t reduction_floor[12] = { 0, 4, 0, 0 };
+    uint8_t default_code[] = { 0, 4, 0, 0, 0x83, 0, 0 };
+    int16_t repeat_samples[48] = { 0 };
+    const int16_t reduction_samples[] = { 0, 7 };
+    const int16_t default_samples[] = { 0, 14, 27 };
+    size_t i;
+    uint32_t code;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        wave_control_case_s *item = &cases[i];
+        TEST_CHECK(
+            test_adpcm_control_vector(
+                item->name, item->input, item->input_size, item->channels, item->capacity,
+                item->expected_size, item->samples, item->sample_count
+            ) == 0
+        );
+    }
+
+    /* Step size seven at index zero gives a delta of seven for code 0x01. */
+    memset(repeat_floor + 4, 0x80, 46);
+    repeat_floor[50] = 0x01;
+    repeat_samples[47] = 7;
+    TEST_CHECK(
+        test_adpcm_control_vector(
+            "repeat index floor", repeat_floor, sizeof(repeat_floor), 1, 100, 96, repeat_samples, 48
+        ) == 0
+    );
+    memset(reduction_floor + 4, 0x83, 7);
+    reduction_floor[11] = 0x01;
+    TEST_CHECK(
+        test_adpcm_control_vector(
+            "historical reduction floor", reduction_floor, sizeof(reduction_floor), 1, 8, 4,
+            reduction_samples, 2
+        ) == 0
+    );
+
+    /* Every historical default value has the same specified mono outcome. */
+    for (code = 0x83; code <= 0xff; code++) {
+        char name[40];
+        default_code[4] = (uint8_t)code;
+        TEST_CHECK(snprintf(name, sizeof(name), "historical control 0x%02x", code) > 0);
+        TEST_CHECK(
+            test_adpcm_control_vector(
+                name, default_code, sizeof(default_code), 1, 16, 6, default_samples, 3
+            ) == 0
+        );
+    }
+    return 0;
+}
+
 /* Exercise direct mono/stereo ADPCM encoding, decoding, determinism, and quality. */
 static int
 test_adpcm_codec(uint16_t channels)
@@ -905,6 +1113,7 @@ main(void)
     TEST_CHECK(test_temp_path(path, sizeof(path), "wave") == 0);
     TEST_CHECK(test_wave_prefix_boundaries() == 0);
     TEST_CHECK(test_wave_prefix_validation() == 0);
+    TEST_CHECK(test_adpcm_controls() == 0);
     TEST_CHECK(test_adpcm_codec(1) == 0);
     TEST_CHECK(test_adpcm_codec(2) == 0);
     TEST_CHECK(test_adpcm_archive(LIBMPQ_ARCHIVE_VERSION_1, 1) == 0);
