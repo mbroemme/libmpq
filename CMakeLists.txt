@@ -2,7 +2,7 @@
 # Keep the release version synchronized with AC_INIT in configure.ac;
 # it is independent of the Libtool ABI version.
 cmake_minimum_required(VERSION 3.21)
-project(libmpq VERSION 0.9.1 LANGUAGES C)
+project(libmpq VERSION 0.9.2 LANGUAGES C)
 
 # Native Windows/MSVC frontend. Autotools is canonical for Unix and MinGW-w64.
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
