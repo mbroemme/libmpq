@@ -305,9 +305,7 @@ stream_flush_sector(mpq_writer_s *writer)
             writer->data_size < frame_size || writer->data_size % frame_size != 0) {
             requested &= ~(LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO);
 
-            /* Huffman alone is disallowed by v2+ standard and failed a v1 mixed sector. */
-            if (requested == LIBMPQ_COMPRESSION_HUFFMAN ||
-                !libmpq__compression_allowed(
+            if (!libmpq__compression_allowed(
                     writer_codec_version(archive), requested, compression_policy(archive)
                 ))
                 requested = 0;

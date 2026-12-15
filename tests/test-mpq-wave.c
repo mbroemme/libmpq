@@ -1098,6 +1098,9 @@ test_wave_member(
         case 'h':
             expected = LIBMPQ_COMPRESSION_HUFFMAN | LIBMPQ_COMPRESSION_WAVE_MONO;
             break;
+        case 'u':
+            expected = LIBMPQ_COMPRESSION_HUFFMAN;
+            break;
         case 't':
             expected = LIBMPQ_COMPRESSION_HUFFMAN | LIBMPQ_COMPRESSION_WAVE_STEREO;
             break;
@@ -1157,9 +1160,9 @@ cleanup:
 
 /* Preserve RIFF bytes outside the PCM range in mixed WAVE sectors. */
 static int
-test_wave_extent(
+test_wave_extent_case(
     uint32_t version, uint16_t channels, uint32_t sector_size, size_t pcm_size, size_t before_size,
-    size_t after_size, int split, const char *methods
+    size_t after_size, int split, const char *methods, int extended, int huffman, int random_tail
 )
 {
     char path[128];
@@ -1184,10 +1187,12 @@ test_wave_extent(
     int result = 1;
 
     TEST_CHECK(test_temp_path(path, sizeof(path), "wave-extent") == 0);
+    if (extended)
+        create.flags = LIBMPQ_ARCHIVE_CREATE_COMPRESSION_EXTENDED;
     base = make_wave(pcm_size / (channels * 2u), channels, &base_size);
     if (base == NULL)
         goto cleanup;
-    if (before_size == 4 || version >= LIBMPQ_ARCHIVE_VERSION_2)
+    if (huffman)
         options.compression_next |= LIBMPQ_COMPRESSION_HUFFMAN;
     if (before_size == 6)
         options.compression_next |= LIBMPQ_COMPRESSION_ZLIB;
@@ -1209,7 +1214,10 @@ test_wave_extent(
         size_t tail = pcm_offset + pcm_size;
         memcpy(wave + tail, "JUNK", 4);
         put_le32(wave + tail + 4, (uint32_t)after_size);
-        memset(wave + tail + 8, 0x53, after_size);
+        if (random_tail)
+            test_payload(wave + tail + 8, after_size, 9);
+        else
+            memset(wave + tail + 8, 0x53, after_size);
     }
     if (libmpq__archive_create(&archive, path, &create) != 0)
         goto cleanup;
@@ -1285,6 +1293,20 @@ cleanup:
     return 0;
 }
 
+/* Preserve the default compression settings for WAVE extent tests. */
+static int
+test_wave_extent(
+    uint32_t version, uint16_t channels, uint32_t sector_size, size_t pcm_size, size_t before_size,
+    size_t after_size, int split, const char *methods
+)
+{
+    int huffman = before_size == 4 || version >= LIBMPQ_ARCHIVE_VERSION_2;
+    return test_wave_extent_case(
+        version, channels, sector_size, pcm_size, before_size, after_size, split, methods, 0,
+        huffman, 0
+    );
+}
+
 /* Store and extract empty, sector-boundary, XML, WAVE, and nested payloads. */
 int
 main(void)
@@ -1328,7 +1350,7 @@ main(void)
     TEST_CHECK(test_wave_fixtures(2) == 0);
     TEST_CHECK(test_adpcm_rejects_invalid_wave() == 0);
 
-    /* r=raw, z=zlib, m/s=ADPCM, h/t=Huffman+ADPCM, c=zlib+mono ADPCM. */
+    /* r=raw, z=zlib, u=Huffman, m/s=ADPCM, h/t=Huffman+ADPCM, c=zlib+mono ADPCM. */
     TEST_CHECK(test_wave_extent(0, 1, 4096, 5000, 0, 8000, 0, "zrrr") == 0);
     TEST_CHECK(test_wave_extent(0, 1, 4096, 0, 0, 8000, 0, "zr") == 0);
     TEST_CHECK(test_wave_extent(0, 1, 4096, 0, 0, 8000, 1, "zr") == 0);
@@ -1341,12 +1363,28 @@ main(void)
     TEST_CHECK(test_wave_extent(0, 2, 4096, 12288 - 44, 0, 8001, 1, "zssrr") == 0);
     TEST_CHECK(test_wave_extent(1, 1, 512, 2048, 2, 4000, 0, "rhhhrrrrrrrr") == 0);
     TEST_CHECK(test_wave_extent(1, 2, 4096, 12288, 2, 8000, 0, "zrrrr") == 0);
-    TEST_CHECK(test_wave_extent(0, 1, 4096, 12244, 4, 8000, 0, "zhhrr") == 0);
+    TEST_CHECK(test_wave_extent(0, 1, 4096, 12244, 4, 8000, 0, "zhhuu") == 0);
     TEST_CHECK(test_wave_extent(0, 1, 4096, 12244, 6, 8000, 0, "zcczz") == 0);
     TEST_CHECK(test_wave_extent(0, 1, 4096, 12244, 1, 8001, 0, "zmmrr") == 0);
     TEST_CHECK(test_wave_extent(0, 2, 4096, 12244, 1, 8001, 0, "zrrrr") == 0);
     TEST_CHECK(test_wave_extent(2, 1, 4096, 12288 - 44, 0, 8000, 0, "zhhrr") == 0);
     TEST_CHECK(test_wave_extent(3, 2, 4096, 12288 - 44, 0, 8000, 0, "zttrr") == 0);
+    TEST_CHECK(test_wave_extent_case(0, 1, 4096, 5000, 0, 8000, 0, "zuuu", 0, 1, 0) == 0);
+    TEST_CHECK(test_wave_extent_case(0, 1, 4096, 12288 - 44, 0, 8000, 1, "zhhuu", 0, 1, 0) == 0);
+    TEST_CHECK(test_wave_extent_case(0, 2, 4096, 12288 - 44, 0, 8000, 0, "zttuu", 0, 1, 0) == 0);
+    TEST_CHECK(test_wave_extent_case(0, 1, 4096, 12288 - 44, 0, 8000, 0, "zhhuu", 1, 1, 0) == 0);
+    TEST_CHECK(test_wave_extent_case(0, 1, 4096, 12288 - 44, 0, 8000, 0, "zhhrr", 0, 1, 1) == 0);
+    for (uint32_t version = LIBMPQ_ARCHIVE_VERSION_2; version <= LIBMPQ_ARCHIVE_VERSION_4;
+         version++) {
+        TEST_CHECK(
+            test_wave_extent_case(version, 1, 4096, 12288 - 44, 0, 8000, 0, "zhhrr", 0, 1, 0) == 0
+        );
+        TEST_CHECK(
+            test_wave_extent_case(version, 1, 4096, 12288 - 44, 0, 8000, 0, "zhhuu", 1, 1, 0) == 0
+        );
+    }
+    TEST_CHECK(test_wave_extent_case(1, 2, 4096, 12288 - 44, 0, 8000, 0, "zttrr", 0, 1, 0) == 0);
+    TEST_CHECK(test_wave_extent_case(1, 2, 4096, 12288 - 44, 0, 8000, 0, "zttuu", 1, 1, 0) == 0);
     TEST_CHECK(test_temp_path(inner_path, sizeof(inner_path), "wave-inner") == 0);
     TEST_CHECK(test_temp_path(extracted_path, sizeof(extracted_path), "wave-extracted") == 0);
     test_payload(exact, sizeof(exact), 7);
