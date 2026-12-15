@@ -26,6 +26,99 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Decode a fully backed payload with sentinels around the requested output. */
+static int
+test_decode_vector(
+    const char *name, const uint8_t *input, size_t input_size, uint32_t capacity,
+    int32_t expected_result, const uint8_t *expected, size_t expected_size
+)
+{
+    struct huffman_tree_s tree;
+    struct huffman_input_stream_s stream = { 0 };
+    uint8_t output[32];
+    int32_t result;
+    size_t i;
+
+    TEST_CHECK(input_size >= 4 && capacity <= sizeof(output) - 4);
+    TEST_CHECK(expected_size <= capacity);
+    memset(output, 0xa5, sizeof(output));
+    stream.bit_buf = (uint32_t)input[0] | ((uint32_t)input[1] << 8) | ((uint32_t)input[2] << 16) |
+                     ((uint32_t)input[3] << 24);
+    stream.bits = 32;
+    stream.in_buf = input + 4;
+    stream.in_end = input + input_size;
+    libmpq__huffman_tree_init(&tree, LIBMPQ_HUFF_DECOMPRESS);
+    result = libmpq__huffman_decode(&tree, &stream, output + 2, capacity);
+    if (result != expected_result || memcmp(output + 2, expected, expected_size) != 0) {
+        fprintf(stderr, "Huffman vector failed: %s (result %d)\n", name, result);
+        return 1;
+    }
+    for (i = 0; i < sizeof(output); i++) {
+        if ((i < 2 || i >= 2 + expected_size) && output[i] != 0xa5) {
+            fprintf(stderr, "Huffman vector overwrote sentinel: %s\n", name);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Preserve valid short tails and reject missing required symbol bits. */
+static int
+test_short_tails(void)
+{
+    static const uint8_t valid[] = { 0x00, 0x98, 0x12, 0xe8, 0x3f, 0x4c };
+    static const uint8_t short_escape[] = { 0x00, 0x11, 0xe0, 0x02, 0x34 };
+    static const uint8_t first_bytes[] = { 0x00, 0x01, 0x02 };
+    static const uint8_t type_two[] = { 0x02, 0x44, 0x22, 0x91, 0x58, 0x2e };
+    static const uint8_t type_three[] = { 0x03, 0x0c, 0x06, 0x83, 0x51, 0x39 };
+    static const uint8_t reference[][5] = {
+        { 0x01, 0xde, 0x62, 0x04 },       { 0x02, 0xc4, 0x72, 0x01 },
+        { 0x03, 0x8c, 0xca, 0x01 },       { 0x04, 0x2e, 0x53, 0xae, 0x00 },
+        { 0x05, 0xcf, 0x30, 0x05, 0x5b }, { 0x06, 0x26, 0x53, 0xb6, 0x00 },
+        { 0x07, 0xa5, 0x4c, 0x75, 0x0a }, { 0x08, 0xf9, 0x51, 0x05 }
+    };
+    uint8_t repeated[16];
+    size_t i;
+
+    memset(repeated, 0x53, sizeof(repeated));
+    TEST_CHECK(test_decode_vector("zero capacity", valid, sizeof(valid), 0, 0, repeated, 0) == 0);
+    TEST_CHECK(test_decode_vector("short capacity", valid, sizeof(valid), 8, 8, repeated, 8) == 0);
+    TEST_CHECK(
+        test_decode_vector("exact capacity", valid, sizeof(valid), 16, 16, repeated, 16) == 0
+    );
+    TEST_CHECK(
+        test_decode_vector("early end symbol", valid, sizeof(valid), 20, 16, repeated, 16) == 0
+    );
+    TEST_CHECK(
+        test_decode_vector("missing symbol bits", valid, 4, 16, LIBMPQ_ERROR_UNPACK, repeated, 7) ==
+        0
+    );
+    TEST_CHECK(
+        test_decode_vector(
+            "short tail missing bits", valid, 5, 16, LIBMPQ_ERROR_UNPACK, repeated, 12
+        ) == 0
+    );
+    TEST_CHECK(
+        test_decode_vector(
+            "truncated escape literal", short_escape, sizeof(short_escape), 4, LIBMPQ_ERROR_UNPACK,
+            first_bytes, sizeof(first_bytes)
+        ) == 0
+    );
+    TEST_CHECK(test_decode_vector("type two", type_two, sizeof(type_two), 4, 4, repeated, 4) == 0);
+    TEST_CHECK(
+        test_decode_vector("type three", type_three, sizeof(type_three), 4, 4, repeated, 4) == 0
+    );
+    for (i = 1; i <= 8; i++) {
+        size_t length = i == 4 || i == 5 || i == 6 || i == 7 ? 5 : 4;
+        TEST_CHECK(
+            test_decode_vector(
+                "StormLib Huffman type", reference[i - 1], length, 1, 1, repeated, 1
+            ) == 0
+        );
+    }
+    return 0;
+}
+
 /* Verify bit lookahead and refill never read beyond a truncated stream tail. */
 static int
 test_truncated_input(void)
@@ -85,6 +178,7 @@ main(void)
     uint32_t number;
 
     TEST_CHECK(test_truncated_input() == 0);
+    TEST_CHECK(test_short_tails() == 0);
     TEST_CHECK(test_invalid_reusable_item() == 0);
     TEST_CHECK(test_exhausted_item_pool() == 0);
     TEST_CHECK(snprintf(path, sizeof(path), "%s/mpq-v1-features.mpq", FIXTURE_DIR) > 0);

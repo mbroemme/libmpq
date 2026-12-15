@@ -972,6 +972,7 @@ libmpq__huffman_decode(
 
     /* Select whether the quick-decode table can satisfy the current bit prefix. */
     uint32_t has_qd;
+    uint32_t has_prefix;
 
     /* Nothing can be written when the caller requested a zero-length output. */
     if (out_length == 0) {
@@ -993,14 +994,14 @@ libmpq__huffman_decode(
     ht->compression_type_zero = (n8bits == 0) ? 1 : 0;
 
     for (;;) {
-        n7bits = libmpq__huffman_peek_seven_bits(is);
-        if (is->failed) {
-            return LIBMPQ_ERROR_UNPACK;
-        }
+
+        /* A short tail can still contain a complete symbol. */
+        has_prefix = is->bits >= 7 || is->in_buf < is->in_end;
+        n7bits = has_prefix ? libmpq__huffman_peek_seven_bits(is) : 0;
 
         /* Quick-decode entries cache symbols for seven-bit prefixes after tree updates. */
-        qd = &ht->quick_decode_cache[n7bits];
-        has_qd = (qd->tree_update_generation >= ht->tree_update_generation) ? 1 : 0;
+        qd = has_prefix ? &ht->quick_decode_cache[n7bits] : NULL;
+        has_qd = has_prefix && qd->tree_update_generation >= ht->tree_update_generation;
 
         /* Prefer a cache entry, falling back to tree traversal after updates. */
         if (has_qd) {
@@ -1057,7 +1058,7 @@ libmpq__huffman_decode(
                 }
             } while (p_item1->child != NULL);
 
-            if (has_qd == 0) {
+            if (has_prefix && has_qd == 0) {
                 if (bit_count > 7) {
                     qd->tree_update_generation = ht->tree_update_generation;
                     qd->bits = bit_count;
