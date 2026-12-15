@@ -25,6 +25,43 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Check the common decoded-length range without requesting large buffers. */
+static int
+test_block_result_range(void)
+{
+    static const uint32_t lengths[] = {
+        0, 1, INT32_MAX - 1u, INT32_MAX, (uint32_t)INT32_MAX + 1u, UINT32_MAX - 1u, UINT32_MAX
+    };
+    int64_t (*decode)(uint8_t *, uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t) =
+        libmpq__compression_decompress_block;
+    uint8_t input = 0x53;
+    uint8_t output = 0xa5;
+    size_t i;
+
+    for (i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        TEST_CHECK(libmpq__compression_checked_result(lengths[i], lengths[i]) == lengths[i]);
+        if (lengths[i] != 0)
+            TEST_CHECK(
+                libmpq__compression_checked_result(lengths[i], lengths[i] - 1u) ==
+                LIBMPQ_ERROR_UNPACK
+            );
+    }
+    TEST_CHECK(libmpq__compression_checked_result(0, 1) == 0);
+    TEST_CHECK(
+        libmpq__compression_checked_result((int64_t)UINT32_MAX + 1, UINT32_MAX) ==
+        LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(libmpq__compression_checked_result(LIBMPQ_ERROR_UNPACK, 0) == LIBMPQ_ERROR_UNPACK);
+    TEST_CHECK(libmpq__compression_checked_result(LIBMPQ_ERROR_SIZE, 0) == LIBMPQ_ERROR_SIZE);
+    TEST_CHECK(libmpq__compression_checked_result(LIBMPQ_ERROR_MALLOC, 0) == LIBMPQ_ERROR_MALLOC);
+    TEST_CHECK(
+        decode(&input, 1, &output, 1, LIBMPQ_FLAG_COMPRESS_NONE, LIBMPQ_ARCHIVE_VERSION_1) == 1
+    );
+    TEST_CHECK(input == 0x53);
+    TEST_CHECK(output == 0x53);
+    return 0;
+}
+
 /* Enumerate policies independently of the production encoder's validation. */
 static int
 test_policies(void)
@@ -448,6 +485,7 @@ main(void)
 
     TEST_CHECK(test_temp_path(path, sizeof(path), "compression") == 0);
     TEST_CHECK(test_candidate_bounds() == 0);
+    TEST_CHECK(test_block_result_range() == 0);
     TEST_CHECK(test_policies() == 0);
     TEST_CHECK(test_modern_sector_semantics() == 0);
     TEST_CHECK(test_huffman_stage(16, 0x53, LIBMPQ_COMPRESSION_HUFFMAN, 7) == 0);

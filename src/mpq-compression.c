@@ -894,18 +894,29 @@ libmpq__compression_encode_sector(
     return 0;
 }
 
+/* Preserve a decoded byte count while rejecting output beyond its capacity. */
+int64_t
+libmpq__compression_checked_result(int64_t result, uint32_t capacity)
+{
+    if (result < 0)
+        return result;
+    if (result > capacity)
+        return LIBMPQ_ERROR_UNPACK;
+    return result;
+}
+
 /*
  * Decompress one archive block according to its MPQ compression flags.
  * Raw data is copied directly, while PKWARE and multi-compression payloads
  * are dispatched to the codec layer with MPQ-compatible expansion semantics.
  */
-int32_t
+int64_t
 libmpq__compression_decompress_block(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size,
     uint32_t compression_type, uint32_t format_version
 )
 {
-    int32_t tb = 0;
+    int64_t tb = 0;
     int pkzip = compression_type == LIBMPQ_FLAG_COMPRESS_PKZIP;
 
     if (compression_type == LIBMPQ_FLAG_COMPRESS_NONE) {
@@ -920,12 +931,18 @@ libmpq__compression_decompress_block(
             if (in_size >= out_size) {
                 memcpy(out_buf, in_buf, out_size);
                 tb = out_size;
+            } else if (out_size > INT32_MAX) {
+                return LIBMPQ_ERROR_SIZE;
             } else if ((tb = libmpq__compression_decompress_pkzip(
                             in_buf, in_size, out_buf, out_size
                         )) < 0) {
                 return tb;
             }
         } else if (in_size < out_size) {
+
+            /* Signed codec results cannot represent a larger decoded block. */
+            if (out_size > INT32_MAX)
+                return LIBMPQ_ERROR_SIZE;
             if (in_buf != NULL && in_size > 0)
                 pkzip = (in_buf[0] & LIBMPQ_COMPRESSION_PKZIP) != 0;
             if ((tb = libmpq__compression_decompress_multi(
@@ -942,7 +959,7 @@ libmpq__compression_decompress_block(
      * A PKWARE stage may produce a shorter intermediate stream, but a complete
      * MPQ block must produce exactly its declared unpacked size.
      */
-    if (pkzip && tb >= 0 && (uint32_t)tb != out_size)
+    if (pkzip && tb >= 0 && tb != out_size)
         return LIBMPQ_ERROR_UNPACK;
-    return tb;
+    return libmpq__compression_checked_result(tb, out_size);
 }

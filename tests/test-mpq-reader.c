@@ -4133,10 +4133,72 @@ test_zero_sector_members(void)
     return 0;
 }
 
+/* Small members remain readable with the largest accepted sector shifts. */
+static int
+test_large_sector_header(void)
+{
+    static const unsigned shifts[] = { 21, 22, 23 };
+    uint8_t *image = NULL;
+    size_t image_size = 0;
+    char source_path[512];
+    char path[128];
+    int64_t (*decode)(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t) =
+        libmpq__reader_packed_block_decode;
+    uint8_t raw_input = 0x53;
+    uint8_t raw_output = 0xa5;
+    size_t i;
+
+    TEST_CHECK(decode(0, LIBMPQ_ARCHIVE_VERSION_1, &raw_input, 1, &raw_output, 1) == 1);
+    TEST_CHECK(raw_input == 0x53);
+    TEST_CHECK(raw_output == 0x53);
+    TEST_CHECK(
+        snprintf(source_path, sizeof(source_path), "%s/mpq-v1-features.mpq", FIXTURE_DIR) > 0
+    );
+    TEST_CHECK(test_read_path(source_path, &image, &image_size) == 0 && image_size >= 32);
+    TEST_CHECK(test_temp_path(path, sizeof(path), "large-sector-header") == 0);
+    for (i = 0; i < sizeof(shifts) / sizeof(shifts[0]); i++) {
+        mpq_archive_s *archive = NULL;
+        FILE *file;
+        uint32_t number;
+        uint32_t blocks;
+        libmpq__off_t size;
+        libmpq__off_t transferred = 0;
+        uint8_t output[392];
+        char hash[65];
+
+        libmpq__store_le16(image + 14, (uint16_t)shifts[i]);
+        file = fopen(path, "wb");
+        TEST_CHECK(file != NULL);
+        TEST_CHECK(fwrite(image, 1, image_size, file) == image_size);
+        TEST_CHECK(fclose(file) == 0);
+        if (shifts[i] == 23) {
+            TEST_CHECK(libmpq__archive_open(&archive, path, 0) == LIBMPQ_ERROR_FORMAT);
+            TEST_CHECK(archive == NULL);
+            continue;
+        }
+        TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+        TEST_CHECK(archive->block_size == (512u << shifts[i]));
+        TEST_CHECK(libmpq__file_number(archive, "overview.txt", &number) == 0);
+        TEST_CHECK(libmpq__file_blocks(archive, number, &blocks) == 0 && blocks == 1);
+        TEST_CHECK(libmpq__file_size_unpacked(archive, number, &size) == 0 && size == 392);
+        TEST_CHECK(libmpq__file_read(archive, number, output, sizeof(output), &transferred) == 0);
+        TEST_CHECK(transferred == 392);
+        TEST_CHECK(test_sha256(output, sizeof(output), hash) == 0);
+        TEST_CHECK(
+            strcmp(hash, "722f1acc2acd306abaed0466ffbbfd568e09f5e7da8d63eba86f19c1c2adde73") == 0
+        );
+        TEST_CHECK(libmpq__archive_close(archive) == 0);
+    }
+    free(image);
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
 /* Validate fixture metadata and extraction through the reader-facing API. */
 int
 main(void)
 {
+    TEST_CHECK(test_large_sector_header() == 0);
     TEST_CHECK(test_zero_sector_members() == 0);
     TEST_CHECK(test_compressed_classic_mixed() == 0);
     TEST_CHECK(test_compressed_classic() == 0);

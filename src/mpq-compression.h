@@ -133,13 +133,16 @@ int32_t libmpq__compression_encode_sector(
     libmpq_compression_policy_t policy, uint8_t **output, size_t *output_size, uint8_t *emitted_mask
 );
 
+/* Preserve errors and reject a decoded count beyond the supplied capacity. */
+int64_t libmpq__compression_checked_result(int64_t result, uint32_t capacity);
+
 /*
  * Decode one archive block according to compression_type. Raw blocks are
  * copied directly; compressed blocks are dispatched through the multi-stage
  * decoder. The return value is the number of unpacked bytes or a negative
  * libmpq error, and neither caller-provided buffer is released here.
  */
-int32_t libmpq__compression_decompress_block(
+int64_t libmpq__compression_decompress_block(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size,
     uint32_t compression_type, uint32_t format_version
 );

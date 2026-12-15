@@ -1353,7 +1353,7 @@ libmpq__reader_packed_block_check(
 }
 
 /* Invoke the same codec selection for normal reads and retained sectors. */
-int32_t
+int64_t
 libmpq__reader_packed_block_decode(
     uint32_t flags, uint32_t version, uint8_t *packed, uint32_t size, uint8_t *out,
     uint32_t plain_size
@@ -1362,7 +1362,7 @@ libmpq__reader_packed_block_decode(
     uint32_t method = flags & (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE);
     if (method == (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE))
         return LIBMPQ_ERROR_UNPACK;
-    int32_t result = libmpq__compression_decompress_block(
+    int64_t result = libmpq__compression_decompress_block(
         packed, size, out, plain_size, method != 0 ? method : LIBMPQ_FLAG_COMPRESS_NONE, version
     );
     return result < 0 ? LIBMPQ_ERROR_UNPACK : result;
@@ -1506,11 +1506,10 @@ sector_checksums(mpq_archive_s *archive, uint32_t number, uint32_t **checksums)
     status = libmpq__source_read_at(archive->source, offset, packed, packed_size);
     if (status < 0)
         goto cleanup;
-    status = libmpq__compression_decompress_block(
-        packed, packed_size, (uint8_t *)table, size, LIBMPQ_FLAG_COMPRESS_MULTI,
-        archive->mpq_header.version
-    );
-    if (status < 0 || (uint64_t)status != size) {
+    if (libmpq__compression_decompress_block(
+            packed, packed_size, (uint8_t *)table, size, LIBMPQ_FLAG_COMPRESS_MULTI,
+            archive->mpq_header.version
+        ) != (int64_t)size) {
         status = LIBMPQ_ERROR_FORMAT;
         goto cleanup;
     }
@@ -1567,6 +1566,7 @@ libmpq__reader_block_read_acquired(
     uint32_t in_size;
     libmpq__off_t unpacked_size;
     uint8_t *in_buf;
+    int64_t decoded = 0;
     int32_t result = reader_block_span(mpq_archive, file_number, block_number, &offset, &in_size);
 
     if (result != 0)
@@ -1593,7 +1593,7 @@ libmpq__reader_block_read_acquired(
         libmpq__reader_packed_block_check(
             flags, in_buf, in_size, (uint32_t)unpacked_size, checksum, mismatches, lossy
         );
-        result = libmpq__reader_packed_block_decode(
+        decoded = libmpq__reader_packed_block_decode(
             flags, mpq_archive->mpq_header.version, in_buf, in_size, out_buf,
             (uint32_t)unpacked_size
         );
@@ -1602,8 +1602,10 @@ libmpq__reader_block_read_acquired(
         free(in_buf);
     if (result < 0)
         return result;
+    if (decoded < 0)
+        return LIBMPQ_ERROR_UNPACK;
     if (transferred != NULL)
-        *transferred = result;
+        *transferred = decoded;
     return 0;
 }
 

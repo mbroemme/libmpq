@@ -150,7 +150,7 @@ decode(
 )
 {
     uint8_t *mutable_packed = malloc(packed_size ? packed_size : 1);
-    int32_t result;
+    int64_t result;
 
     if (mutable_packed == NULL)
         return 0;
@@ -230,7 +230,7 @@ run_case(const benchmark_case_s *case_info, unsigned runs)
     }
     for (run = 0; run < runs; run++) {
         uint8_t *mutable_packed = malloc(packed_size ? packed_size : 1);
-        int32_t result;
+        int64_t result;
         double start;
         double duration;
 

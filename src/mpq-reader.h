@@ -98,7 +98,7 @@ void libmpq__reader_packed_block_check(
     uint32_t flags, const uint8_t *packed, uint32_t size, uint32_t plain_size,
     const uint32_t *checksum, uint32_t *mismatches, int *lossy
 );
-int32_t libmpq__reader_packed_block_decode(
+int64_t libmpq__reader_packed_block_decode(
     uint32_t flags, uint32_t version, uint8_t *packed, uint32_t size, uint8_t *out,
     uint32_t plain_size
 );

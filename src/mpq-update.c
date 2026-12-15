@@ -2103,12 +2103,12 @@ update_range_retain(
     if (size == logical)
         plain = packed;
     else if (check->source_decoded == (writer != NULL)) {
-        result = libmpq__reader_packed_block_decode(
+        int64_t decoded = libmpq__reader_packed_block_decode(
             check->storage, archive->mpq_header.version, packed, size, plain, logical
         );
-        if (result < 0)
-            return result;
-        if ((uint32_t)result != logical)
+        if (decoded < 0)
+            return LIBMPQ_ERROR_UNPACK;
+        if (decoded != logical)
             return LIBMPQ_ERROR_READ;
     }
     if (writer == NULL)
