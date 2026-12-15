@@ -270,7 +270,7 @@ test_wave_prefix_validation(void)
 
 /* Check a fixed ADPCM stream and every byte outside its decoded output. */
 static int
-test_adpcm_control_vector(
+test_adpcm_vector(
     const char *name, uint8_t *input, size_t input_size, int32_t channels, int32_t capacity,
     int32_t expected_size, const int16_t *samples, size_t sample_count
 )
@@ -300,6 +300,201 @@ test_adpcm_control_vector(
 failure:
     test_failure(__FILE__, __LINE__, name);
     return 1;
+}
+
+/* Reject each invalid encoder operand without changing caller-owned outputs. */
+static int
+test_adpcm_encoder_boundaries(void)
+{
+    static const uint8_t pcm[8] = { 100, 0, 0xe8, 3, 0, 0, 0, 0 };
+    static const uint8_t mono_encoded[] = { 0, 4, 100, 0 };
+    static const uint8_t stereo_encoded[] = { 0, 4, 100, 0, 0xe8, 3 };
+    struct
+    {
+        const char *name;
+        uint32_t size;
+        uint32_t channels;
+        int null_input;
+        int null_output;
+        int null_size;
+    } cases[] = { { "encoder null output", 2, 1, 0, 1, 0 },
+                  { "encoder null size", 2, 1, 0, 0, 1 },
+                  { "encoder null input", 2, 1, 1, 0, 0 },
+                  { "encoder zero channels", 2, 0, 0, 0, 0 },
+                  { "encoder three channels", 2, 3, 0, 0, 0 },
+                  { "encoder maximum channels", 2, UINT32_MAX, 0, 0, 0 },
+                  { "encoder empty mono", 0, 1, 0, 0, 0 },
+                  { "encoder short mono", 1, 1, 0, 0, 0 },
+                  { "encoder incomplete mono", 3, 1, 0, 0, 0 },
+                  { "encoder empty stereo", 0, 2, 0, 0, 0 },
+                  { "encoder short stereo", 2, 2, 0, 0, 0 },
+                  { "encoder incomplete stereo", 5, 2, 0, 0, 0 },
+                  { "encoder second incomplete frame", 6, 2, 0, 0, 0 } };
+    uint8_t marker = 0xa5;
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint8_t *encoded = &marker;
+        uint32_t encoded_size = UINT32_C(0x13579bdf);
+        int32_t result = libmpq__wave_compress(
+            cases[i].null_input ? NULL : pcm, cases[i].size, cases[i].null_output ? NULL : &encoded,
+            cases[i].null_size ? NULL : &encoded_size, cases[i].channels
+        );
+        if (result != LIBMPQ_ERROR_FORMAT || encoded != &marker ||
+            encoded_size != UINT32_C(0x13579bdf) || marker != 0xa5) {
+            test_failure(__FILE__, __LINE__, cases[i].name);
+            return 1;
+        }
+    }
+
+    for (i = 1; i <= 2; i++) {
+        const uint8_t *expected = i == 1 ? mono_encoded : stereo_encoded;
+        uint32_t expected_size = i == 1 ? sizeof(mono_encoded) : sizeof(stereo_encoded);
+        uint8_t *encoded = NULL;
+        uint32_t encoded_size = 0;
+        uint8_t decoded[4] = { 0xa5, 0xa5, 0xa5, 0xa5 };
+        if (libmpq__wave_compress(pcm, (uint32_t)(i * 2), &encoded, &encoded_size, (uint32_t)i) !=
+                0 ||
+            encoded == NULL || encoded_size != expected_size ||
+            memcmp(encoded, expected, expected_size) != 0 ||
+            libmpq__wave_decompress(
+                decoded, (int32_t)(i * 2), encoded, (int32_t)encoded_size, (int32_t)i
+            ) != (int32_t)(i * 2) ||
+            memcmp(decoded, pcm, i * 2) != 0 ||
+            (i == 1 && (decoded[2] != 0xa5 || decoded[3] != 0xa5))) {
+            free(encoded);
+            test_failure(__FILE__, __LINE__, "encoder minimum frame");
+            return 1;
+        }
+        free(encoded);
+    }
+    return 0;
+}
+
+/* Verify the invalid decoder contract and preserve a real output backing. */
+static int
+test_adpcm_decoder_rejections(void)
+{
+    struct
+    {
+        const char *name;
+        int32_t input_size;
+        int32_t capacity;
+        int32_t channels;
+        int null_input;
+        int null_output;
+        uint8_t shift;
+    } cases[] = { { "decoder null input", 4, 4, 1, 1, 0, 4 },
+                  { "decoder null output", 4, 4, 1, 0, 1, 4 },
+                  { "decoder both buffers null", 4, 4, 1, 1, 1, 4 },
+                  { "decoder negative capacity", 4, -1, 1, 0, 0, 4 },
+                  { "decoder zero channels", 4, 4, 0, 0, 0, 4 },
+                  { "decoder negative channels", 4, 4, -1, 0, 0, 4 },
+                  { "decoder three channels", 6, 4, 3, 0, 0, 4 },
+                  { "decoder negative input size", -1, 4, 1, 0, 0, 4 },
+                  { "decoder empty input", 0, 4, 1, 0, 0, 4 },
+                  { "decoder short header", 1, 4, 1, 0, 0, 4 },
+                  { "decoder no mono seed", 2, 4, 1, 0, 0, 4 },
+                  { "decoder partial mono seed", 3, 4, 1, 0, 0, 4 },
+                  { "decoder no second stereo seed", 4, 4, 2, 0, 0, 4 },
+                  { "decoder partial second stereo seed", 5, 4, 2, 0, 0, 4 },
+                  { "decoder first invalid shift", 4, 4, 1, 0, 0, 32 },
+                  { "decoder extreme invalid shift", 4, 4, 1, 0, 0, 255 } };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uint8_t input[6] = { 0, 4, 100, 0, 0xe8, 3 };
+        uint8_t output[12];
+        size_t j;
+        int32_t result;
+        input[1] = cases[i].shift;
+        memset(output, 0xa5, sizeof(output));
+        result = libmpq__wave_decompress(
+            cases[i].null_output ? NULL : output + 3, cases[i].capacity,
+            cases[i].null_input ? NULL : input, cases[i].input_size, cases[i].channels
+        );
+        if (result != 0) {
+            test_failure(__FILE__, __LINE__, cases[i].name);
+            return 1;
+        }
+        for (j = 0; j < sizeof(output); j++) {
+            if (output[j] != 0xa5) {
+                test_failure(__FILE__, __LINE__, cases[i].name);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Check seed and ordinary-delta boundaries with exact PCM and sentinels. */
+static int
+test_adpcm_decoder_boundaries(void)
+{
+    struct
+    {
+        const char *name;
+        uint8_t input[8];
+        uint8_t input_size;
+        uint8_t channels;
+        uint8_t capacity;
+        uint8_t expected_size;
+        int16_t samples[4];
+        uint8_t sample_count;
+    } cases[] = {
+        { "mono seed zero", { 0, 4, 100, 0 }, 4, 1, 0, 0, { 0 }, 0 },
+        { "mono seed one", { 0, 4, 100, 0 }, 4, 1, 1, 0, { 0 }, 0 },
+        { "mono seed exact", { 0, 4, 100, 0 }, 4, 1, 2, 2, { 100 }, 1 },
+        { "mono seed odd", { 0, 4, 100, 0 }, 4, 1, 3, 2, { 100 }, 1 },
+        { "stereo seed zero", { 0, 4, 100, 0, 0xe8, 3 }, 6, 2, 0, 0, { 0 }, 0 },
+        { "stereo seed one", { 0, 4, 100, 0, 0xe8, 3 }, 6, 2, 1, 0, { 0 }, 0 },
+        { "stereo seed two", { 0, 4, 100, 0, 0xe8, 3 }, 6, 2, 2, 2, { 100 }, 1 },
+        { "stereo seed three", { 0, 4, 100, 0, 0xe8, 3 }, 6, 2, 3, 2, { 100 }, 1 },
+        { "stereo seed four", { 0, 4, 100, 0, 0xe8, 3 }, 6, 2, 4, 4, { 100, 1000 }, 2 },
+        { "mono delta two", { 0, 4, 100, 0, 0 }, 5, 1, 2, 2, { 100 }, 1 },
+        { "mono delta three", { 0, 4, 100, 0, 0 }, 5, 1, 3, 2, { 100 }, 1 },
+        { "mono delta four", { 0, 4, 100, 0, 0 }, 5, 1, 4, 4, { 100, 130 }, 2 },
+        { "mono delta five", { 0, 4, 100, 0, 0 }, 5, 1, 5, 4, { 100, 130 }, 2 },
+        { "stereo delta four", { 0, 4, 100, 0, 0xe8, 3, 0, 0 }, 8, 2, 4, 4, { 100, 1000 }, 2 },
+        { "stereo delta five", { 0, 4, 100, 0, 0xe8, 3, 0, 0 }, 8, 2, 5, 4, { 100, 1000 }, 2 },
+        { "stereo delta six", { 0, 4, 100, 0, 0xe8, 3, 0, 0 }, 8, 2, 6, 6, { 100, 1000, 130 }, 3 },
+        { "stereo delta seven",
+          { 0, 4, 100, 0, 0xe8, 3, 0, 0 },
+          8,
+          2,
+          7,
+          6,
+          { 100, 1000, 130 },
+          3 },
+        { "stereo delta eight",
+          { 0, 4, 100, 0, 0xe8, 3, 0, 0 },
+          8,
+          2,
+          8,
+          8,
+          { 100, 1000, 130, 1030 },
+          4 },
+        { "stereo delta nine",
+          { 0, 4, 100, 0, 0xe8, 3, 0, 0 },
+          8,
+          2,
+          9,
+          8,
+          { 100, 1000, 130, 1030 },
+          4 },
+        { "minimum shift", { 0, 0, 100, 0, 0 }, 5, 1, 4, 4, { 100, 594 }, 2 },
+        { "maximum shift", { 0, 31, 100, 0, 0 }, 5, 1, 4, 4, { 100, 100 }, 2 }
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if (test_adpcm_vector(
+                cases[i].name, cases[i].input, cases[i].input_size, cases[i].channels,
+                cases[i].capacity, cases[i].expected_size, cases[i].samples, cases[i].sample_count
+            ) != 0)
+            return 1;
+    }
+    return 0;
 }
 
 /* Exercise agreed controls and explicitly preserve historical libmpq controls. */
@@ -437,7 +632,7 @@ test_adpcm_controls(void)
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         wave_control_case_s *item = &cases[i];
         TEST_CHECK(
-            test_adpcm_control_vector(
+            test_adpcm_vector(
                 item->name, item->input, item->input_size, item->channels, item->capacity,
                 item->expected_size, item->samples, item->sample_count
             ) == 0
@@ -449,14 +644,14 @@ test_adpcm_controls(void)
     repeat_floor[50] = 0x01;
     repeat_samples[47] = 7;
     TEST_CHECK(
-        test_adpcm_control_vector(
+        test_adpcm_vector(
             "repeat index floor", repeat_floor, sizeof(repeat_floor), 1, 100, 96, repeat_samples, 48
         ) == 0
     );
     memset(reduction_floor + 4, 0x83, 7);
     reduction_floor[11] = 0x01;
     TEST_CHECK(
-        test_adpcm_control_vector(
+        test_adpcm_vector(
             "historical reduction floor", reduction_floor, sizeof(reduction_floor), 1, 8, 4,
             reduction_samples, 2
         ) == 0
@@ -466,9 +661,11 @@ test_adpcm_controls(void)
     for (code = 0x83; code <= 0xff; code++) {
         char name[40];
         default_code[4] = (uint8_t)code;
-        TEST_CHECK(snprintf(name, sizeof(name), "historical control 0x%02x", code) > 0);
         TEST_CHECK(
-            test_adpcm_control_vector(
+            snprintf(name, sizeof(name), "historical control 0x%02x", (unsigned int)code) > 0
+        );
+        TEST_CHECK(
+            test_adpcm_vector(
                 name, default_code, sizeof(default_code), 1, 16, 6, default_samples, 3
             ) == 0
         );
@@ -1113,6 +1310,9 @@ main(void)
     TEST_CHECK(test_temp_path(path, sizeof(path), "wave") == 0);
     TEST_CHECK(test_wave_prefix_boundaries() == 0);
     TEST_CHECK(test_wave_prefix_validation() == 0);
+    TEST_CHECK(test_adpcm_encoder_boundaries() == 0);
+    TEST_CHECK(test_adpcm_decoder_rejections() == 0);
+    TEST_CHECK(test_adpcm_decoder_boundaries() == 0);
     TEST_CHECK(test_adpcm_controls() == 0);
     TEST_CHECK(test_adpcm_codec(1) == 0);
     TEST_CHECK(test_adpcm_codec(2) == 0);

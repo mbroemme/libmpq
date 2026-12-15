@@ -222,12 +222,13 @@ if(BUILD_TESTING)
     add_library(mpq-fault-base STATIC $<TARGET_OBJECTS:mpq-core>)
     set_target_properties(mpq-fault-base PROPERTIES LINKER_LANGUAGE C)
 
-    # Recompile just the four modules that own the tested allocations.
+    # Recompile just the five modules that own the tested allocations.
     add_library(mpq-fault-alloc OBJECT
         src/mpq-writer.c
         src/mpq-file.c
         src/mpq-compression.c
         src/mpq-pkware.c
+        src/mpq-wave.c
     )
     target_include_directories(mpq-fault-alloc PRIVATE include src)
     target_link_libraries(mpq-fault-alloc PRIVATE ${codec_libraries})

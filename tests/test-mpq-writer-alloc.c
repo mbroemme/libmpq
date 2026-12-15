@@ -19,6 +19,7 @@
 
 /* Only the four replacement modules receive the allocation macros. */
 #include "mpq-api.h"
+#include "mpq-wave.h"
 #include "mpq-writer.h"
 #define LIBMPQ_TEST_ALLOC_IMPLEMENTATION
 #include "test-mpq-helper.h"
@@ -327,10 +328,53 @@ test_single_allocations(void)
     return 0;
 }
 
+/* Fail the private WAVE allocation, then verify a clean successful retry. */
+static int
+test_wave_allocation(void)
+{
+    uint8_t pcm[] = { 100, 0, 130, 0 };
+    uint8_t marker = 0xa5;
+    uint8_t decoded[] = { 0xa5, 0xa5, 0xa5, 0xa5, 0xa5 };
+    uint8_t *encoded = &marker;
+    uint32_t encoded_size = UINT32_C(0x13579bdf);
+
+    TEST_CHECK(single_live == 0);
+    single_calls = 0;
+    single_failures = 0;
+    single_fail = 0;
+    single_tracking = 1;
+    int32_t result = libmpq__wave_compress(pcm, sizeof(pcm), &encoded, &encoded_size, 1);
+    single_tracking = 0;
+    TEST_CHECK(result == LIBMPQ_ERROR_MALLOC && single_calls == 1 && single_failures == 1);
+    TEST_CHECK(encoded == &marker && encoded_size == UINT32_C(0x13579bdf));
+    TEST_CHECK(marker == 0xa5 && single_live == 0);
+
+    single_calls = 0;
+    single_fail = -1;
+    single_tracking = 1;
+    result = libmpq__wave_compress(pcm, sizeof(pcm), &encoded, &encoded_size, 1);
+    single_tracking = 0;
+    TEST_CHECK(result == 0 && single_calls == 1 && single_failures == 1);
+    TEST_CHECK(encoded != NULL && encoded != &marker && encoded_size == 5 && single_live == 1);
+    TEST_CHECK(
+        encoded[0] == 0 && encoded[1] == 4 && encoded[2] == 100 && encoded[3] == 0 &&
+        encoded[4] == 0
+    );
+    TEST_CHECK(libmpq__wave_decompress(decoded, 4, encoded, 5, 1) == 4);
+    TEST_CHECK(
+        decoded[0] == 100 && decoded[1] == 0 && decoded[2] == 130 && decoded[3] == 0 &&
+        decoded[4] == 0xa5
+    );
+    test_writer_free(encoded);
+    TEST_CHECK(single_live == 0);
+    return 0;
+}
+
 /* Run only allocation scenarios; the production writer matrix runs separately. */
 int
 main(void)
 {
+    TEST_CHECK(test_wave_allocation() == 0);
     TEST_CHECK(test_single_allocations() == 0);
     TEST_CHECK(test_single_reallocation() == 0);
     return 0;

@@ -210,7 +210,8 @@ libmpq__wave_decompress(
     int32_t count = 0;
     uint32_t shift;
 
-    if (channels < 1 || channels > 2 || in_length < 2 + channels * 2) {
+    if (out_buf == NULL || in_buf == NULL || out_length < 0 || channels < 1 || channels > 2 ||
+        in_length < 2 + channels * 2) {
         return 0;
     }
 

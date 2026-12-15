@@ -289,13 +289,14 @@ test_wave_SOURCES = \
 test_writer_SOURCES = test-mpq-writer.c $(COMMON_SOURCES)
 test_writer_LDADD = $(test_attributes_LDADD)
 
-# Compile only the four allocation owners with the forced helper header.
+# Compile only the five allocation owners with the forced helper header.
 check_LTLIBRARIES = libmpq-fault-alloc.la
 libmpq_fault_alloc_la_SOURCES = \
 	../src/mpq-writer.c \
 	../src/mpq-file.c \
 	../src/mpq-compression.c \
-	../src/mpq-pkware.c
+	../src/mpq-pkware.c \
+	../src/mpq-wave.c
 libmpq_fault_alloc_la_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
 	-I$(top_builddir) \
