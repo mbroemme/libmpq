@@ -678,11 +678,12 @@ static int
 test_adpcm_codec(uint16_t channels)
 {
     const size_t samples = 257;
-    size_t pcm_size = samples * channels * 2;
-    uint8_t *pcm = malloc(pcm_size);
+    size_t sample_count;
+    size_t pcm_size;
+    uint8_t *pcm = NULL;
     uint8_t *encoded = NULL;
     uint8_t *encoded_again = NULL;
-    uint8_t *decoded = calloc(1, pcm_size);
+    uint8_t *decoded = NULL;
     uint8_t shift;
     uint32_t encoded_size = 0;
     uint32_t encoded_again_size = 0;
@@ -691,6 +692,14 @@ test_adpcm_codec(uint16_t channels)
     int32_t maximum_error = 0;
     size_t i;
 
+    if (channels != 1 && channels != 2)
+        goto failure;
+    sample_count = samples * channels;
+    if (sample_count == 0 || sample_count > (size_t)INT32_MAX / 2)
+        goto failure;
+    pcm_size = sample_count * 2;
+    pcm = malloc(pcm_size);
+    decoded = calloc(1, pcm_size);
     if (pcm == NULL || decoded == NULL) {
         test_failure(__FILE__, __LINE__, "pcm != NULL && decoded != NULL");
         free(decoded);
@@ -704,9 +713,8 @@ test_adpcm_codec(uint16_t channels)
             pcm, (uint32_t)pcm_size, &encoded_again, &encoded_again_size, channels
         ) != 0)
         goto failure;
-    if (encoded_size != encoded_again_size || memcmp(encoded, encoded_again, encoded_size) != 0)
-        goto failure;
-    if (encoded_size >= pcm_size)
+    if (encoded_size != encoded_again_size || encoded_size < 2 || encoded_size >= pcm_size ||
+        memcmp(encoded, encoded_again, encoded_size) != 0)
         goto failure;
     shift = encoded[1];
     decoded_size = libmpq__wave_decompress(
@@ -714,7 +722,7 @@ test_adpcm_codec(uint16_t channels)
     );
     if (decoded_size != (int32_t)pcm_size)
         goto failure;
-    for (i = 0; i < pcm_size / 2; ++i) {
+    for (i = 0; i < sample_count; ++i) {
         int32_t original = (int16_t)(pcm[i * 2] | ((uint16_t)pcm[i * 2 + 1] << 8));
         int32_t result = (int16_t)(decoded[i * 2] | ((uint16_t)decoded[i * 2 + 1] << 8));
         int32_t error = original - result;
@@ -724,7 +732,7 @@ test_adpcm_codec(uint16_t channels)
         if (error > maximum_error)
             maximum_error = error;
     }
-    if (absolute_error / (pcm_size / 2) >= 6000 || maximum_error >= 16000)
+    if (absolute_error / sample_count >= 6000 || maximum_error >= 16000)
         goto failure;
     encoded[1] = 32;
     if (libmpq__wave_decompress(
@@ -1056,17 +1064,27 @@ test_wave_member(
     uint32_t blocks;
     uint32_t block;
     size_t output_size;
+    size_t pcm_end;
+    size_t expected_blocks;
+    uint64_t sector_table_size;
     libmpq__off_t offset;
     libmpq__off_t packed;
     int result = 1;
 
+    if (wave == NULL || wave_size == 0 || sector_size == 0 || pcm_offset > wave_size ||
+        pcm_size > wave_size - pcm_offset)
+        goto cleanup;
+    pcm_end = pcm_offset + pcm_size;
+    expected_blocks = 1 + (wave_size - 1) / sector_size;
     if (libmpq__file_number(archive, name, &number) != 0 ||
         libmpq__file_blocks(archive, number, &blocks) != 0 ||
         libmpq__file_offset(archive, number, &offset) != 0 ||
-        libmpq__file_size_packed(archive, number, &packed) != 0 || strlen(methods) != blocks ||
-        offset < 0 || (uint64_t)offset > raw_size || (uint64_t)packed > raw_size - (size_t)offset ||
-        (uint64_t)packed < (uint64_t)(blocks + 1u) * 4u ||
-        get_le32(raw + offset) != (blocks + 1u) * 4u)
+        libmpq__file_size_packed(archive, number, &packed) != 0 ||
+        (size_t)blocks != expected_blocks || strlen(methods) != blocks || offset < 0 ||
+        (uint64_t)offset > raw_size || (uint64_t)packed > raw_size - (size_t)offset)
+        goto cleanup;
+    sector_table_size = ((uint64_t)blocks + 1u) * 4u;
+    if ((uint64_t)packed < sector_table_size || get_le32(raw + offset) != sector_table_size)
         goto cleanup;
     lossy = calloc(blocks ? blocks : 1, 1);
     if (lossy == NULL)
@@ -1074,14 +1092,18 @@ test_wave_member(
     for (block = 0; block < blocks; block++) {
         size_t begin = (size_t)block * sector_size;
         size_t length = wave_size - begin;
-        size_t start = (size_t)offset + get_le32(raw + offset + block * 4u);
-        size_t end = (size_t)offset + get_le32(raw + offset + (block + 1u) * 4u);
+        uint32_t relative_start = get_le32(raw + offset + (size_t)block * 4u);
+        uint32_t relative_end = get_le32(raw + offset + ((size_t)block + 1u) * 4u);
+        size_t start;
+        size_t end;
         uint8_t expected;
 
+        if (relative_start >= relative_end || relative_end > (uint64_t)packed)
+            goto cleanup;
+        start = (size_t)offset + relative_start;
+        end = (size_t)offset + relative_end;
         if (length > sector_size)
             length = sector_size;
-        if (start >= end || end > raw_size)
-            goto cleanup;
         switch (methods[block]) {
         case 'r':
             expected = 0;
@@ -1120,10 +1142,7 @@ test_wave_member(
     }
     if (test_archive_read(archive, number, &output, &output_size) != 0 ||
         output_size != wave_size || memcmp(wave, output, pcm_offset) != 0 ||
-        memcmp(
-            wave + pcm_offset + pcm_size, output + pcm_offset + pcm_size,
-            wave_size - pcm_offset - pcm_size
-        ) != 0)
+        memcmp(wave + pcm_end, output + pcm_end, wave_size - pcm_end) != 0)
         goto cleanup;
     for (block = 0; block < blocks; block++) {
         size_t begin = (size_t)block * sector_size;
@@ -1136,9 +1155,12 @@ test_wave_member(
     if (strpbrk(methods, "mshtc") != NULL) {
         uint64_t error_sum = 0;
         uint32_t maximum_error = 0;
+        size_t sample_count = pcm_size / 2;
         size_t frame;
-        for (frame = 0; frame < pcm_size; frame += 2) {
-            size_t pos = pcm_offset + frame;
+        if ((pcm_size & 1u) != 0 || sample_count == 0)
+            goto cleanup;
+        for (frame = 0; frame < sample_count; frame++) {
+            size_t pos = pcm_offset + frame * 2;
             int32_t original = (int16_t)(wave[pos] | ((uint16_t)wave[pos + 1] << 8));
             int32_t decoded = (int16_t)(output[pos] | ((uint16_t)output[pos + 1] << 8));
             uint32_t error = (uint32_t)abs(original - decoded);
@@ -1146,7 +1168,7 @@ test_wave_member(
             if (error > maximum_error)
                 maximum_error = error;
         }
-        if (maximum_error >= 16000 || error_sum / (pcm_size / 2) >= 6000)
+        if (maximum_error >= 16000 || error_sum / sample_count >= 6000)
             goto cleanup;
     }
     result = 0;
