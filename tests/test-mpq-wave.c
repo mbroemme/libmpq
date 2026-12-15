@@ -277,13 +277,15 @@ test_adpcm_vector(
 {
     uint8_t output[128];
     uint8_t *pcm = output + 3;
-    int32_t result;
+    int64_t result;
     size_t i;
 
     TEST_CHECK(capacity >= 0 && (size_t)capacity <= sizeof(output) - 3);
+    TEST_CHECK(input_size <= UINT32_MAX);
     TEST_CHECK(expected_size == (int32_t)(sample_count * 2) && expected_size <= capacity);
     memset(output, 0xa5, sizeof(output));
-    result = libmpq__wave_decompress(pcm, capacity, input, (int32_t)input_size, channels);
+    result =
+        libmpq__wave_decompress(pcm, (uint32_t)capacity, input, (uint32_t)input_size, channels);
     if (result != expected_size)
         goto failure;
     for (i = 0; i < sample_count; i++) {
@@ -321,7 +323,7 @@ test_adpcm_encoder_boundaries(void)
                   { "encoder null size", 2, 1, 0, 0, 1 },
                   { "encoder null input", 2, 1, 1, 0, 0 },
                   { "encoder zero channels", 2, 0, 0, 0, 0 },
-                  { "encoder three channels", 2, 3, 0, 0, 0 },
+                  { "encoder three channels", 6, 3, 0, 0, 0 },
                   { "encoder maximum channels", 2, UINT32_MAX, 0, 0, 0 },
                   { "encoder empty mono", 0, 1, 0, 0, 0 },
                   { "encoder short mono", 1, 1, 0, 0, 0 },
@@ -358,7 +360,7 @@ test_adpcm_encoder_boundaries(void)
             encoded == NULL || encoded_size != expected_size ||
             memcmp(encoded, expected, expected_size) != 0 ||
             libmpq__wave_decompress(
-                decoded, (int32_t)(i * 2), encoded, (int32_t)encoded_size, (int32_t)i
+                decoded, (uint32_t)(i * 2), encoded, encoded_size, (int32_t)i
             ) != (int32_t)(i * 2) ||
             memcmp(decoded, pcm, i * 2) != 0 ||
             (i == 1 && (decoded[2] != 0xa5 || decoded[3] != 0xa5))) {
@@ -375,11 +377,12 @@ test_adpcm_encoder_boundaries(void)
 static int
 test_adpcm_decoder_rejections(void)
 {
+    int64_t (*decode)(uint8_t *, uint32_t, uint8_t *, uint32_t, int32_t) = libmpq__wave_decompress;
     struct
     {
         const char *name;
-        int32_t input_size;
-        int32_t capacity;
+        uint32_t input_size;
+        uint32_t capacity;
         int32_t channels;
         int null_input;
         int null_output;
@@ -387,11 +390,9 @@ test_adpcm_decoder_rejections(void)
     } cases[] = { { "decoder null input", 4, 4, 1, 1, 0, 4 },
                   { "decoder null output", 4, 4, 1, 0, 1, 4 },
                   { "decoder both buffers null", 4, 4, 1, 1, 1, 4 },
-                  { "decoder negative capacity", 4, -1, 1, 0, 0, 4 },
                   { "decoder zero channels", 4, 4, 0, 0, 0, 4 },
                   { "decoder negative channels", 4, 4, -1, 0, 0, 4 },
                   { "decoder three channels", 6, 4, 3, 0, 0, 4 },
-                  { "decoder negative input size", -1, 4, 1, 0, 0, 4 },
                   { "decoder empty input", 0, 4, 1, 0, 0, 4 },
                   { "decoder short header", 1, 4, 1, 0, 0, 4 },
                   { "decoder no mono seed", 2, 4, 1, 0, 0, 4 },
@@ -406,10 +407,10 @@ test_adpcm_decoder_rejections(void)
         uint8_t input[6] = { 0, 4, 100, 0, 0xe8, 3 };
         uint8_t output[12];
         size_t j;
-        int32_t result;
+        int64_t result;
         input[1] = cases[i].shift;
         memset(output, 0xa5, sizeof(output));
-        result = libmpq__wave_decompress(
+        result = decode(
             cases[i].null_output ? NULL : output + 3, cases[i].capacity,
             cases[i].null_input ? NULL : input, cases[i].input_size, cases[i].channels
         );
@@ -687,7 +688,7 @@ test_adpcm_codec(uint16_t channels)
     uint8_t shift;
     uint32_t encoded_size = 0;
     uint32_t encoded_again_size = 0;
-    int32_t decoded_size;
+    int64_t decoded_size;
     uint64_t absolute_error = 0;
     int32_t maximum_error = 0;
     size_t i;
@@ -695,7 +696,7 @@ test_adpcm_codec(uint16_t channels)
     if (channels != 1 && channels != 2)
         goto failure;
     sample_count = samples * channels;
-    if (sample_count == 0 || sample_count > (size_t)INT32_MAX / 2)
+    if (sample_count == 0 || sample_count > (size_t)UINT32_MAX / 2)
         goto failure;
     pcm_size = sample_count * 2;
     pcm = malloc(pcm_size);
@@ -717,10 +718,9 @@ test_adpcm_codec(uint16_t channels)
         memcmp(encoded, encoded_again, encoded_size) != 0)
         goto failure;
     shift = encoded[1];
-    decoded_size = libmpq__wave_decompress(
-        decoded, (int32_t)pcm_size, encoded, (int32_t)encoded_size, channels
-    );
-    if (decoded_size != (int32_t)pcm_size)
+    decoded_size =
+        libmpq__wave_decompress(decoded, (uint32_t)pcm_size, encoded, encoded_size, channels);
+    if (decoded_size != (int64_t)pcm_size)
         goto failure;
     for (i = 0; i < sample_count; ++i) {
         int32_t original = (int16_t)(pcm[i * 2] | ((uint16_t)pcm[i * 2 + 1] << 8));
@@ -735,9 +735,7 @@ test_adpcm_codec(uint16_t channels)
     if (absolute_error / sample_count >= 6000 || maximum_error >= 16000)
         goto failure;
     encoded[1] = 32;
-    if (libmpq__wave_decompress(
-            decoded, (int32_t)pcm_size, encoded, (int32_t)encoded_size, channels
-        ) != 0)
+    if (libmpq__wave_decompress(decoded, (uint32_t)pcm_size, encoded, encoded_size, channels) != 0)
         goto failure;
     encoded[1] = shift;
     free(decoded);

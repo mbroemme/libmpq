@@ -170,7 +170,7 @@ void libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type);
  * reached. Buffers remain caller-owned; the return value is bytes written, or
  * zero when the stream cannot produce a valid symbol sequence.
  */
-int32_t libmpq__huffman_decode(
+int64_t libmpq__huffman_decode(
     struct huffman_tree_s *ht, struct huffman_input_stream_s *is, uint8_t *out_buf,
     uint32_t out_length
 );

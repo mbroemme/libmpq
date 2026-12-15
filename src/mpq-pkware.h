@@ -100,12 +100,12 @@ typedef struct
 /* Callback state that connects the PKWARE decoder to libmpq input and output buffers. */
 typedef struct
 {
-    uint8_t *in_buf;  /* Caller-provided compressed input buffer. */
-    uint32_t in_pos;  /* Current offset in input data buffer. */
-    int32_t in_bytes; /* Number of bytes in the input buffer. */
-    uint8_t *out_buf; /* Caller-provided output buffer. */
-    uint32_t out_pos; /* Current offset in the output buffer. */
-    int32_t max_out;  /* Maximum writable bytes in the output buffer. */
+    uint8_t *in_buf;   /* Caller-provided compressed input buffer. */
+    uint32_t in_pos;   /* Current offset in input data buffer. */
+    uint32_t in_bytes; /* Number of bytes in the input buffer. */
+    uint8_t *out_buf;  /* Caller-provided output buffer. */
+    uint32_t out_pos;  /* Current offset in the output buffer. */
+    uint32_t max_out;  /* Maximum writable bytes in the output buffer. */
 } pkzip_data_s;
 
 /*

@@ -35,6 +35,7 @@ test_vectors(void)
     static const uint8_t expected[] = { 0, 0, 0, 'A', 'B', 'C', 0, 0 };
     static const uint8_t tail_zero[] = { 0, 0, 0, 1, 0x7f };
     static const uint8_t tail_literal[] = { 0, 0, 0, 2, 0xff, 'A', 'B' };
+    static const uint8_t oversized[] = { 0xff, 0xff, 0xff, 0xff, 0 };
     static const uint8_t malformed[][8] = {
         { 0, 0, 0, 4, 0 }, { 0, 0, 0, 4, 0x83, 'A' }, { 0, 0, 0, 1, 0, 0 },
         { 0, 0, 0, 0, 0 }, { 0x80, 0, 0, 0, 0 },      { 0, 0, 1, 0, 0 },
@@ -58,7 +59,9 @@ test_vectors(void)
     TEST_CHECK(libmpq__sparse_decompress(tail_literal, sizeof(tail_literal), output, 2) == 2);
     TEST_CHECK(memcmp(output, "AB", 2) == 0);
     TEST_CHECK(libmpq__sparse_decompress(zeros, sizeof(zeros), output, 63) == LIBMPQ_ERROR_UNPACK);
-    TEST_CHECK(libmpq__sparse_decompress(zeros, sizeof(zeros), output, UINT32_MAX) == 64);
+    TEST_CHECK(
+        libmpq__sparse_decompress(oversized, sizeof(oversized), output, 64) == LIBMPQ_ERROR_UNPACK
+    );
     for (i = 0; i < 5; ++i)
         TEST_CHECK(
             libmpq__sparse_decompress(zeros, (uint32_t)i, output, sizeof(output)) ==
@@ -73,9 +76,6 @@ test_vectors(void)
     TEST_CHECK(libmpq__sparse_decompress(zeros, 5, NULL, 64) == LIBMPQ_ERROR_UNPACK);
     TEST_CHECK(libmpq__sparse_compress(NULL, 64, encoded, sizeof(encoded)) == LIBMPQ_ERROR_UNPACK);
     TEST_CHECK(libmpq__sparse_compress(plain, 0, encoded, sizeof(encoded)) == LIBMPQ_ERROR_UNPACK);
-    TEST_CHECK(
-        libmpq__sparse_compress(plain, UINT32_MAX, encoded, sizeof(encoded)) == LIBMPQ_ERROR_UNPACK
-    );
     return 0;
 }
 
@@ -92,17 +92,15 @@ test_boundaries(void)
 
     for (kind = 0; kind < 4; ++kind) {
         for (length = 1; length <= sizeof(plain); ++length) {
-            int32_t size;
+            int64_t size;
             for (i = 0; i < length; ++i)
                 plain[i] = kind == 0   ? 0
                            : kind == 1 ? (uint8_t)(i % 255U + 1U)
                            : kind == 2 ? (uint8_t)(i % 132U < 129U ? 0 : 'A')
                                        : (uint8_t)(i + 2U < length ? 0 : 'B');
             size = libmpq__sparse_compress(plain, length, packed, sizeof(packed));
-            TEST_CHECK(size > 0);
-            TEST_CHECK(
-                libmpq__sparse_decompress(packed, (uint32_t)size, output, length) == (int32_t)length
-            );
+            TEST_CHECK(size > 0 && size <= (int64_t)sizeof(packed));
+            TEST_CHECK(libmpq__sparse_decompress(packed, (uint32_t)size, output, length) == length);
             TEST_CHECK(memcmp(output, plain, length) == 0);
             TEST_CHECK(libmpq__sparse_compress(plain, length, packed, (uint32_t)size) == size);
             TEST_CHECK(

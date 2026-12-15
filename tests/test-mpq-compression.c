@@ -435,7 +435,7 @@ test_candidate_bounds(void)
             if (n > UINT32_MAX)
                 status = LIBMPQ_ERROR_SIZE;
             else if (masks[j] == LIBMPQ_COMPRESSION_SPARSE) {
-                if (n < 7 || n > INT32_MAX)
+                if (n < 7)
                     status = LIBMPQ_ERROR_UNPACK;
                 else
                     wanted = n - 2;

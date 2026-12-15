@@ -48,8 +48,8 @@ int32_t libmpq__wave_compress(
 );
 
 /* Decode mono or stereo MPQ ADPCM predictor data into signed PCM16 bytes. */
-int32_t libmpq__wave_decompress(
-    uint8_t *out_buf, int32_t out_length, uint8_t *in_buf, int32_t in_length, int32_t channels
+int64_t libmpq__wave_decompress(
+    uint8_t *out_buf, uint32_t out_length, uint8_t *in_buf, uint32_t in_length, int32_t channels
 );
 
 #endif /* LIBMPQ_WAVE_H */

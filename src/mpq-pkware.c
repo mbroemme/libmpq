@@ -377,9 +377,12 @@ data_read_input(char *buf, uint32_t *size, void *param)
 
     /* Source state passed by the public decompression wrapper. */
     pkzip_data_s *info = (pkzip_data_s *)param;
-    uint32_t max_avail = (info->in_bytes - info->in_pos);
+    uint32_t max_avail;
     uint32_t to_read = *size;
 
+    if (info->in_pos > info->in_bytes)
+        return 0;
+    max_avail = info->in_bytes - info->in_pos;
     if (to_read > max_avail) {
         to_read = max_avail;
     }
@@ -401,9 +404,12 @@ data_write_output(char *buf, uint32_t *size, void *param)
 
     /* Destination state passed by the public decompression wrapper. */
     pkzip_data_s *info = (pkzip_data_s *)param;
-    uint32_t max_write = (info->max_out - info->out_pos);
+    uint32_t max_write;
     uint32_t to_write = *size;
 
+    if (info->out_pos > info->max_out)
+        return;
+    max_write = info->max_out - info->out_pos;
     if (to_write > max_write) {
         to_write = max_write;
     }

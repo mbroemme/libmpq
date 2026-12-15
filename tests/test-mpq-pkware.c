@@ -87,7 +87,7 @@ test_round_trip(const uint8_t *input, uint32_t size, int compressible)
     uint8_t *output = malloc(size ? size : 1u);
     uint8_t *packed = NULL;
     uint32_t packed_size = 0;
-    int32_t result;
+    int64_t result;
 
     TEST_CHECK(output != NULL);
     result = libmpq__pkzip_compress(input, size, &packed, &packed_size);
@@ -97,7 +97,7 @@ test_round_trip(const uint8_t *input, uint32_t size, int compressible)
     }
     result = libmpq__compression_decompress_pkzip(packed, packed_size, output, size);
     free(packed);
-    if (result != (int32_t)size || memcmp(input, output, size) != 0) {
+    if (result != size || memcmp(input, output, size) != 0) {
         free(output);
         TEST_CHECK(0);
     }
@@ -115,7 +115,7 @@ test_empty_stream(void)
     uint8_t output = 0xa5;
     uint8_t *packed = NULL;
     uint32_t packed_size = 0;
-    int32_t result;
+    int64_t result;
 
     TEST_CHECK(libmpq__pkzip_compress(&input, 0, &packed, &packed_size) == 0);
     result = libmpq__compression_decompress_pkzip(packed, packed_size, &output, 1);
@@ -184,7 +184,7 @@ test_v1_legacy_0x12(void)
     uint8_t packed[8193];
     unsigned long zlib_size = sizeof(zlib_data);
     unsigned int bzip2_size = sizeof(bzip2_data);
-    int32_t unpacked;
+    int64_t unpacked;
 
     memset(input, 'A', sizeof(input));
     TEST_CHECK(compress2(zlib_data, &zlib_size, input, sizeof(input), Z_BEST_COMPRESSION) == Z_OK);
@@ -198,7 +198,7 @@ test_v1_legacy_0x12(void)
     unpacked = libmpq__compression_decompress_multi(
         packed, bzip2_size + 1U, output, sizeof(output), LIBMPQ_ARCHIVE_VERSION_1
     );
-    TEST_CHECK(unpacked == (int32_t)sizeof(output));
+    TEST_CHECK(unpacked == sizeof(output));
     TEST_CHECK(memcmp(output, input, sizeof(input)) == 0);
     return 0;
 }
@@ -211,13 +211,13 @@ test_window_flush(void)
     uint8_t output[sizeof(input)];
     uint8_t *packed = NULL;
     uint32_t packed_size = 0;
-    int32_t unpacked;
+    int64_t unpacked;
 
     memset(input, 'A', sizeof(input));
     TEST_CHECK(libmpq__pkzip_compress(input, sizeof(input), &packed, &packed_size) == 0);
     unpacked = libmpq__compression_decompress_pkzip(packed, packed_size, output, sizeof(output));
     free(packed);
-    TEST_CHECK(unpacked == (int32_t)sizeof(output));
+    TEST_CHECK(unpacked == sizeof(output));
     TEST_CHECK(memcmp(output, input, sizeof(input)) == 0);
     return 0;
 }
@@ -230,13 +230,13 @@ test_literal_stream(void)
     uint8_t output[sizeof(input)];
     uint8_t *packed = NULL;
     uint32_t packed_size = 0;
-    int32_t unpacked;
+    int64_t unpacked;
 
     test_payload(input, sizeof(input), 19);
     TEST_CHECK(libmpq__pkzip_compress(input, sizeof(input), &packed, &packed_size) == 0);
     unpacked = libmpq__compression_decompress_pkzip(packed, packed_size, output, sizeof(output));
     free(packed);
-    TEST_CHECK(unpacked == (int32_t)sizeof(output));
+    TEST_CHECK(unpacked == sizeof(output));
     TEST_CHECK(memcmp(output, input, sizeof(input)) == 0);
     return 0;
 }
@@ -251,12 +251,12 @@ test_short_runs(void)
     uint8_t output[sizeof(input)];
     uint8_t *packed = NULL;
     uint32_t packed_size = 0;
-    int32_t unpacked;
+    int64_t unpacked;
 
     TEST_CHECK(libmpq__pkzip_compress(input, sizeof(input), &packed, &packed_size) == 0);
     unpacked = libmpq__compression_decompress_pkzip(packed, packed_size, output, sizeof(output));
     free(packed);
-    TEST_CHECK(unpacked == (int32_t)sizeof(output));
+    TEST_CHECK(unpacked == sizeof(output));
     TEST_CHECK(memcmp(output, input, sizeof(input)) == 0);
     return 0;
 }
@@ -273,7 +273,7 @@ test_invalid_streams(void)
     uint8_t mode;
     uint8_t dictionary;
     uint32_t size;
-    int32_t result;
+    int64_t result;
 
     memset(input, 'P', sizeof(input));
     TEST_CHECK(libmpq__pkzip_compress(input, sizeof(input), &packed, &packed_size) == 0);

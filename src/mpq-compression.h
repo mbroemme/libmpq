@@ -46,7 +46,7 @@
  * returns the number of bytes written, while a negative result is a libmpq
  * error code. Implementations must not write beyond out_size bytes.
  */
-typedef int32_t (*DECOMPRESS)(uint8_t *, uint32_t, uint8_t *, uint32_t);
+typedef int64_t (*DECOMPRESS)(uint8_t *, uint32_t, uint8_t *, uint32_t);
 
 /*
  * Associates one serialized MPQ compression flag with its decoder. The table
@@ -67,37 +67,37 @@ typedef struct
  * in out_buf, or a negative libmpq error when the stream is invalid or memory
  * cannot be allocated.
  */
-extern int32_t libmpq__compression_decompress_huffman(
+extern int64_t libmpq__compression_decompress_huffman(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 );
 
 /* Decode a zlib stream into out_buf, returning bytes written or a codec error. */
-extern int32_t libmpq__compression_decompress_zlib(
+extern int64_t libmpq__compression_decompress_zlib(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 );
 
 /* Decode a PKWARE DCL stream into out_buf, returning bytes written or a codec error. */
-extern int32_t libmpq__compression_decompress_pkzip(
+extern int64_t libmpq__compression_decompress_pkzip(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 );
 
 /* Decode a bzip2 stream into out_buf, returning bytes written or a codec error. */
-extern int32_t libmpq__compression_decompress_bzip2(
+extern int64_t libmpq__compression_decompress_bzip2(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 );
 
 /* Decode a lossless SPARSE zero-run stream into caller-owned storage. */
-extern int32_t libmpq__compression_decompress_sparse(
+extern int64_t libmpq__compression_decompress_sparse(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 );
 
 /* Decode a mono MPQ ADPCM stream into PCM bytes in out_buf. */
-extern int32_t libmpq__compression_decompress_wave_mono(
+extern int64_t libmpq__compression_decompress_wave_mono(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 );
 
 /* Decode a stereo MPQ ADPCM stream into interleaved PCM bytes in out_buf. */
-extern int32_t libmpq__compression_decompress_wave_stereo(
+extern int64_t libmpq__compression_decompress_wave_stereo(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 );
 
@@ -108,7 +108,7 @@ extern int32_t libmpq__compression_decompress_wave_stereo(
  * output buffers are rejected with a negative libmpq error. format_version
  * is the serialized MPQ header version: 0=v1, 1=v2, 2=v3.
  */
-extern int32_t libmpq__compression_decompress_multi(
+extern int64_t libmpq__compression_decompress_multi(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t format_version
 );
 
@@ -148,7 +148,7 @@ int64_t libmpq__compression_decompress_block(
 );
 
 /* Table-only dispatch: additionally reject trailing input in framed zlib/bzip2 stages. */
-int32_t libmpq__compression_decompress_table(
+int64_t libmpq__compression_decompress_table(
     uint8_t *input, uint32_t input_size, uint8_t *output, uint32_t output_size, uint32_t version
 );
 

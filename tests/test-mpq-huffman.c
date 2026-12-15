@@ -22,6 +22,7 @@
 
 #include "../src/mpq-huffman.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,8 +36,11 @@ test_decode_vector(
 {
     struct huffman_tree_s tree;
     struct huffman_input_stream_s stream = { 0 };
+    int64_t (*decode)(
+        struct huffman_tree_s *, struct huffman_input_stream_s *, uint8_t *, uint32_t
+    ) = libmpq__huffman_decode;
     uint8_t output[32];
-    int32_t result;
+    int64_t result;
     size_t i;
 
     TEST_CHECK(input_size >= 4 && capacity <= sizeof(output) - 4);
@@ -48,9 +52,9 @@ test_decode_vector(
     stream.in_buf = input + 4;
     stream.in_end = input + input_size;
     libmpq__huffman_tree_init(&tree, LIBMPQ_HUFF_DECOMPRESS);
-    result = libmpq__huffman_decode(&tree, &stream, output + 2, capacity);
+    result = decode(&tree, &stream, output + 2, capacity);
     if (result != expected_result || memcmp(output + 2, expected, expected_size) != 0) {
-        fprintf(stderr, "Huffman vector failed: %s (result %d)\n", name, result);
+        fprintf(stderr, "Huffman vector failed: %s (result %" PRId64 ")\n", name, result);
         return 1;
     }
     for (i = 0; i < sizeof(output); i++) {

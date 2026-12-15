@@ -196,9 +196,9 @@ libmpq__wave_compress(
  * It restores channel seed samples first, then applies control and delta
  * bytes until the input or caller-provided output capacity is exhausted.
  */
-int32_t
+int64_t
 libmpq__wave_decompress(
-    uint8_t *out_buf, int32_t out_length, uint8_t *in_buf, int32_t in_length, int32_t channels
+    uint8_t *out_buf, uint32_t out_length, uint8_t *in_buf, uint32_t in_length, int32_t channels
 )
 {
 
@@ -208,10 +208,11 @@ libmpq__wave_decompress(
     int32_t step_indices[2];
     int32_t predictor_samples[2];
     int32_t count = 0;
+    uint32_t produced = 0;
     uint32_t shift;
 
-    if (out_buf == NULL || in_buf == NULL || out_length < 0 || channels < 1 || channels > 2 ||
-        in_length < 2 + channels * 2) {
+    if (out_buf == NULL || in_buf == NULL || channels < 1 || channels > 2 ||
+        in_length < 2U + (uint32_t)channels * 2U) {
         return 0;
     }
 
@@ -241,12 +242,13 @@ libmpq__wave_decompress(
         predictor_samples[count] = temp;
 
         if (out_length < 2) {
-            return (int32_t)(out_ptr - out_buf);
+            return produced;
         }
 
         libmpq__store_le16(out_ptr, (uint16_t)temp);
         out_ptr += sizeof(uint16_t);
         out_length -= 2;
+        produced += 2;
     }
 
     /* Start with the last channel so stereo data alternates on each emitted sample. */
@@ -276,6 +278,7 @@ libmpq__wave_decompress(
                 libmpq__store_le16(out_ptr, (uint16_t)predictor_samples[index]);
                 out_ptr += sizeof(uint16_t);
                 out_length -= 2;
+                produced += 2;
                 continue;
             case 1:
 
@@ -355,6 +358,7 @@ libmpq__wave_decompress(
             libmpq__store_le16(out_ptr, (uint16_t)temp3);
             out_ptr += sizeof(uint16_t);
             out_length -= 2;
+            produced += 2;
             temp2 += wave_step_adjustments[one_byte];
             step_indices[index] = temp2;
 
@@ -368,5 +372,5 @@ libmpq__wave_decompress(
         }
     }
 
-    return (int32_t)(out_ptr - out_buf);
+    return produced;
 }

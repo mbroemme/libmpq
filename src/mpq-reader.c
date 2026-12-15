@@ -490,6 +490,7 @@ classic_table_load(mpq_archive_s *archive, int block, size_t decoded, uint8_t **
                                     ((uint64_t)archive->mpq_header_ex.hash_table_offset_high << 32);
     uint64_t base = (uint64_t)archive->archive_offset;
     int32_t result = classic_table_size(archive, block, decoded, &stored);
+    int64_t decoded_result;
     *data = NULL;
     if (result != 0 || decoded == 0)
         return result;
@@ -536,19 +537,21 @@ classic_table_load(mpq_archive_s *archive, int block, size_t decoded, uint8_t **
         result = LIBMPQ_ERROR_MALLOC;
         goto done;
     }
-    result = libmpq__compression_decompress_table(
+    decoded_result = libmpq__compression_decompress_table(
         input, (uint32_t)stored, output, (uint32_t)decoded, archive->mpq_header.version
     );
-    if (result < 0 && result != LIBMPQ_ERROR_MALLOC)
+    if (decoded_result < 0 && decoded_result != LIBMPQ_ERROR_MALLOC)
         result = LIBMPQ_ERROR_UNPACK;
-    if (result >= 0) {
-        if ((size_t)result != decoded)
+    else if (decoded_result >= 0) {
+        if ((size_t)decoded_result != decoded)
             result = LIBMPQ_ERROR_UNPACK;
         else {
             *data = output;
             output = NULL;
             result = 0;
         }
+    } else {
+        result = LIBMPQ_ERROR_MALLOC;
     }
 done:
     free(output);
@@ -572,6 +575,7 @@ ext_table_load(
     size_t payload_size;
     int v4 = archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4;
     int32_t result;
+    int64_t decoded_result;
     *output = NULL;
     *output_size = 0;
     if (archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4 &&
@@ -641,11 +645,11 @@ ext_table_load(
     }
     libmpq__crypto_decrypt_block(payload, (uint32_t)payload_size, key);
     if (payload_size < data_size) {
-        result = libmpq__compression_decompress_table(
+        decoded_result = libmpq__compression_decompress_table(
             payload, (uint32_t)payload_size, decoded + sizeof(envelope), data_size,
             archive->mpq_header.version
         );
-        if (result != (int32_t)data_size) {
+        if (decoded_result != data_size) {
             result = LIBMPQ_ERROR_FORMAT;
             goto done;
         }

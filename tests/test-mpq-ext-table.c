@@ -88,14 +88,14 @@ encoding_roundtrip(const uint8_t *wire, size_t size, bool compress, int smaller)
                                               : libmpq__bet_header_decode(decoded, size, &bet) != 0
         );
     } else {
-        int32_t result;
+        int64_t result;
         memcpy(decoded + size, wire, 12);
         result = libmpq__compression_decompress_table(
             decoded + 12, (uint32_t)stored_payload, decoded + size + 12, (uint32_t)payload_size,
             LIBMPQ_ARCHIVE_VERSION_3
         );
         TEST_CHECK(
-            result != (int32_t)payload_size ||
+            result != (int64_t)payload_size ||
             (signature == LIBMPQ_HET_SIGNATURE
                  ? libmpq__het_header_decode(decoded + size, size, &het) != 0
                  : libmpq__bet_header_decode(decoded + size, size, &bet) != 0)

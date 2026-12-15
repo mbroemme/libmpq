@@ -946,7 +946,7 @@ libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type)
  * It combines cached prefix traversal with adaptive tree walking, handles
  * literal-introduction and end markers, and stops at the requested output size.
  */
-int32_t
+int64_t
 libmpq__huffman_decode(
     struct huffman_tree_s *ht, struct huffman_input_stream_s *is, uint8_t *out_buf,
     uint32_t out_length
@@ -956,6 +956,7 @@ libmpq__huffman_decode(
     /* Output cursor, decoded symbol and adaptive tree traversal state. */
     uint32_t dcmp_byte = 0;
     uint8_t *out_pos = out_buf;
+    uint32_t produced = 0;
     uint32_t bit_count;
     struct huffman_decompress_s *qd;
     struct huffman_tree_item_s *p_item1;
@@ -1125,6 +1126,7 @@ libmpq__huffman_decode(
         }
 
         *out_pos++ = (uint8_t)dcmp_byte;
+        produced++;
         if (--out_length == 0) {
             break;
         }
@@ -1134,7 +1136,7 @@ libmpq__huffman_decode(
         }
     }
 
-    return (out_pos - out_buf);
+    return produced;
 }
 
 /*

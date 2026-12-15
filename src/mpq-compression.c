@@ -66,7 +66,7 @@ copy_raw(
 }
 
 /* Decode the MPQ v2+ LZMA framing using the caller-known unpacked sector size. */
-static int32_t
+static int64_t
 decompress_lzma(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size)
 {
     lzma_filter filters[2] = { { LZMA_FILTER_LZMA1, NULL }, { LZMA_VLI_UNKNOWN, NULL } };
@@ -74,14 +74,12 @@ decompress_lzma(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t ou
     uint64_t memusage;
     lzma_ret ret;
     int decoder_initialized = 0;
-    int32_t result = LIBMPQ_ERROR_UNPACK;
+    int64_t result = LIBMPQ_ERROR_UNPACK;
 
     if (in_buf == NULL || out_buf == NULL || in_size <= LIBMPQ_LZMA_HEADER_SIZE)
         return LIBMPQ_ERROR_UNPACK;
     if (in_buf[0] != LIBMPQ_LZMA_USE_FILTER)
         return LIBMPQ_ERROR_UNPACK;
-    if (out_size > INT32_MAX)
-        return LIBMPQ_ERROR_SIZE;
 
     ret = lzma_properties_decode(&filters[0], NULL, in_buf + 1, LIBMPQ_LZMA_PROPERTIES_SIZE);
     if (ret == LZMA_MEM_ERROR)
@@ -120,7 +118,7 @@ decompress_lzma(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t ou
      */
     if ((ret == LZMA_STREAM_END || ret == LZMA_BUF_ERROR) && strm.total_out == out_size &&
         strm.avail_out == 0 && strm.avail_in == 0) {
-        result = (int32_t)out_size;
+        result = out_size;
     }
 
 cleanup:
@@ -203,14 +201,14 @@ encode_lzma(
  * The stream owns adaptive tree state, so the function initializes and frees
  * a separate tree and bit reader for each archive block.
  */
-int32_t
+int64_t
 libmpq__compression_decompress_huffman(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
 {
 
     /* Huffman state and transferred-byte count for this stream. */
-    int32_t tb = 0;
+    int64_t tb = 0;
     struct huffman_tree_s *ht;
     struct huffman_input_stream_s *is;
 
@@ -250,16 +248,15 @@ libmpq__compression_decompress_huffman(
 
 /*
  * Decompress an MPQ zlib-compressed stream into the caller-provided buffer.
- * The output count returned by zlib is converted to the libmpq block API's
- * signed transfer convention, while zlib failures are propagated unchanged.
+ * Preserve zlib's output count alongside negative codec errors.
  */
-static int32_t
+static int64_t
 decompress_zlib(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, int exact)
 {
 
     /* Zlib stream state and transferred-byte count for this stream. */
     int32_t result = 0;
-    int32_t tb = 0;
+    int64_t tb = 0;
     z_stream z;
 
     /* Zlib consumes the complete MPQ block and writes directly to the caller buffer. */
@@ -283,7 +280,11 @@ decompress_zlib(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t ou
         return result;
     }
 
-    tb = z.total_out;
+    if (z.total_out > out_size) {
+        inflateEnd(&z);
+        return LIBMPQ_ERROR_UNPACK;
+    }
+    tb = (int64_t)z.total_out;
     if (exact && z.avail_in != 0) {
         inflateEnd(&z);
         return LIBMPQ_ERROR_UNPACK;
@@ -296,7 +297,7 @@ decompress_zlib(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t ou
     return tb;
 }
 
-int32_t
+int64_t
 libmpq__compression_decompress_zlib(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
@@ -309,14 +310,14 @@ libmpq__compression_decompress_zlib(
  * A scratch codec object and callback state isolate the decoder from the
  * caller's buffers while preserving the exact number of produced bytes.
  */
-int32_t
+int64_t
 libmpq__compression_decompress_pkzip(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
 {
 
     /* PKZIP work buffer, callback state and transferred-byte count. */
-    int32_t tb = 0;
+    int64_t tb = 0;
     uint32_t status;
     pkzip_cmp_s *work_buf;
     pkzip_data_s info;
@@ -354,13 +355,13 @@ libmpq__compression_decompress_pkzip(
  * The bzip2 state consumes the compressed block and writes decoded bytes
  * directly to the destination supplied by the archive reader.
  */
-static int32_t
+static int64_t
 decompress_bzip2(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, int exact)
 {
 
     /* Bzip2 stream state and transferred-byte count for this stream. */
     int32_t result = 0;
-    int32_t tb = 0;
+    int64_t tb = 0;
     bz_stream strm;
 
     /* Default bzip2 allocators are sufficient for MPQ block decompression. */
@@ -403,6 +404,10 @@ decompress_bzip2(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t o
         }
     }
 
+    if (strm.total_out_hi32 != 0 || strm.total_out_lo32 > out_size) {
+        BZ2_bzDecompressEnd(&strm);
+        return LIBMPQ_ERROR_UNPACK;
+    }
     tb = strm.total_out_lo32;
 
     BZ2_bzDecompressEnd(&strm);
@@ -415,14 +420,14 @@ decompress_bzip2(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t o
  * The channel count is fixed to one so the shared WAVE decoder can validate
  * the payload format and reconstruct the original PCM byte stream.
  */
-int32_t
+int64_t
 libmpq__compression_decompress_wave_mono(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
 {
 
     /* Transferred-byte count reported by the shared WAVE decoder. */
-    int32_t tb = 0;
+    int64_t tb = 0;
 
     if ((tb = libmpq__wave_decompress(out_buf, out_size, in_buf, in_size, 1)) < 0) {
         return tb;
@@ -436,14 +441,14 @@ libmpq__compression_decompress_wave_mono(
  * The channel count is fixed to two, matching the stereo ADPCM framing and
  * predictor state expected by the shared WAVE decoder.
  */
-int32_t
+int64_t
 libmpq__compression_decompress_wave_stereo(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
 {
 
     /* Transferred-byte count reported by the shared WAVE decoder. */
-    int32_t tb = 0;
+    int64_t tb = 0;
 
     if ((tb = libmpq__wave_decompress(out_buf, out_size, in_buf, in_size, 2)) < 0) {
         return tb;
@@ -453,7 +458,7 @@ libmpq__compression_decompress_wave_stereo(
 }
 
 /* Adapt the private SPARSE codec to the multi-compression callback signature. */
-int32_t
+int64_t
 libmpq__compression_decompress_sparse(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
@@ -466,7 +471,7 @@ libmpq__compression_decompress_sparse(
  * The leading mask selects supported codecs, and intermediate buffers preserve
  * each stage's output while the next stage consumes it.
  */
-static int32_t
+static int64_t
 decompress_multi(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t format_version,
     int exact
@@ -474,7 +479,7 @@ decompress_multi(
 {
 
     /* Compression mask state, temporary buffers and transferred-byte count. */
-    int32_t tb = 0;
+    int64_t tb = 0;
     uint32_t count = 0;
     uint32_t entries = (sizeof(dcmp_table) / sizeof(decompress_table_s));
     uint8_t *temp_buf = NULL;
@@ -539,12 +544,9 @@ decompress_multi(
                 tb = decompress_bzip2(in_buf, in_size, work_buf, out_size, 1);
             else
                 tb = dcmp_table[i].decompress(in_buf, in_size, work_buf, out_size);
-            if (tb < 0) {
-                free(temp_buf);
-                return tb;
-            }
 
-            /* Feed this stage's output into the next decompression stage. */
+            /* Validate the actual stage buffer before feeding the next backend. */
+            tb = libmpq__compression_checked_result(tb, out_size);
             if (tb < 0) {
                 free(temp_buf);
                 return tb;
@@ -566,7 +568,7 @@ decompress_multi(
     return tb;
 }
 
-int32_t
+int64_t
 libmpq__compression_decompress_bzip2(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
@@ -574,7 +576,7 @@ libmpq__compression_decompress_bzip2(
     return decompress_bzip2(in_buf, in_size, out_buf, out_size, 0);
 }
 
-int32_t
+int64_t
 libmpq__compression_decompress_multi(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t version
 )
@@ -583,7 +585,7 @@ libmpq__compression_decompress_multi(
 }
 
 /* Tables have exact extents: framed codecs must consume their entire input. */
-int32_t
+int64_t
 libmpq__compression_decompress_table(
     uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, uint32_t version
 )
@@ -647,7 +649,7 @@ libmpq__compression_candidate_size(size_t input_size, uint32_t mask, size_t *cap
     if (input_size > UINT32_MAX)
         return LIBMPQ_ERROR_SIZE;
     if (mask == LIBMPQ_COMPRESSION_SPARSE) {
-        if (input_size < 7 || input_size > INT32_MAX)
+        if (input_size < 7)
             return LIBMPQ_ERROR_UNPACK;
         size = input_size - 2;
     } else if (mask == LIBMPQ_COMPRESSION_HUFFMAN) {
@@ -696,7 +698,7 @@ compression_stage(uint8_t **data, size_t *size, uint32_t mask)
     if (out == NULL)
         return LIBMPQ_ERROR_MALLOC;
     if (mask == LIBMPQ_COMPRESSION_SPARSE) {
-        int32_t encoded = libmpq__sparse_compress(*data, (uint32_t)*size, out, (uint32_t)out_size);
+        int64_t encoded = libmpq__sparse_compress(*data, (uint32_t)*size, out, (uint32_t)out_size);
         if (encoded < 0) {
             free(out);
             return encoded;
@@ -931,8 +933,6 @@ libmpq__compression_decompress_block(
             if (in_size >= out_size) {
                 memcpy(out_buf, in_buf, out_size);
                 tb = out_size;
-            } else if (out_size > INT32_MAX) {
-                return LIBMPQ_ERROR_SIZE;
             } else if ((tb = libmpq__compression_decompress_pkzip(
                             in_buf, in_size, out_buf, out_size
                         )) < 0) {
@@ -940,9 +940,6 @@ libmpq__compression_decompress_block(
             }
         } else if (in_size < out_size) {
 
-            /* Signed codec results cannot represent a larger decoded block. */
-            if (out_size > INT32_MAX)
-                return LIBMPQ_ERROR_SIZE;
             if (in_buf != NULL && in_size > 0)
                 pkzip = (in_buf[0] & LIBMPQ_COMPRESSION_PKZIP) != 0;
             if ((tb = libmpq__compression_decompress_multi(

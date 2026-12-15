@@ -24,7 +24,7 @@
 #include <string.h>
 
 /* SPARSE lengths are big-endian, unlike MPQ header and table fields. */
-int32_t
+int64_t
 libmpq__sparse_compress(
     const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
@@ -32,10 +32,8 @@ libmpq__sparse_compress(
     uint32_t input = 0;
     uint32_t output = 4;
 
-    if (in_buf == NULL || out_buf == NULL || in_size == 0 || in_size > INT32_MAX || out_size < 4)
+    if (in_buf == NULL || out_buf == NULL || in_size == 0 || out_size < 4)
         return LIBMPQ_ERROR_UNPACK;
-    if (out_size > INT32_MAX)
-        out_size = INT32_MAX;
     libmpq__store_be32(out_buf, in_size);
     while (input < in_size) {
         uint32_t count = 0;
@@ -66,11 +64,11 @@ libmpq__sparse_compress(
             output += count;
         }
     }
-    return (int32_t)output;
+    return output;
 }
 
 /* Accept clipped terminal runs, but never accept missing output or input bytes. */
-int32_t
+int64_t
 libmpq__sparse_decompress(
     const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
@@ -82,7 +80,7 @@ libmpq__sparse_decompress(
     if (in_buf == NULL || out_buf == NULL || in_size < 5)
         return LIBMPQ_ERROR_UNPACK;
     length = libmpq__load_be32(in_buf);
-    if (length == 0 || length > out_size || length > INT32_MAX)
+    if (length == 0 || length > out_size)
         return LIBMPQ_ERROR_UNPACK;
     while (input < in_size && output < length) {
         uint8_t token = in_buf[input++];
@@ -107,5 +105,5 @@ libmpq__sparse_decompress(
     }
     if (input != in_size || output != length)
         return LIBMPQ_ERROR_UNPACK;
-    return (int32_t)output;
+    return output;
 }
