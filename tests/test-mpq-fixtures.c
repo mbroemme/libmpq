@@ -1395,6 +1395,70 @@ test_v4_fixture_update(void)
     return 0;
 }
 
+/* Check a prefixed archive and reject invalid high-block-table positions. */
+static int
+test_prefixed_v2_high_table(void)
+{
+    uint8_t prefixed[32769];
+    uint8_t *extracted = NULL;
+    mpq_archive_s *archive = NULL;
+    size_t fixture_size;
+    size_t extracted_size;
+    char path[160];
+    char hash[65];
+    uint32_t number;
+    uint64_t positions[4];
+    FILE *file;
+    long length = -1;
+    int io_status = 0;
+
+    file = fopen(FIXTURE_DIR "/mpq-v2-features.mpq", "rb");
+    TEST_CHECK(file != NULL);
+    if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) < 0 ||
+        (uint64_t)length > sizeof(prefixed) - 1 || fseek(file, 0, SEEK_SET) != 0)
+        io_status = -1;
+    if (io_status == 0 && fread(prefixed + 1, 1, (size_t)length, file) != (size_t)length)
+        io_status = -1;
+    if (fclose(file) != 0)
+        io_status = -1;
+    TEST_CHECK(io_status == 0 && length >= LIBMPQ_HEADER_WIRE_SIZE + LIBMPQ_HEADER_EX_WIRE_SIZE);
+    fixture_size = (size_t)length;
+    prefixed[0] = 0;
+    positions[0] = libmpq__load_le64(prefixed + 1 + LIBMPQ_HEADER_WIRE_SIZE);
+    positions[1] = UINT64_MAX;
+    positions[2] = (uint64_t)fixture_size - 1;
+    positions[3] = LIBMPQ_HEADER_WIRE_SIZE + LIBMPQ_HEADER_EX_WIRE_SIZE - 1;
+    TEST_CHECK(test_temp_path(path, sizeof(path), "prefixed-v2-high-table") == 0);
+
+    for (size_t i = 0; i < sizeof(positions) / sizeof(positions[0]); ++i) {
+        size_t written;
+        int closed;
+
+        libmpq__store_le64(prefixed + 1 + LIBMPQ_HEADER_WIRE_SIZE, positions[i]);
+        file = fopen(path, "wb");
+        TEST_CHECK(file != NULL);
+        written = fwrite(prefixed, 1, fixture_size + 1, file);
+        closed = fclose(file);
+        TEST_CHECK(written == fixture_size + 1 && closed == 0);
+        if (i != 0) {
+            TEST_CHECK(libmpq__archive_open(&archive, path, 1) == LIBMPQ_ERROR_FORMAT);
+            TEST_CHECK(archive == NULL);
+            continue;
+        }
+        TEST_CHECK(libmpq__archive_open(&archive, path, 1) == 0);
+        TEST_CHECK(libmpq__file_number(archive, "overview.txt", &number) == 0);
+        TEST_CHECK(test_archive_read(archive, number, &extracted, &extracted_size) == 0);
+        TEST_CHECK(test_sha256(extracted, extracted_size, hash) == 0);
+        TEST_CHECK(strcmp(hash, fixture_file_hashes[1][0]) == 0);
+        free(extracted);
+        extracted = NULL;
+        TEST_CHECK(libmpq__archive_close(archive) == 0);
+        archive = NULL;
+    }
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
 /* Verify both deterministic fixture formats against the embedded manifest. */
 int
 main(int argc, char **argv)
@@ -1430,6 +1494,7 @@ main(int argc, char **argv)
         TEST_CHECK(test_patch_fixture((uint32_t)(i + 1)) == 0);
     }
     if (argc == 1) {
+        TEST_CHECK(test_prefixed_v2_high_table() == 0);
         TEST_CHECK(test_v4_fixture(FIXTURE_DIR "/mpq-v4-features.mpq", 0) == 0);
         TEST_CHECK(test_v4_fixture(FIXTURE_DIR "/mpq-v4-features.mpqe", 1) == 0);
         TEST_CHECK(test_v4_fixture_update() == 0);

@@ -2410,6 +2410,19 @@ libmpq__reader_archive_open_source(
             result = LIBMPQ_ERROR_FORMAT;
             goto error;
         }
+        if ((*mpq_archive)->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_2) {
+            uint64_t base = (uint64_t)archive_offset;
+            uint64_t position = (*mpq_archive)->mpq_header_ex.extended_offset;
+
+            /* The v2 size field can wrap; use the physical archive span. */
+            if (base > (*mpq_archive)->file_size ||
+                position < (*mpq_archive)->mpq_header.header_size ||
+                position > (*mpq_archive)->file_size - base ||
+                (uint64_t)table_bytes > (*mpq_archive)->file_size - base - position) {
+                result = LIBMPQ_ERROR_FORMAT;
+                goto error;
+            }
+        }
         if (table_bytes != 0 && (table_data = malloc(table_bytes)) == NULL) {
             result = LIBMPQ_ERROR_MALLOC;
             goto error;
