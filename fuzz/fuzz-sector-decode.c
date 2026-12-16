@@ -34,8 +34,10 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     uint32_t compression_type;
     uint32_t format_version;
     uint8_t *output;
+    int64_t result;
 
-    if (size < LIBMPQ_FUZZ_SECTOR_HEADER_SIZE) {
+    if (size < LIBMPQ_FUZZ_SECTOR_HEADER_SIZE ||
+        size - LIBMPQ_FUZZ_SECTOR_HEADER_SIZE > UINT32_MAX) {
         return 0;
     }
 
@@ -46,16 +48,21 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     compression_type =
         (data[0] & 1U) != 0U ? LIBMPQ_FLAG_COMPRESS_PKZIP : LIBMPQ_FLAG_COMPRESS_MULTI;
     format_version = (data[0] & 2U) != 0U ? LIBMPQ_ARCHIVE_VERSION_2 : LIBMPQ_ARCHIVE_VERSION_1;
-    output = malloc(output_size);
+    output = malloc((size_t)output_size + 2U);
     if (output == NULL) {
         return 0;
     }
 
-    (void)libmpq__compression_decompress_block(
+    output[0] = 0xa5;
+    output[output_size + 1U] = 0xa5;
+    result = libmpq__compression_decompress_block(
         (uint8_t *)(data + LIBMPQ_FUZZ_SECTOR_HEADER_SIZE),
-        (uint32_t)(size - LIBMPQ_FUZZ_SECTOR_HEADER_SIZE), output, output_size, compression_type,
-        format_version
+        (uint32_t)(size - LIBMPQ_FUZZ_SECTOR_HEADER_SIZE), output + 1, output_size,
+        compression_type, format_version
     );
+    if (output[0] != 0xa5 || output[output_size + 1U] != 0xa5 ||
+        (result >= 0 && (uint64_t)result > output_size))
+        abort();
     free(output);
 
     return 0;

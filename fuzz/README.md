@@ -52,6 +52,15 @@ Patch members use public PTCH reads with a separate 64 KiB payload cap.
 Patch-apply caps declared target and decoded-transform sizes at 64 KiB.
 Encrypted-archive extraction permits up to 1 MiB of output.
 
+The WAVE selector uses bit zero for mono or stereo and bit one for zero
+output capacity. Other WAVE frames retain the little-endian
+output-size-minus-one field. The writer selector uses bit six to request
+Huffman or zlib with mono or stereo ADPCM on later sectors; its first
+sector uses zlib. The writer checks the validated PCM extent and compares
+every losslessly stored sector, the first sector, and all non-PCM bytes
+after extraction. Other writer methods retain a complete byte-for-byte
+comparison.
+
 ## CI
 
 [The fuzz workflow](../.github/workflows/fuzz.yml) shares a bounded time budget

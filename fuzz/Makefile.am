@@ -45,12 +45,13 @@ fuzz_mpqe_open_SOURCES = fuzz-mpqe-open.c fuzz-common.h
 fuzz_mpqe_open_LDADD = $(top_builddir)/src/libmpq.la
 fuzz_mpqe_open_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 
-# Link reader and writer API targets with the normal shared library.
+# Link read-only API targets with the normal shared library.
 fuzz_file_read_SOURCES = fuzz-file-read.c fuzz-common.h
 fuzz_file_read_LDADD = $(top_builddir)/src/libmpq.la
 fuzz_file_read_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
+# The writer target also validates its PCM extent through a private parser.
 fuzz_writer_roundtrip_SOURCES = fuzz-writer-roundtrip.c
-fuzz_writer_roundtrip_LDADD = $(top_builddir)/src/libmpq.la
+fuzz_writer_roundtrip_LDADD = $(top_builddir)/src/libmpq-fuzz-internal.la $(LIBS)
 fuzz_writer_roundtrip_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 fuzz_encrypted_archive_SOURCES = fuzz-encrypted-archive.c fuzz-common.h
 fuzz_encrypted_archive_LDADD = $(top_builddir)/src/libmpq.la

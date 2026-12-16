@@ -31,33 +31,39 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     uint32_t output_size;
     uint8_t *output;
+    int64_t result;
 
-    if (size < LIBMPQ_FUZZ_WAVE_FRAME_SIZE) {
+    if (size < LIBMPQ_FUZZ_WAVE_FRAME_SIZE || size - LIBMPQ_FUZZ_WAVE_FRAME_SIZE > UINT32_MAX) {
         return 0;
     }
 
-    output_size = 1U + (uint32_t)data[1] + ((uint32_t)data[2] << 8);
+    output_size = (data[0] & 2U) != 0U ? 0U : 1U + (uint32_t)data[1] + ((uint32_t)data[2] << 8);
     if (output_size > LIBMPQ_FUZZ_WAVE_MAX_OUTPUT) {
         return 0;
     }
 
-    output = malloc(output_size);
+    output = malloc((size_t)output_size + 2U);
     if (output == NULL) {
         return 0;
     }
 
+    output[0] = 0xa5;
+    output[output_size + 1U] = 0xa5;
     if ((data[0] & 1U) == 0U) {
-        (void)libmpq__compression_decompress_wave_mono(
+        result = libmpq__compression_decompress_wave_mono(
             (uint8_t *)(data + LIBMPQ_FUZZ_WAVE_FRAME_SIZE),
-            (uint32_t)(size - LIBMPQ_FUZZ_WAVE_FRAME_SIZE), output, output_size
+            (uint32_t)(size - LIBMPQ_FUZZ_WAVE_FRAME_SIZE), output + 1, output_size
         );
     } else {
-        (void)libmpq__compression_decompress_wave_stereo(
+        result = libmpq__compression_decompress_wave_stereo(
             (uint8_t *)(data + LIBMPQ_FUZZ_WAVE_FRAME_SIZE),
-            (uint32_t)(size - LIBMPQ_FUZZ_WAVE_FRAME_SIZE), output, output_size
+            (uint32_t)(size - LIBMPQ_FUZZ_WAVE_FRAME_SIZE), output + 1, output_size
         );
     }
 
+    if (output[0] != 0xa5 || output[output_size + 1U] != 0xa5 ||
+        (result >= 0 && ((uint64_t)result > output_size || (result & 1) != 0)))
+        abort();
     free(output);
     return 0;
 }

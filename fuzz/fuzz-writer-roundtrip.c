@@ -19,6 +19,7 @@
 
 #define _POSIX_C_SOURCE 200809L
 
+#include "mpq-wave.h"
 #include <libmpq/mpq.h>
 
 #include <stdint.h>
@@ -56,7 +57,15 @@ file_options(uint8_t selector, uint32_t version)
     uint32_t codec;
     mpq_file_options_s options = { 0, 0, 0, 0, 0 };
 
-    if (version >= LIBMPQ_ARCHIVE_VERSION_2 && (selector & 0x20U) != 0U)
+    if ((selector & 0x40U) != 0U) {
+        static const uint32_t wave_codecs[] = {
+            LIBMPQ_COMPRESSION_HUFFMAN | LIBMPQ_COMPRESSION_WAVE_MONO,
+            LIBMPQ_COMPRESSION_HUFFMAN | LIBMPQ_COMPRESSION_WAVE_STEREO,
+            LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_WAVE_MONO,
+            LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_WAVE_STEREO
+        };
+        codec = wave_codecs[selector & 3U];
+    } else if (version >= LIBMPQ_ARCHIVE_VERSION_2 && (selector & 0x20U) != 0U)
         codec = LIBMPQ_COMPRESSION_LZMA;
     else
         codec = codecs[selector % (sizeof(codecs) / sizeof(codecs[0]))];
@@ -70,7 +79,10 @@ file_options(uint8_t selector, uint32_t version)
 
     if (codec != 0) {
         options.flags = LIBMPQ_FILE_FLAG_COMPRESS;
-        options.compression_first = codec;
+        options.compression_first =
+            (codec & (LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO)) != 0U
+                ? LIBMPQ_COMPRESSION_ZLIB
+                : codec;
         options.compression_next = codec;
     }
     if ((selector & 0x08U) != 0U) {
@@ -81,6 +93,42 @@ file_options(uint8_t selector, uint32_t version)
     }
 
     return options;
+}
+
+/* Compare every stored block using its actual method after writer fallback. */
+static int
+wave_output_matches(
+    mpq_archive_s *archive, uint32_t number, const uint8_t *input, const uint8_t *output,
+    size_t size, size_t pcm_offset, size_t pcm_end, uint32_t sector_size
+)
+{
+    uint32_t blocks;
+    uint32_t block;
+    size_t begin = 0;
+
+    if (libmpq__file_blocks(archive, number, &blocks) != 0)
+        return 0;
+    for (block = 0; block < blocks; block++) {
+        libmpq__off_t unpacked;
+        uint32_t method;
+        size_t end;
+        size_t i;
+        int lossy;
+
+        if (libmpq__block_size_unpacked(archive, number, block, &unpacked) != 0 ||
+            libmpq__block_compression(archive, number, block, &method) != 0 || unpacked <= 0 ||
+            (uint64_t)unpacked > size - begin)
+            return 0;
+        end = begin + (size_t)unpacked;
+        lossy = (method & (LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO)) != 0U;
+        for (i = begin; i < end; i++) {
+            if ((!lossy || i < sector_size || i < pcm_offset || i >= pcm_end) &&
+                input[i] != output[i])
+                return 0;
+        }
+        begin = end;
+    }
+    return begin == size;
 }
 
 /* Initialize one reusable output name; each input creates and removes its archive. */
@@ -117,6 +165,9 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     libmpq__off_t transferred;
     size_t payload_size;
     size_t first_chunk;
+    size_t pcm_end = 0;
+    libmpq_wave_info_s wave_info;
+    int wave_valid = 0;
     int mpqe;
     int32_t result;
 
@@ -165,6 +216,16 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             encrypted_payload[7] = (uint8_t)(((payload_size - 8U) >> 24) & 0xffU);
             payload = encrypted_payload;
         }
+    }
+    if ((options.compression_next &
+         (LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO)) != 0U) {
+        uint32_t prefix_size =
+            (uint32_t)(payload_size < archive_options.sector_size ? payload_size
+                                                                  : archive_options.sector_size);
+        wave_valid =
+            libmpq__wave_probe_pcm16_prefix(payload, prefix_size, payload_size, &wave_info) == 0;
+        if (wave_valid)
+            pcm_end = (size_t)wave_info.data_offset + wave_info.data_size;
     }
     unlink(archive_path);
 
@@ -223,8 +284,16 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         if (output != NULL &&
             libmpq__file_read(archive, number, output, (libmpq__off_t)payload_size, &transferred) ==
                 0 &&
-            transferred == payload_size && memcmp(output, payload, payload_size) != 0) {
-            abort();
+            transferred == payload_size) {
+            if (wave_valid) {
+                if (!wave_output_matches(
+                        archive, number, payload, output, payload_size, wave_info.data_offset,
+                        pcm_end, archive_options.sector_size
+                    ))
+                    abort();
+            } else if (memcmp(output, payload, payload_size) != 0) {
+                abort();
+            }
         }
         free(output);
         output = NULL;

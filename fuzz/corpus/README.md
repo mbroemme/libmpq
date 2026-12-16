@@ -18,6 +18,17 @@ inputs. Fixture contents, checksums and regeneration belong in
 [tests/fixtures/README.md](../../tests/fixtures/README.md). Build/run commands
 and input contracts are in [the fuzzing guide](../README.md).
 
+Generated WAVE inputs include compact mono and stereo predictors, bounded
+capacities, truncated headers, historical control values, and invalid
+shifts. Huffman inputs include the short valid tail, required-read
+truncations, supported decoder types, repeated updates, and all 256 byte
+values. Compound sector inputs are deterministic encoder output for
+Huffman with mono and stereo ADPCM. Writer inputs include PCM16 RIFF
+members with leading or trailing metadata and policy-dependent fallback.
+The Huffman bitstreams reuse native regression vectors or deterministic
+libmpq encoder output. All generated inputs are project-owned and require
+no network data or game assets.
+
 To retain a failure, reproduce it with the matching target, minimize it,
 review its expected behavior, and save it under that target's corpus directory.
 From the repository root, for a single crash input:
