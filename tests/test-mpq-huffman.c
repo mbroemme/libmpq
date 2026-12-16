@@ -29,12 +29,12 @@
 
 /* Decode a fully backed payload with sentinels around the requested output. */
 static int
-test_decode_vector(
+test_decode_vector_with_tree(
     const char *name, const uint8_t *input, size_t input_size, uint32_t capacity,
-    int32_t expected_result, const uint8_t *expected, size_t expected_size
+    int32_t expected_result, const uint8_t *expected, size_t expected_size,
+    struct huffman_tree_s *tree
 )
 {
-    struct huffman_tree_s tree;
     struct huffman_input_stream_s stream = { 0 };
     int64_t (*decode)(
         struct huffman_tree_s *, struct huffman_input_stream_s *, uint8_t *, uint32_t
@@ -51,8 +51,8 @@ test_decode_vector(
     stream.bits = 32;
     stream.in_buf = input + 4;
     stream.in_end = input + input_size;
-    libmpq__huffman_tree_init(&tree, LIBMPQ_HUFF_DECOMPRESS);
-    result = decode(&tree, &stream, output + 2, capacity);
+    libmpq__huffman_tree_init(tree, LIBMPQ_HUFF_DECOMPRESS);
+    result = decode(tree, &stream, output + 2, capacity);
     if (result != expected_result || memcmp(output + 2, expected, expected_size) != 0) {
         fprintf(stderr, "Huffman vector failed: %s (result %" PRId64 ")\n", name, result);
         return 1;
@@ -64,6 +64,31 @@ test_decode_vector(
         }
     }
     return 0;
+}
+
+/* Run each direct vector with independent stack and heap tree storage. */
+static int
+test_decode_vector(
+    const char *name, const uint8_t *input, size_t input_size, uint32_t capacity,
+    int32_t expected_result, const uint8_t *expected, size_t expected_size
+)
+{
+    struct huffman_tree_s stack_tree;
+    struct huffman_tree_s *heap_tree;
+    int result;
+
+    TEST_CHECK(
+        test_decode_vector_with_tree(
+            name, input, input_size, capacity, expected_result, expected, expected_size, &stack_tree
+        ) == 0
+    );
+    heap_tree = calloc(1, sizeof(*heap_tree));
+    TEST_CHECK(heap_tree != NULL);
+    result = test_decode_vector_with_tree(
+        name, input, input_size, capacity, expected_result, expected, expected_size, heap_tree
+    );
+    free(heap_tree);
+    return result;
 }
 
 /* Preserve valid short tails and reject missing required symbol bits. */
@@ -146,15 +171,45 @@ test_truncated_input(void)
     return 0;
 }
 
-/* Reject an invalid adaptive-tree reusable item before it can be dereferenced. */
+/* Reject an invalid fixed-pool cursor before indexing the node array. */
 static int
-test_invalid_reusable_item(void)
+test_invalid_pool_cursor(void)
 {
     struct huffman_tree_s tree;
 
     libmpq__huffman_tree_init(&tree, LIBMPQ_HUFF_DECOMPRESS);
-    tree.next_reusable_item = (struct huffman_tree_item_s *)(uintptr_t)1;
+    tree.items = UINT32_MAX;
     TEST_CHECK(libmpq__huffman_acquire_item(&tree) == NULL);
+    return 0;
+}
+
+/* Preserve the deterministic encoded stream with either tree allocation. */
+static int
+test_encode_allocations(void)
+{
+    static const uint8_t expected[] = { 0x00, 0x98, 0x12, 0xe8, 0x3f, 0x4c };
+    struct huffman_tree_s stack_tree;
+    struct huffman_tree_s *heap_tree;
+    struct huffman_output_stream_s stream;
+    uint8_t input[16];
+    uint8_t stack_output[32];
+    uint8_t heap_output[32];
+    int32_t stack_result;
+    int32_t heap_result;
+
+    memset(input, 0x53, sizeof(input));
+    stream.out_buf = stack_output;
+    stream.capacity = sizeof(stack_output);
+    stack_result = libmpq__huffman_encode(&stack_tree, &stream, input, sizeof(input));
+    heap_tree = calloc(1, sizeof(*heap_tree));
+    TEST_CHECK(heap_tree != NULL);
+    stream.out_buf = heap_output;
+    heap_result = libmpq__huffman_encode(heap_tree, &stream, input, sizeof(input));
+    free(heap_tree);
+    TEST_CHECK(stack_result == (int32_t)sizeof(expected));
+    TEST_CHECK(heap_result == stack_result);
+    TEST_CHECK(memcmp(stack_output, expected, sizeof(expected)) == 0);
+    TEST_CHECK(memcmp(heap_output, expected, sizeof(expected)) == 0);
     return 0;
 }
 
@@ -183,7 +238,8 @@ main(void)
 
     TEST_CHECK(test_truncated_input() == 0);
     TEST_CHECK(test_short_tails() == 0);
-    TEST_CHECK(test_invalid_reusable_item() == 0);
+    TEST_CHECK(test_encode_allocations() == 0);
+    TEST_CHECK(test_invalid_pool_cursor() == 0);
     TEST_CHECK(test_exhausted_item_pool() == 0);
     TEST_CHECK(snprintf(path, sizeof(path), "%s/mpq-v1-features.mpq", FIXTURE_DIR) > 0);
     TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
