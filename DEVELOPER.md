@@ -283,9 +283,10 @@ Use `libmpq__archive_add_data()` to add an in-memory source in one call, or
 
 SINGLE storage is independent of the archive sector size. A newly oversized
 unit buffers its complete declared input, is encoded/encrypted once, and remains
-one logical block without a sector-offset or sector-CRC table. The new path is
-limited to min(INT32_MAX, UINT32_MAX, SIZE_MAX) by current representation and
-one-block reader transfer types, with additional codec and output-extent checks.
+one logical block without a sector-offset or sector-CRC table. The writer
+currently limits this oversized single-unit path to `INT32_MAX`, subject to
+`UINT32_MAX`, `SIZE_MAX`, codec and output-extent checks. The reader validates
+existing single-unit members separately.
 Existing inputs fitting a configured sector retain their prior behavior.
 Encoding may require several times the input size in memory. There is no fixed
 MiB cap or library-managed memory budget. Applications handling untrusted sizes
@@ -297,8 +298,8 @@ KEY adjustments, generated listfile defaults and physical patch defaults remain.
 The ordinary `test-writer` regression exercises the production library and its
 normal private objects. A separate focused `test-writer-alloc` executable runs
 portable deterministic allocation faults without repeating the full writer
-matrix. Only four private replacement modules (writer, filename, compression
-and PKWARE) receive a test-owned forced header through compiler options;
+matrix. Only the private allocation-owner modules receive a test-owned forced
+header through compiler options;
 production sources and installed artifacts have no test dependencies or runtime
 allocation dispatch. The focused executable uses its own plain API wrapper and
 a private static archive of already-built production objects, with ordinary
