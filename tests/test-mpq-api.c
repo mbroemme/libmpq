@@ -122,6 +122,23 @@ test_custom_io(const char *path)
     TEST_CHECK(transferred == 10 && memcmp(output, "public API", 10) == 0);
     TEST_CHECK(libmpq__block_read(archive, number, 0, output, 10, &transferred) == 0);
     TEST_CHECK(transferred == 10 && memcmp(output, "public API", 10) == 0);
+    memset(output, 0xa5, sizeof(output));
+    transferred = 73;
+    TEST_CHECK(
+        libmpq__block_read(archive, files, 0, output, sizeof(output), &transferred) ==
+        LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(
+        libmpq__block_read(archive, UINT32_MAX, 0, output, sizeof(output), &transferred) ==
+        LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(
+        libmpq__block_read(archive, number, 1, output, sizeof(output), &transferred) ==
+        LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(transferred == 73);
+    for (size_t i = 0; i < sizeof(output); ++i)
+        TEST_CHECK(output[i] == 0xa5);
     TEST_CHECK(libmpq__stream_open(archive, number, &stream) == 0);
     TEST_CHECK(libmpq__stream_open_name(archive, "payload", &second_stream) == 0);
     TEST_CHECK(libmpq__stream_open_name_identity(archive, "payload", 0, 0, &identity_stream) == 0);

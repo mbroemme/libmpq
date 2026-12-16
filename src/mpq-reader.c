@@ -1546,7 +1546,8 @@ libmpq__reader_block_read(
     int32_t result;
     if (lossy != NULL)
         *lossy = 0;
-    if (libmpq__reader_validate_block_number(archive, number, block) < 0)
+    if (libmpq__reader_validate_file_number(archive, number) < 0 ||
+        libmpq__reader_validate_block_number(archive, number, block) < 0)
         return LIBMPQ_ERROR_EXIST;
     result = libmpq__reader_offsets_acquire(archive, number, NULL);
     if (result < 0)
