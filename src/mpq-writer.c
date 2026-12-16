@@ -2360,7 +2360,7 @@ writer_file_begin(
     w->data_capacity = a->write_sector_size;
     if ((options->flags & LIBMPQ_FILE_FLAG_SINGLE) != 0 && (uint64_t)size > w->data_capacity) {
 
-        /* New one-block output must remain representable by the existing reader. */
+        /* Single-unit writes currently require a signed 32-bit member size. */
         if ((uint64_t)size > INT32_MAX || (uint64_t)size > UINT32_MAX ||
             (uint64_t)size > SIZE_MAX) {
             free(w);

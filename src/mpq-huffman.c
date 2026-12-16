@@ -327,22 +327,6 @@ huffman_list_insert_after(struct huffman_tree_item_s *position, struct huffman_t
     position->next = item;
 }
 
-/* Insert after or before a list item without changing equal-weight order. */
-void
-libmpq__huffman_insert_item(
-    struct huffman_tree_s *ht, struct huffman_tree_item_s *item, uint32_t where,
-    struct huffman_tree_item_s *item2
-)
-{
-    if (item2 == NULL)
-        item2 = &ht->list_head;
-    huffman_list_remove(item);
-    if (where == SWITCH_ITEMS)
-        huffman_list_insert_after(item2, item);
-    else if (where == INSERT_ITEM)
-        huffman_list_insert_after(item2->prev, item);
-}
-
 /* Detach an ordinary item while retaining its fixed-pool storage. */
 void
 libmpq__huffman_remove_item(struct huffman_tree_s *ht, struct huffman_tree_item_s *item)
@@ -549,7 +533,8 @@ libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type)
         item = libmpq__huffman_acquire_item(ht);
         if (item == NULL)
             return LIBMPQ_ERROR_FORMAT;
-        libmpq__huffman_insert_item(ht, item, SWITCH_ITEMS, NULL);
+        huffman_list_remove(item);
+        huffman_list_insert_after(&ht->list_head, item);
         item->dcmp_byte = i;
         item->byte_value = weights[i];
         ht->symbol_nodes[i] = item;
@@ -579,7 +564,8 @@ libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type)
         item = libmpq__huffman_acquire_item(ht);
         if (item == NULL)
             return LIBMPQ_ERROR_FORMAT;
-        libmpq__huffman_insert_item(ht, item, SWITCH_ITEMS, NULL);
+        huffman_list_remove(item);
+        huffman_list_insert_after(&ht->list_head, item);
         item->byte_value = lower->byte_value + higher->byte_value;
         item->child = lower;
         lower->parent = item;

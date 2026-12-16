@@ -41,17 +41,6 @@
 /* Initialize the adaptive tree for encoding uncompressed input. */
 #define LIBMPQ_HUFF_COMPRESS 1
 
-/*
- * Insert before or after an item in the adaptive frequency list. These
- * internal operation codes are not part of the serialized stream.
- */
-
-/* Insert before the specified item, or before the sentinel. */
-#define INSERT_ITEM 1
-
-/* Insert after the specified item, or after the sentinel. */
-#define SWITCH_ITEMS 2
-
 /* Bitstream cursor used by the adaptive Huffman decoder. */
 struct huffman_input_stream_s
 {
@@ -104,19 +93,7 @@ struct huffman_tree_s
     uint32_t items;                                       /* Nodes used from the pool. */
     struct huffman_tree_item_s *symbol_nodes[0x102];      /* Symbol lookup table. */
     struct huffman_decompress_s quick_decode_cache[0x80]; /* Seven-bit decode cache. */
-    uint8_t huffman_initial_weights[]; /* Initial weight table appended by layout. */
 };
-
-/*
- * Insert or move item inside the adaptive Huffman frequency list. where is
- * INSERT_ITEM for a new node or SWITCH_ITEMS for an existing node; item2 is
- * the neighboring list item when required. The tree owns no heap storage for
- * item and the operation preserves the circular list links in ht.
- */
-void libmpq__huffman_insert_item(
-    struct huffman_tree_s *ht, struct huffman_tree_item_s *item, uint32_t where,
-    struct huffman_tree_item_s *item2
-);
 
 /* Remove item from ht's frequency list without releasing its fixed-pool slot. */
 void libmpq__huffman_remove_item(struct huffman_tree_s *ht, struct huffman_tree_item_s *hi);
