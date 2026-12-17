@@ -60,7 +60,7 @@
 /* The compressed stream contains invalid or truncated data. */
 #define LIBMPQ_PKZIP_CMP_BAD_DATA 3
 
-/* A decoder input/output callback stopped the expansion before completion. */
+/* Decoding stopped before completion, including output-capacity exhaustion. */
 #define LIBMPQ_PKZIP_CMP_ABORT 4
 
 /*

@@ -426,6 +426,7 @@ data_write_output(char *buf, uint32_t *size, void *param)
 static uint32_t
 expand(pkzip_cmp_s *mpq_pkzip)
 {
+    pkzip_data_s *info = (pkzip_data_s *)mpq_pkzip->param;
     uint32_t copy_bytes;
     uint32_t one_byte;
     uint32_t result;
@@ -434,6 +435,12 @@ expand(pkzip_cmp_s *mpq_pkzip)
     mpq_pkzip->out_pos = 0x1000;
 
     while ((result = one_byte = decode_literal(mpq_pkzip)) < 0x305) {
+        uint32_t token_bytes = one_byte >= 0x100 ? one_byte - 0xFE : 1;
+        uint64_t produced = (uint64_t)info->out_pos + mpq_pkzip->out_pos - 0x1000;
+
+        /* Count buffered bytes before accepting the next decoded token. */
+        if (produced + token_bytes > info->max_out)
+            return 0x306;
 
         /* Values above 0x100 are LZ matches; lower values are literal bytes. */
         if (one_byte >= 0x100) {

@@ -115,11 +115,17 @@ test_empty_stream(void)
     uint8_t output = 0xa5;
     uint8_t *packed = NULL;
     uint32_t packed_size = 0;
+    pkzip_cmp_s work;
+    pkzip_data_s info;
+    uint32_t status;
     int64_t result;
 
     TEST_CHECK(libmpq__pkzip_compress(&input, 0, &packed, &packed_size) == 0);
+    info = (pkzip_data_s){ packed, 0, packed_size, &output, 0, 0 };
+    status = libmpq__pkzip_decompress((uint8_t *)&work, &info);
     result = libmpq__compression_decompress_pkzip(packed, packed_size, &output, 1);
     free(packed);
+    TEST_CHECK(status == LIBMPQ_PKZIP_CMP_NO_ERROR && info.out_pos == 0);
     TEST_CHECK(packed_size == 4);
     TEST_CHECK(result == 0);
     TEST_CHECK(output == 0xa5);
@@ -219,6 +225,73 @@ test_window_flush(void)
     free(packed);
     TEST_CHECK(unpacked == sizeof(output));
     TEST_CHECK(memcmp(output, input, sizeof(input)) == 0);
+    return 0;
+}
+
+/* Check decoded token limits before either incremental or final flushing. */
+static int
+test_decode_capacity(
+    uint8_t *packed, uint32_t packed_size, const uint8_t *input, uint32_t input_size,
+    uint32_t capacity, int require_early_stop
+)
+{
+    uint8_t output[0x3002];
+    pkzip_cmp_s *work = malloc(sizeof(*work));
+    pkzip_data_s info;
+    uint32_t status;
+    uint32_t consumed;
+    uint32_t written;
+
+    TEST_CHECK(work != NULL && capacity < sizeof(output));
+    memset(output, 0xa5, sizeof(output));
+    info = (pkzip_data_s){ packed, 0, packed_size, output, 0, capacity };
+    status = libmpq__pkzip_decompress((uint8_t *)work, &info);
+    consumed = work->in_pos;
+    written = info.out_pos;
+    free(work);
+    TEST_CHECK(
+        status == (input_size > capacity ? LIBMPQ_PKZIP_CMP_ABORT : LIBMPQ_PKZIP_CMP_NO_ERROR)
+    );
+    TEST_CHECK(written <= capacity);
+    TEST_CHECK(written <= input_size);
+    TEST_CHECK(memcmp(output, input, written) == 0);
+    TEST_CHECK(output[capacity] == 0xa5);
+    if (input_size <= capacity)
+        TEST_CHECK(written == input_size);
+    if (require_early_stop)
+        TEST_CHECK(consumed < packed_size);
+    return 0;
+}
+
+static int
+test_output_capacity(void)
+{
+    static const uint32_t short_capacities[] = { 0, 31, 32, 33 };
+    static const uint32_t long_capacities[] = { 4095, 4096, 0x3000 - 1, 0x3000, 0x3000 + 1 };
+    uint8_t input[0x3000];
+    uint8_t *packed = NULL;
+    uint32_t packed_size = 0;
+    size_t i;
+
+    memset(input, 'Z', sizeof(input));
+    TEST_CHECK(libmpq__pkzip_compress(input, 32, &packed, &packed_size) == 0);
+    for (i = 0; i < sizeof(short_capacities) / sizeof(short_capacities[0]); ++i)
+        TEST_CHECK(
+            test_decode_capacity(
+                packed, packed_size, input, 32, short_capacities[i], short_capacities[i] == 0
+            ) == 0
+        );
+    free(packed);
+    packed = NULL;
+    TEST_CHECK(libmpq__pkzip_compress(input, sizeof(input), &packed, &packed_size) == 0);
+    for (i = 0; i < sizeof(long_capacities) / sizeof(long_capacities[0]); ++i)
+        TEST_CHECK(
+            test_decode_capacity(
+                packed, packed_size, input, sizeof(input), long_capacities[i],
+                long_capacities[i] == 4096
+            ) == 0
+        );
+    free(packed);
     return 0;
 }
 
@@ -452,6 +525,7 @@ main(void)
     size_t line_size;
 
     TEST_CHECK(test_window_flush() == 0);
+    TEST_CHECK(test_output_capacity() == 0);
     TEST_CHECK(test_match_crossing_window() == 0);
     TEST_CHECK(test_long_match_crossing_window() == 0);
     TEST_CHECK(test_empty_stream() == 0);

@@ -18,7 +18,9 @@
  */
 
 /* Exercise raw, zlib, bzip2, and invalid compression paths. */
+#include "mpq-block.h"
 #include "mpq-compression.h"
+#include "mpq-pkware.h"
 #include "test-mpq-helper.h"
 
 #include <stdio.h>
@@ -59,6 +61,44 @@ test_block_result_range(void)
     );
     TEST_CHECK(input == 0x53);
     TEST_CHECK(output == 0x53);
+    return 0;
+}
+
+/* A PKWARE stage must report excess decoded output through each dispatcher. */
+static int
+test_pkware_output_capacity(void)
+{
+    uint8_t input[64];
+    uint8_t output[sizeof(input) + 2];
+    uint8_t masked[128];
+    uint8_t *packed = NULL;
+    uint32_t packed_size = 0;
+    int64_t result;
+
+    memset(input, 'Z', sizeof(input));
+    TEST_CHECK(libmpq__pkzip_compress(input, sizeof(input), &packed, &packed_size) == 0);
+    TEST_CHECK(packed_size + 1 < sizeof(input));
+    masked[0] = LIBMPQ_COMPRESSION_PKZIP;
+    memcpy(masked + 1, packed, packed_size);
+    memset(output, 0xa5, sizeof(output));
+    result = libmpq__compression_decompress_pkzip(packed, packed_size, output, sizeof(input) - 1);
+    TEST_CHECK(result == LIBMPQ_ERROR_UNPACK && output[sizeof(input) - 1] == 0xa5);
+    result = libmpq__compression_decompress_block(
+        packed, packed_size, output, sizeof(input) - 1, LIBMPQ_FLAG_COMPRESS_PKZIP,
+        LIBMPQ_ARCHIVE_VERSION_1
+    );
+    TEST_CHECK(result == LIBMPQ_ERROR_UNPACK && output[sizeof(input) - 1] == 0xa5);
+    result = libmpq__compression_decompress_block(
+        masked, packed_size + 1, output, sizeof(input) - 1, LIBMPQ_FLAG_COMPRESS_MULTI,
+        LIBMPQ_ARCHIVE_VERSION_1
+    );
+    TEST_CHECK(result == LIBMPQ_ERROR_UNPACK && output[sizeof(input) - 1] == 0xa5);
+    result = libmpq__compression_decompress_pkzip(packed, packed_size, output, sizeof(input));
+    TEST_CHECK(result == sizeof(input) && memcmp(output, input, sizeof(input)) == 0);
+    result = libmpq__compression_decompress_pkzip(packed, packed_size, output, sizeof(input) + 1);
+    TEST_CHECK(result == sizeof(input) && memcmp(output, input, sizeof(input)) == 0);
+    TEST_CHECK(output[sizeof(input) + 1] == 0xa5);
+    free(packed);
     return 0;
 }
 
@@ -486,6 +526,7 @@ main(void)
     TEST_CHECK(test_temp_path(path, sizeof(path), "compression") == 0);
     TEST_CHECK(test_candidate_bounds() == 0);
     TEST_CHECK(test_block_result_range() == 0);
+    TEST_CHECK(test_pkware_output_capacity() == 0);
     TEST_CHECK(test_policies() == 0);
     TEST_CHECK(test_modern_sector_semantics() == 0);
     TEST_CHECK(test_huffman_stage(16, 0x53, LIBMPQ_COMPRESSION_HUFFMAN, 7) == 0);
