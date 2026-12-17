@@ -155,10 +155,17 @@ void libmpq__reader_decode_uint32_table(uint32_t *table, const uint8_t *raw, uin
 /* Validate that file_number addresses a populated file entry in the archive. */
 int32_t libmpq__reader_validate_file_number(mpq_archive_s *mpq_archive, uint32_t file_number);
 
-/* Return the number of sectors required by a file, or zero for an invalid file. */
+/*
+ * Require a validated file number in an opened archive with a nonzero block size.
+ * Return one for single-unit files, the sector count otherwise, or zero when
+ * the sector count is empty or cannot be represented.
+ */
 uint32_t libmpq__reader_count_file_blocks(mpq_archive_s *mpq_archive, uint32_t file_number);
 
-/* Validate both a file number and one of its sector indexes. */
+/*
+ * Require a validated file number in an opened archive; the caller checks it.
+ * Return LIBMPQ_ERROR_EXIST for a block outside its sector count, zero otherwise.
+ */
 int32_t libmpq__reader_validate_block_number(
     mpq_archive_s *mpq_archive, uint32_t file_number, uint32_t block_number
 );
