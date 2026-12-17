@@ -120,9 +120,10 @@ void libmpq__huffman_tree_init(struct huffman_tree_s *ht, uint32_t cmp);
 int32_t libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type);
 
 /*
- * Decode input into out_buf until the requested byte count or end marker is
- * reached. Buffers remain caller-owned; the return value is bytes written, or
- * zero when the stream cannot produce a valid symbol sequence.
+ * Decode a complete stream through its end marker without exceeding out_length.
+ * Buffers remain caller-owned. Missing end markers and excessive output return
+ * an unpack error; other malformed tree states retain their existing result.
+ * A zero output capacity retains the historical zero-byte result.
  */
 int64_t libmpq__huffman_decode(
     struct huffman_tree_s *ht, struct huffman_input_stream_s *is, uint8_t *out_buf,

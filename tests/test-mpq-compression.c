@@ -456,6 +456,55 @@ test_huffman_archive(uint32_t version, libmpq_compression_policy_t policy, size_
     return 0;
 }
 
+/* A complete archive sector must contain a valid Huffman end marker. */
+static int
+test_huffman_archive_end_marker(void)
+{
+    static const uint8_t stored[] = { 0x01, 0x00, 0x98, 0x12, 0xe8, 0x3f, 0x4c };
+    char path[128];
+    uint8_t input[16];
+    uint8_t output[17];
+    uint8_t *raw = NULL;
+    size_t raw_size = 0;
+    libmpq__off_t offset;
+    libmpq__off_t transferred = 0;
+    uint32_t number;
+    FILE *file;
+    mpq_archive_s *archive = NULL;
+    mpq_archive_create_options_s create = { LIBMPQ_ARCHIVE_VERSION_1, 16, 4096, 0, 0 };
+    mpq_file_options_s options = { LIBMPQ_FILE_FLAG_COMPRESS, LIBMPQ_COMPRESSION_HUFFMAN,
+                                   LIBMPQ_COMPRESSION_HUFFMAN, 0, 0 };
+
+    memset(input, 0x53, sizeof(input));
+    TEST_CHECK(test_temp_path(path, sizeof(path), "huffman-end") == 0);
+    TEST_CHECK(libmpq__archive_create(&archive, path, &create) == 0);
+    TEST_CHECK(libmpq__archive_add_data(archive, "short.bin", input, sizeof(input), &options) == 0);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(libmpq__file_number(archive, "short.bin", &number) == 0);
+    TEST_CHECK(libmpq__file_offset(archive, number, &offset) == 0);
+    TEST_CHECK(test_read_path(path, &raw, &raw_size) == 0);
+    TEST_CHECK(offset >= 0 && (uint64_t)offset + 15u <= raw_size);
+    TEST_CHECK(memcmp(raw + offset + 8, stored, sizeof(stored)) == 0);
+    free(raw);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+
+    file = fopen(path, "r+b");
+    TEST_CHECK(file != NULL);
+    TEST_CHECK(fseek(file, (long)(offset + 14), SEEK_SET) == 0);
+    TEST_CHECK(fputc(0xcc, file) == 0xcc);
+    TEST_CHECK(fclose(file) == 0);
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(libmpq__file_number(archive, "short.bin", &number) == 0);
+    memset(output, 0xa5, sizeof(output));
+    TEST_CHECK(libmpq__file_read(archive, number, output, 16, &transferred) == LIBMPQ_ERROR_UNPACK);
+    TEST_CHECK(transferred == 0);
+    TEST_CHECK(output[16] == 0xa5);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    remove(path);
+    return 0;
+}
+
 /* Pure size checks cover unallocatable boundaries without claiming giant buffers. */
 static int
 test_candidate_bounds(void)
@@ -535,6 +584,7 @@ main(void)
     TEST_CHECK(test_huffman_stage(4096, 0xfe, LIBMPQ_COMPRESSION_HUFFMAN, 776) == 0);
     TEST_CHECK(test_huffman_stage(4096, 0xfd, LIBMPQ_COMPRESSION_HUFFMAN, 1186) == 0);
     TEST_CHECK(test_huffman_stage(4096, 0xff, 0, 4096) == 0);
+    TEST_CHECK(test_huffman_archive_end_marker() == 0);
     for (uint32_t version = LIBMPQ_ARCHIVE_VERSION_1; version <= LIBMPQ_ARCHIVE_VERSION_4;
          version++) {
         TEST_CHECK(test_huffman_archive(version, LIBMPQ_COMPRESSION_POLICY_STANDARD, 16, 0) == 0);

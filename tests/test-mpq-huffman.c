@@ -96,6 +96,9 @@ static int
 test_short_tails(void)
 {
     static const uint8_t valid[] = { 0x00, 0x98, 0x12, 0xe8, 0x3f, 0x4c };
+    static const uint8_t invalid_end[] = { 0x00, 0x98, 0x12, 0xe8, 0x3f, 0xcc };
+    static const uint8_t one_symbol_padded[] = { 0x00, 0x98, 0x32, 0xff };
+    static const uint8_t empty[] = { 0x00, 0x04, 0x00, 0x00 };
     static const uint8_t short_escape[] = { 0x00, 0x11, 0xe0, 0x02, 0x34 };
     static const uint8_t first_bytes[] = { 0x00, 0x01, 0x02 };
     static const uint8_t type_two[] = { 0x02, 0x44, 0x22, 0x91, 0x58, 0x2e };
@@ -111,13 +114,33 @@ test_short_tails(void)
 
     memset(repeated, 0x53, sizeof(repeated));
     TEST_CHECK(test_decode_vector("zero capacity", valid, sizeof(valid), 0, 0, repeated, 0) == 0);
-    TEST_CHECK(test_decode_vector("short capacity", valid, sizeof(valid), 8, 8, repeated, 8) == 0);
+    TEST_CHECK(
+        test_decode_vector(
+            "excess output", valid, sizeof(valid), 8, LIBMPQ_ERROR_UNPACK, repeated, 8
+        ) == 0
+    );
     TEST_CHECK(
         test_decode_vector("exact capacity", valid, sizeof(valid), 16, 16, repeated, 16) == 0
     );
     TEST_CHECK(
         test_decode_vector("early end symbol", valid, sizeof(valid), 20, 16, repeated, 16) == 0
     );
+    TEST_CHECK(
+        test_decode_vector("missing end symbol", valid, 5, 12, LIBMPQ_ERROR_UNPACK, repeated, 12) ==
+        0
+    );
+    TEST_CHECK(
+        test_decode_vector(
+            "invalid end symbol", invalid_end, sizeof(invalid_end), 16, LIBMPQ_ERROR_UNPACK,
+            repeated, 16
+        ) == 0
+    );
+    TEST_CHECK(
+        test_decode_vector(
+            "unused padding", one_symbol_padded, sizeof(one_symbol_padded), 2, 1, repeated, 1
+        ) == 0
+    );
+    TEST_CHECK(test_decode_vector("empty stream", empty, sizeof(empty), 1, 0, repeated, 0) == 0);
     TEST_CHECK(
         test_decode_vector("missing symbol bits", valid, 4, 16, LIBMPQ_ERROR_UNPACK, repeated, 7) ==
         0

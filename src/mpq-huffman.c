@@ -588,7 +588,8 @@ libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type)
 /*
  * Decode the Huffman bitstream into the output buffer.
  * It combines cached prefix traversal with adaptive tree walking, handles
- * literal-introduction and end markers, and stops at the requested output size.
+ * literal-introduction and end markers, and requires an end marker before
+ * accepting a complete stream.
  */
 int64_t
 libmpq__huffman_decode(
@@ -725,6 +726,11 @@ libmpq__huffman_decode(
             dcmp_byte = p_item1->dcmp_byte;
         }
 
+        /* A full output buffer permits only the end marker. */
+        if (out_length == 0 && dcmp_byte != 0x100) {
+            return LIBMPQ_ERROR_UNPACK;
+        }
+
         /*
          * Escape symbols carry a literal byte not yet present in the tree and
          * split the current escape node into an old branch and a new literal.
@@ -774,9 +780,7 @@ libmpq__huffman_decode(
 
         *out_pos++ = (uint8_t)dcmp_byte;
         produced++;
-        if (--out_length == 0) {
-            break;
-        }
+        out_length--;
 
         if (ht->compression_type_zero) {
             libmpq__huffman_update_weights(ht, ht->symbol_nodes[dcmp_byte]);
