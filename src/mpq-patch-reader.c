@@ -284,6 +284,21 @@ patch_transform_parse(
     return 0;
 }
 
+/* Bound the BSD0 transform before either backend allocates or stages it. */
+static int32_t
+patch_bsd0_geometry(const patch_transform_s *transform)
+{
+    if (transform->decoded < LIBMPQ_PATCH_BSDIFF_HEADER_SIZE ||
+        (uint64_t)transform->decoded >
+            LIBMPQ_PATCH_BSDIFF_HEADER_SIZE + UINT64_C(13) * transform->after)
+        return LIBMPQ_ERROR_FORMAT;
+    if (transform->decoded != transform->encoded &&
+        (transform->encoded < 4 ||
+         (uint64_t)transform->decoded > UINT64_C(128) * (transform->encoded - 4)))
+        return LIBMPQ_ERROR_FORMAT;
+    return 0;
+}
+
 /* Apply and verify a PTCH payload, optionally borrowing COPY output. */
 static int32_t
 patch_apply_internal(
@@ -321,8 +336,9 @@ patch_apply_internal(
             return LIBMPQ_ERROR_FORMAT;
         decoded = (uint8_t *)encoded;
     } else if (memcmp(patch + 64, "BSD0", 4) == 0) {
-        if (decoded_size < LIBMPQ_PATCH_BSDIFF_HEADER_SIZE)
-            return LIBMPQ_ERROR_FORMAT;
+        status = patch_bsd0_geometry(&transform);
+        if (status != 0)
+            return status;
         if (decoded_size != encoded_size) {
             decoded = malloc(decoded_size == 0 ? 1 : decoded_size);
             if (decoded == NULL)
@@ -3880,13 +3896,11 @@ patch_spool_delta(
             return LIBMPQ_ERROR_FORMAT;
         status = patch_transfer(payload, next, transform.encoded, 1);
     } else {
-        if (memcmp(header + 64, "BSD0", 4) != 0 ||
-            transform.decoded < LIBMPQ_PATCH_BSDIFF_HEADER_SIZE ||
-            transform.decoded > LIBMPQ_PATCH_BSDIFF_HEADER_SIZE + UINT64_C(13) * transform.after)
+        if (memcmp(header + 64, "BSD0", 4) != 0)
             return LIBMPQ_ERROR_FORMAT;
-        if (transform.decoded != transform.encoded &&
-            (transform.encoded < 4 || transform.decoded > UINT64_C(128) * (transform.encoded - 4)))
-            return LIBMPQ_ERROR_FORMAT;
+        status = patch_bsd0_geometry(&transform);
+        if (status != 0)
+            return status;
         status = patch_spool_open(directory, &decoded);
         if (status == 0)
             status = transform.decoded == transform.encoded

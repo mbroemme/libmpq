@@ -1766,6 +1766,7 @@ test_patch_payload_validation(void)
     static const uint8_t before[] = { 'a', 'b', 'c' };
     static const uint8_t after[] = { 'a', 'b', 'd' };
     uint8_t patch[68 + 32 + 12 + 3] = { 0 };
+    uint8_t boundary[68 + 32 + 3 * 12 + 3] = { 0 };
     uint8_t moving[68 + 32 + 24 + 2] = { 0 };
     uint8_t rle[68 + 4 + 2 * (sizeof(patch) - 68)] = { 0 };
     uint8_t prefix[28] = { 0 };
@@ -1798,6 +1799,29 @@ test_patch_payload_validation(void)
     TEST_CHECK(result_size == sizeof(after) && memcmp(result, after, sizeof(after)) == 0);
     free(result);
     result = NULL;
+    memcpy(boundary, patch, 68 + 32);
+    libmpq__store_le32(boundary + 4, sizeof(boundary));
+    libmpq__store_le32(boundary + 60, sizeof(boundary) - 56);
+    libmpq__store_le64(boundary + 76, 3 * 12);
+    libmpq__store_le64(boundary + 84, 0);
+    for (size_t i = 0; i < 3; ++i)
+        libmpq__store_le32(boundary + 68 + 32 + i * 12 + 4, 1);
+    memcpy(boundary + sizeof(boundary) - sizeof(after), after, sizeof(after));
+    TEST_CHECK(
+        libmpq__patch_apply(
+            before, sizeof(before), boundary, sizeof(boundary), &result, &result_size
+        ) == 0
+    );
+    TEST_CHECK(result_size == sizeof(after) && memcmp(result, after, sizeof(after)) == 0);
+    free(result);
+    result = NULL;
+    libmpq__store_le32(boundary + 4, sizeof(boundary) + 1);
+    TEST_CHECK(
+        libmpq__patch_apply(
+            before, sizeof(before), boundary, sizeof(boundary), &result, &result_size
+        ) == LIBMPQ_ERROR_FORMAT
+    );
+    TEST_CHECK(result == NULL && result_size == 0);
     {
         uint8_t trailing[sizeof(patch) + 12] = { 0 };
 
@@ -1852,6 +1876,19 @@ test_patch_payload_validation(void)
     TEST_CHECK(result_size == sizeof(after) && memcmp(result, after, sizeof(after)) == 0);
     free(result);
     result = NULL;
+    {
+        uint8_t short_rle[68 + 4];
+
+        memcpy(short_rle, rle, sizeof(short_rle));
+        libmpq__store_le32(short_rle + 4, 68 + 32);
+        libmpq__store_le32(short_rle + 60, 12 + 4);
+        TEST_CHECK(
+            libmpq__patch_apply(
+                before, sizeof(before), short_rle, sizeof(short_rle), &result, &result_size
+            ) == LIBMPQ_ERROR_FORMAT
+        );
+        TEST_CHECK(result == NULL && result_size == 0);
+    }
     libmpq__store_le32(rle + 60, (uint32_t)(rle_size - 1 - 56));
     TEST_CHECK(expect_bad_patch(before, sizeof(before), rle, rle_size - 1) == 0);
     libmpq__store_le32(rle + 60, (uint32_t)(rle_size - 56));

@@ -17,8 +17,10 @@
  *  along with this file; if not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Only the four replacement modules receive the allocation macros. */
+/* Only replacement modules receive the allocation macros. */
 #include "mpq-api.h"
+#include "mpq-endian.h"
+#include "mpq-patch-reader.h"
 #include "mpq-wave.h"
 #include "mpq-writer.h"
 #define LIBMPQ_TEST_ALLOC_IMPLEMENTATION
@@ -370,10 +372,53 @@ test_wave_allocation(void)
     return 0;
 }
 
+/* Reject malformed patch geometry before requesting decoded storage. */
+static int
+test_patch_geometry_allocation(void)
+{
+    static const uint8_t before[] = { 'a', 'b', 'c' };
+    static const uint8_t before_md5[16] = {
+        0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0,
+        0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f, 0x72,
+    };
+    uint8_t patch[68 + 4] = { 0 };
+    uint8_t *output = NULL;
+    size_t output_size = 0;
+    int32_t status;
+
+    memcpy(patch, "PTCH", 4);
+    libmpq__store_le32(patch + 4, 68 + 32);
+    libmpq__store_le32(patch + 8, sizeof(before));
+    libmpq__store_le32(patch + 12, sizeof(before));
+    memcpy(patch + 16, "MD5_", 4);
+    libmpq__store_le32(patch + 20, 40);
+    memcpy(patch + 24, before_md5, sizeof(before_md5));
+    memcpy(patch + 56, "XFRM", 4);
+    libmpq__store_le32(patch + 60, 12 + 4);
+    memcpy(patch + 64, "BSD0", 4);
+
+    TEST_CHECK(single_live == 0);
+    single_calls = 0;
+    single_failures = 0;
+    single_fail = -1;
+    single_denied = 0;
+    single_veto = 1;
+    single_tracking = 1;
+    status =
+        libmpq__patch_apply(before, sizeof(before), patch, sizeof(patch), &output, &output_size);
+    single_tracking = 0;
+    single_veto = 0;
+    TEST_CHECK(status == LIBMPQ_ERROR_FORMAT && output == NULL && output_size == 0);
+    TEST_CHECK(single_calls == 0 && single_failures == 0 && single_denied == 0);
+    TEST_CHECK(single_live == 0);
+    return 0;
+}
+
 /* Run only allocation scenarios; the production writer matrix runs separately. */
 int
 main(void)
 {
+    TEST_CHECK(test_patch_geometry_allocation() == 0);
     TEST_CHECK(test_wave_allocation() == 0);
     TEST_CHECK(test_single_allocations() == 0);
     TEST_CHECK(test_single_reallocation() == 0);
