@@ -757,8 +757,11 @@ compression_stage(uint8_t **data, size_t *size, uint32_t mask)
         z.next_out = out;
         z.avail_out = (uInt)out_size;
         result = deflateInit(&z, Z_DEFAULT_COMPRESSION);
-        if (result == Z_OK)
-            result = deflate(&z, Z_FINISH);
+        if (result != Z_OK) {
+            free(out);
+            return LIBMPQ_ERROR_UNPACK;
+        }
+        result = deflate(&z, Z_FINISH);
         if (result == Z_STREAM_END)
             result = deflateEnd(&z);
         else
