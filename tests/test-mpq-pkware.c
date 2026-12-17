@@ -222,6 +222,103 @@ test_window_flush(void)
     return 0;
 }
 
+/* A match at the window boundary must not overwrite adjacent decoder state. */
+static int
+test_match_crossing_window(void)
+{
+    enum
+    {
+        PREFIX = 4095,
+        TAIL = 516,
+        TOTAL = PREFIX + TAIL
+    };
+    uint8_t input[TOTAL];
+    uint8_t output[TOTAL + 1];
+    uint8_t *packed = NULL;
+    uint32_t packed_size = 0;
+    uint32_t state = 0x12345678u;
+    pkzip_cmp_s *work = malloc(sizeof(*work));
+    pkzip_data_s info;
+    uint32_t status;
+    int preserved = 1;
+
+    TEST_CHECK(work != NULL);
+    for (size_t i = 0; i < (size_t)PREFIX - 1u; ++i) {
+        state = state * 1664525u + 1013904223u;
+        input[i] = (uint8_t)(state >> 24);
+    }
+    memset(input + PREFIX - 1, 'Z', TAIL + 1);
+    memset(output, 0xa5, sizeof(output));
+    status = libmpq__pkzip_compress(input, TOTAL, &packed, &packed_size);
+    if (status != 0) {
+        free(work);
+        TEST_CHECK(status == 0);
+    }
+    info = (pkzip_data_s){ packed, 0, packed_size, output, 0, TOTAL };
+    status = libmpq__pkzip_decompress((uint8_t *)work, &info);
+    for (size_t i = 0; i < sizeof(work->offs_2030); ++i)
+        if (work->offs_2030[i] != 0)
+            preserved = 0;
+    free(packed);
+    free(work);
+    TEST_CHECK(status == LIBMPQ_PKZIP_CMP_NO_ERROR);
+    TEST_CHECK(info.out_pos == (uint32_t)TOTAL);
+    TEST_CHECK(memcmp(input, output, TOTAL) == 0);
+    TEST_CHECK(output[TOTAL] == 0xa5);
+    TEST_CHECK(preserved);
+    return 0;
+}
+
+/* Long decoder matches must preserve the work buffer at its boundary. */
+static int
+test_long_match_crossing_window(void)
+{
+    static const size_t lengths[] = { 518, 517 };
+
+    /* Earlier matches place the final copy at work-buffer position 8191. */
+    uint8_t packed[] = { 0x00, 0x06, 0xb4, 0x02, 0xf8, 0x07, 0x02, 0xf8, 0x07, 0x02, 0xf8,
+                         0x07, 0x02, 0xf8, 0x07, 0x02, 0xf8, 0x07, 0x02, 0xf8, 0x07, 0x02,
+                         0xf8, 0x07, 0x02, 0xb4, 0x07, 0x02, 0xfc, 0x07, 0x02, 0xfe, 0x01 };
+    uint8_t output[4615];
+    size_t case_index;
+
+    for (case_index = 0; case_index < sizeof(lengths) / sizeof(lengths[0]); ++case_index) {
+        size_t match_length = lengths[case_index];
+        const uint32_t expected = (uint32_t)(4095 + match_length);
+        pkzip_cmp_s *work = malloc(sizeof(*work));
+        pkzip_data_s info;
+        uint32_t status;
+        int bytes_match = 1;
+        int guards = 1;
+        int preserved = 1;
+        size_t i;
+
+        TEST_CHECK(work != NULL);
+        packed[28] = match_length == 517 ? 0xfa : 0xfc;
+        memset(output, 0xa5, sizeof(output));
+        info = (pkzip_data_s){ packed, 0, sizeof(packed), output + 1, 0, expected };
+        status = libmpq__pkzip_decompress((uint8_t *)work, &info);
+        for (i = 1; i <= expected; ++i)
+            if (output[i] != 'Z')
+                bytes_match = 0;
+        if (output[0] != 0xa5)
+            guards = 0;
+        for (i = (size_t)expected + 1; i < sizeof(output); ++i)
+            if (output[i] != 0xa5)
+                guards = 0;
+        for (i = 0; i < sizeof(work->offs_2030); ++i)
+            if (work->offs_2030[i] != 0)
+                preserved = 0;
+        free(work);
+        TEST_CHECK(status == LIBMPQ_PKZIP_CMP_NO_ERROR);
+        TEST_CHECK(info.out_pos == expected);
+        TEST_CHECK(bytes_match);
+        TEST_CHECK(guards);
+        TEST_CHECK(preserved);
+    }
+    return 0;
+}
+
 /* Decode mixed literals and runs so the encoder cannot rely on repeated input. */
 static int
 test_literal_stream(void)
@@ -355,6 +452,8 @@ main(void)
     size_t line_size;
 
     TEST_CHECK(test_window_flush() == 0);
+    TEST_CHECK(test_match_crossing_window() == 0);
+    TEST_CHECK(test_long_match_crossing_window() == 0);
     TEST_CHECK(test_empty_stream() == 0);
     TEST_CHECK(test_invalid_streams() == 0);
     TEST_CHECK(test_partial_chains() == 0);

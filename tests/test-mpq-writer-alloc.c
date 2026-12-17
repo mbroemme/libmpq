@@ -381,21 +381,20 @@ test_patch_geometry_allocation(void)
         0x90, 0x01, 0x50, 0x98, 0x3c, 0xd2, 0x4f, 0xb0,
         0xd6, 0x96, 0x3f, 0x7d, 0x28, 0xe1, 0x7f, 0x72,
     };
-    uint8_t patch[68 + 4] = { 0 };
+    uint8_t patch[68 + 4] = { [0] = 'P',  [1] = 'T',  [2] = 'C',  [3] = 'H',
+                              [16] = 'M', [17] = 'D', [18] = '5', [19] = '_',
+                              [56] = 'X', [57] = 'F', [58] = 'R', [59] = 'M',
+                              [64] = 'B', [65] = 'S', [66] = 'D', [67] = '0' };
     uint8_t *output = NULL;
     size_t output_size = 0;
     int32_t status;
 
-    memcpy(patch, "PTCH", 4);
     libmpq__store_le32(patch + 4, 68 + 32);
     libmpq__store_le32(patch + 8, sizeof(before));
     libmpq__store_le32(patch + 12, sizeof(before));
-    memcpy(patch + 16, "MD5_", 4);
     libmpq__store_le32(patch + 20, 40);
     memcpy(patch + 24, before_md5, sizeof(before_md5));
-    memcpy(patch + 56, "XFRM", 4);
     libmpq__store_le32(patch + 60, 12 + 4);
-    memcpy(patch + 64, "BSD0", 4);
 
     TEST_CHECK(single_live == 0);
     single_calls = 0;

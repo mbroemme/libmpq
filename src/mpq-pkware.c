@@ -449,6 +449,18 @@ expand(pkzip_cmp_s *mpq_pkzip)
                 break;
             }
 
+            /* Flush pending bytes before a match can cross the work buffer. */
+            if (copy_length > sizeof(mpq_pkzip->out_buf) - mpq_pkzip->out_pos) {
+                copy_bytes = mpq_pkzip->out_pos - 0x1000;
+                mpq_pkzip->write_buf(
+                    (char *)&mpq_pkzip->out_buf[0x1000], &copy_bytes, mpq_pkzip->param
+                );
+                memmove(
+                    mpq_pkzip->out_buf, &mpq_pkzip->out_buf[mpq_pkzip->out_pos - 0x1000], 0x1000
+                );
+                mpq_pkzip->out_pos = 0x1000;
+            }
+
             /* Copy from the sliding history window, allowing overlapping matches. */
             target = &mpq_pkzip->out_buf[mpq_pkzip->out_pos];
             source = target - move_back;
