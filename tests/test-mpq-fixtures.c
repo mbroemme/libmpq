@@ -1421,8 +1421,9 @@ test_prefixed_v2_high_table(void)
         io_status = -1;
     if (fclose(file) != 0)
         io_status = -1;
-    TEST_CHECK(io_status == 0 && length >= LIBMPQ_HEADER_WIRE_SIZE + LIBMPQ_HEADER_EX_WIRE_SIZE);
+    TEST_CHECK(io_status == 0);
     fixture_size = (size_t)length;
+    TEST_CHECK(fixture_size >= LIBMPQ_HEADER_WIRE_SIZE + LIBMPQ_HEADER_EX_WIRE_SIZE);
     prefixed[0] = 0;
     positions[0] = libmpq__load_le64(prefixed + 1 + LIBMPQ_HEADER_WIRE_SIZE);
     positions[1] = UINT64_MAX;
