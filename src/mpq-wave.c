@@ -30,12 +30,9 @@
 #include <string.h>
 
 /* Predictor-index adjustments used by the MPQ ADPCM WAVE decoder. */
-static const uint32_t wave_step_adjustments[] = {
-    0xFFFFFFFF, 0x00000000, 0xFFFFFFFF, 0x00000004, 0xFFFFFFFF, 0x00000002, 0xFFFFFFFF, 0x00000006,
-    0xFFFFFFFF, 0x00000001, 0xFFFFFFFF, 0x00000005, 0xFFFFFFFF, 0x00000003, 0xFFFFFFFF, 0x00000007,
-    0xFFFFFFFF, 0x00000001, 0xFFFFFFFF, 0x00000005, 0xFFFFFFFF, 0x00000003, 0xFFFFFFFF, 0x00000007,
-    0xFFFFFFFF, 0x00000002, 0xFFFFFFFF, 0x00000004, 0xFFFFFFFF, 0x00000006, 0xFFFFFFFF, 0x00000008
-};
+static const int32_t wave_step_adjustments[] = { -1, 0,  -1, 4,  -1, 2,  -1, 6,  -1, 1,  -1,
+                                                 5,  -1, 3,  -1, 7,  -1, 1,  -1, 5,  -1, 3,
+                                                 -1, 7,  -1, 2,  -1, 4,  -1, 6,  -1, 8 };
 
 /* Step-size table used by the MPQ ADPCM WAVE decoder. */
 static const uint32_t wave_step_sizes[] = {
@@ -81,7 +78,7 @@ wave_encode_delta(int32_t difference, int32_t *predictor, int32_t *step_index, u
         *predictor = 32767;
     if (*predictor < -32768)
         *predictor = -32768;
-    *step_index += (int32_t)wave_step_adjustments[code & 0x1f];
+    *step_index += wave_step_adjustments[code & 0x1f];
     if (*step_index < 0)
         *step_index = 0;
     if (*step_index > 0x58)
@@ -312,8 +309,8 @@ libmpq__wave_decompress(
             /* Low-bit values update the active channel predictor and emit PCM. */
 
             /* Decode a signed delta from the current step-size table entry. */
-            uint32_t temp1 = wave_step_sizes[step_indices[index]];
-            uint32_t temp2 = temp1 >> shift;
+            int32_t temp1 = (int32_t)wave_step_sizes[step_indices[index]];
+            int32_t temp2 = temp1 >> shift;
             int32_t temp3 = predictor_samples[index];
 
             if (one_byte & 0x01) {
@@ -353,14 +350,12 @@ libmpq__wave_decompress(
                 break;
             }
 
-            temp2 = step_indices[index];
             one_byte &= 0x1F;
             libmpq__store_le16(out_ptr, (uint16_t)temp3);
             out_ptr += sizeof(uint16_t);
             out_length -= 2;
             produced += 2;
-            temp2 += wave_step_adjustments[one_byte];
-            step_indices[index] = temp2;
+            step_indices[index] += wave_step_adjustments[one_byte];
 
             if (step_indices[index] < 0) {
                 step_indices[index] = 0;

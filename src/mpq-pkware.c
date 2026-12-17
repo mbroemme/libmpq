@@ -189,13 +189,15 @@ generate_tables_ascii(pkzip_cmp_s *mpq_pkzip)
 {
 
     /* ASCII table cursor and bit expansion state. */
-    const uint16_t *code_asc = &pkzip_code_asc[0xFF];
+    const uint16_t *code_asc;
     uint32_t acc;
     uint32_t add;
     uint16_t count;
 
     /* Expand the static ASCII literal codes into the decoder lookup tables. */
-    for (count = 0x00FF; code_asc >= pkzip_code_asc; code_asc--, count--) {
+    for (count = 0x0100; count != 0;) {
+        count--;
+        code_asc = &pkzip_code_asc[count];
         uint8_t *bits_asc = mpq_pkzip->bits_asc + count;
         uint8_t bits_tmp = *bits_asc;
 

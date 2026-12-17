@@ -713,8 +713,8 @@ libmpq__huffman_decode(
                     uint32_t index = n7bits & (0xFFFFFFFF >> (32 - bit_count));
                     uint32_t add = (1 << bit_count);
 
-                    for (qd = &ht->quick_decode_cache[index]; index <= 0x7F;
-                         index += add, qd += add) {
+                    for (; index <= 0x7F; index += add) {
+                        qd = &ht->quick_decode_cache[index];
                         qd->tree_update_generation = ht->tree_update_generation;
                         qd->bits = bit_count;
                         qd->value.dcmp_byte = p_item1->dcmp_byte;

@@ -295,6 +295,19 @@ test_output_capacity(void)
     return 0;
 }
 
+/* ASCII literals share the same bounded output contract as binary literals. */
+static int
+test_ascii_mode(void)
+{
+    uint8_t packed[] = { 0x01, 0x06, 0x50, 0x5c, 0x3e, 0x9f, 0x1b, 0xf0, 0x0f };
+    static const uint8_t expected[] = { 'H', 'E', 'L', 'L', 'O' };
+
+    TEST_CHECK(test_decode_capacity(packed, sizeof(packed), expected, sizeof(expected), 4, 1) == 0);
+    TEST_CHECK(test_decode_capacity(packed, sizeof(packed), expected, sizeof(expected), 5, 0) == 0);
+    TEST_CHECK(test_decode_capacity(packed, sizeof(packed), expected, sizeof(expected), 6, 0) == 0);
+    return 0;
+}
+
 /* A match at the window boundary must not overwrite adjacent decoder state. */
 static int
 test_match_crossing_window(void)
@@ -526,6 +539,7 @@ main(void)
 
     TEST_CHECK(test_window_flush() == 0);
     TEST_CHECK(test_output_capacity() == 0);
+    TEST_CHECK(test_ascii_mode() == 0);
     TEST_CHECK(test_match_crossing_window() == 0);
     TEST_CHECK(test_long_match_crossing_window() == 0);
     TEST_CHECK(test_empty_stream() == 0);
