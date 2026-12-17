@@ -779,11 +779,13 @@ compression_stage(uint8_t **data, size_t *size, uint32_t mask)
         b.next_out = (char *)out;
         b.avail_out = (unsigned int)out_size;
         result = BZ2_bzCompressInit(&b, 9, 0, 30);
-        if (result == BZ_OK) {
-            do {
-                result = BZ2_bzCompress(&b, BZ_FINISH);
-            } while (result == BZ_FINISH_OK);
+        if (result != BZ_OK) {
+            free(out);
+            return LIBMPQ_ERROR_UNPACK;
         }
+        do {
+            result = BZ2_bzCompress(&b, BZ_FINISH);
+        } while (result == BZ_FINISH_OK);
         if (result == BZ_STREAM_END)
             result = BZ2_bzCompressEnd(&b);
         else
