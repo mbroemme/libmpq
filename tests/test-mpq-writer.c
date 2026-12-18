@@ -1455,6 +1455,87 @@ test_v2_writer_invalid_extent(void)
     return 0;
 }
 
+/* Check sector rounding without allocating or writing the declared member. */
+static int
+test_writer_sector_count(void)
+{
+    const libmpq__off_t sizes[] = { 0, 511, 512, 513, 1024 };
+    const uint32_t counts[] = { 1, 1, 1, 2, 2 };
+    const uint64_t max_size = (uint64_t)UINT32_MAX * 512;
+    mpq_archive_create_options_s create = { LIBMPQ_ARCHIVE_VERSION_1, 8, 512, 0, 0 };
+    mpq_file_options_s single = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
+    mpq_archive_s *archive = NULL;
+    mpq_writer_s *writer = NULL;
+    char path[512];
+
+    TEST_CHECK(test_temp_path(path, sizeof(path), "writer-sector-count") == 0);
+    for (uint32_t version = LIBMPQ_ARCHIVE_VERSION_1; version <= LIBMPQ_ARCHIVE_VERSION_4;
+         ++version) {
+        create.version = version;
+        TEST_CHECK(libmpq__archive_create(&archive, path, &create) == 0);
+        TEST_CHECK(
+            libmpq__writer_begin(archive, "maximum", INT64_MAX, NULL, &writer) == LIBMPQ_ERROR_SIZE
+        );
+        TEST_CHECK(writer == NULL && archive->write_current == NULL);
+        TEST_CHECK(
+            libmpq__writer_begin(
+                archive, "overflow", (libmpq__off_t)(max_size + 1), NULL, &writer
+            ) == LIBMPQ_ERROR_SIZE
+        );
+        TEST_CHECK(writer == NULL && archive->write_current == NULL);
+        TEST_CHECK(
+            libmpq__writer_begin(archive, "negative", -1, NULL, &writer) == LIBMPQ_ERROR_FORMAT
+        );
+        TEST_CHECK(writer == NULL && archive->write_current == NULL);
+        if (version == LIBMPQ_ARCHIVE_VERSION_1 && max_size <= SIZE_MAX) {
+            TEST_CHECK(
+                libmpq__writer_begin(
+                    archive, "last-sector", (libmpq__off_t)max_size, NULL, &writer
+                ) == 0
+            );
+            TEST_CHECK(writer != NULL && writer->block_count == UINT32_MAX);
+            libmpq__writer_file_abort(writer);
+            writer = NULL;
+        }
+        if (version == LIBMPQ_ARCHIVE_VERSION_1 && (uint64_t)UINT32_MAX + 1 <= SIZE_MAX) {
+            TEST_CHECK(
+                libmpq__writer_begin(
+                    archive, "v1-large", (libmpq__off_t)UINT32_MAX + 1, NULL, &writer
+                ) == 0
+            );
+            TEST_CHECK(writer != NULL && writer->block_count == 8388608);
+            libmpq__writer_file_abort(writer);
+            writer = NULL;
+        } else {
+            TEST_CHECK(
+                libmpq__writer_begin(
+                    archive, "version-size", (libmpq__off_t)UINT32_MAX + 1, NULL, &writer
+                ) == LIBMPQ_ERROR_SIZE
+            );
+            TEST_CHECK(writer == NULL && archive->write_current == NULL);
+        }
+        for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+            TEST_CHECK(libmpq__writer_begin(archive, "rounded", sizes[i], NULL, &writer) == 0);
+            TEST_CHECK(writer != NULL && writer->block_count == counts[i]);
+            libmpq__writer_file_abort(writer);
+            writer = NULL;
+        }
+        TEST_CHECK(libmpq__writer_begin(archive, "single", 513, &single, &writer) == 0);
+        TEST_CHECK(writer != NULL && writer->block_count == 1);
+        libmpq__writer_file_abort(writer);
+        writer = NULL;
+        TEST_CHECK(archive->write_current == NULL && archive->write_next_block == 0);
+        TEST_CHECK(
+            libmpq__archive_add_data(archive, "present", (const uint8_t *)"ok", 2, NULL) == 0
+        );
+        TEST_CHECK(libmpq__archive_close(archive) == 0);
+        TEST_CHECK(libmpq__archive_open(&archive, path, -1) == 0);
+        TEST_CHECK(test_archive_check_name(archive, "present", (const uint8_t *)"ok", 2) == 0);
+        TEST_CHECK(libmpq__archive_close(archive) == 0 && remove(path) == 0);
+    }
+    return 0;
+}
+
 static int
 test_v3_writer(uint32_t count, bool compress_tables, uint64_t position)
 {
@@ -4438,6 +4519,7 @@ main(void)
     TEST_CHECK(test_read_legacy_empty_name(LIBMPQ_ARCHIVE_VERSION_2) == 0);
     TEST_CHECK(test_v2_writer_high_offsets() == 0);
     TEST_CHECK(test_v2_writer_invalid_extent() == 0);
+    TEST_CHECK(test_writer_sector_count() == 0);
     TEST_CHECK(test_legacy_writer_capacity(LIBMPQ_ARCHIVE_VERSION_2) == 0);
 #if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
                          defined(__NetBSD__) || defined(__APPLE__))
