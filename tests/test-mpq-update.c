@@ -1324,7 +1324,11 @@ test_permissions(const char *path)
             gid_t *groups = malloc((size_t)count * sizeof(*groups));
 
             TEST_CHECK(groups != NULL);
-            TEST_CHECK(getgroups(count, groups) == count);
+            if (getgroups(count, groups) != count) {
+                free(groups);
+                test_failure(__FILE__, __LINE__, "getgroups(count, groups) == count");
+                return 1;
+            }
             for (int i = 0; i < count; ++i) {
                 if (groups[i] != getgid()) {
                     if (chown(path, (uid_t)-1, groups[i]) == 0)

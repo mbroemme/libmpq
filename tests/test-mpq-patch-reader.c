@@ -105,6 +105,7 @@ fixture_copy_patch(
     size_t *stored_size
 )
 {
+    static const uint8_t patch_tag[4] = { 'P', 'T', 'C', 'H' };
     static const uint8_t md5_tag[4] = { 'M', 'D', '5', '_' };
     static const uint8_t transform_tag[4] = { 'X', 'F', 'R', 'M' };
     static const uint8_t copy_tag[4] = { 'C', 'O', 'P', 'Y' };
@@ -120,7 +121,7 @@ fixture_copy_patch(
     libmpq__store_le32(stored, 28);
     libmpq__store_le32(stored + 4, 0x80000000u);
     libmpq__store_le32(stored + 8, (uint32_t)payload_size);
-    memcpy(patch, "PTCH", 4);
+    memcpy(patch, patch_tag, sizeof(patch_tag));
     libmpq__store_le32(patch + 4, (uint32_t)payload_size);
     libmpq__store_le32(patch + 8, (uint32_t)before_size);
     libmpq__store_le32(patch + 12, (uint32_t)after_size);
@@ -144,6 +145,10 @@ fixture_bsd0_patch(
     size_t *stored_size
 )
 {
+    static const uint8_t patch_tag[4] = { 'P', 'T', 'C', 'H' };
+    static const uint8_t md5_tag[4] = { 'M', 'D', '5', '_' };
+    static const uint8_t transform_tag[4] = { 'X', 'F', 'R', 'M' };
+    static const uint8_t bsd0_tag[4] = { 'B', 'S', 'D', '0' };
     uint8_t *encoded = NULL;
     uint8_t *stored;
     uint8_t *patch;
@@ -168,17 +173,17 @@ fixture_bsd0_patch(
     libmpq__store_le32(stored, 28);
     libmpq__store_le32(stored + 4, 0x80000000u);
     libmpq__store_le32(stored + 8, (uint32_t)(68 + encoded_size));
-    memcpy(patch, "PTCH", 4);
+    memcpy(patch, patch_tag, sizeof(patch_tag));
     libmpq__store_le32(patch + 4, (uint32_t)(68 + decoded_size));
     libmpq__store_le32(patch + 8, (uint32_t)before_size);
     libmpq__store_le32(patch + 12, (uint32_t)after_size);
-    memcpy(patch + 16, "MD5_", 4);
+    memcpy(patch + 16, md5_tag, sizeof(md5_tag));
     libmpq__store_le32(patch + 20, 40);
     fixture_md5(before, before_size, patch + 24);
     fixture_md5(after, after_size, patch + 40);
-    memcpy(patch + 56, "XFRM", 4);
+    memcpy(patch + 56, transform_tag, sizeof(transform_tag));
     libmpq__store_le32(patch + 60, (uint32_t)(12 + encoded_size));
-    memcpy(patch + 64, "BSD0", 4);
+    memcpy(patch + 64, bsd0_tag, sizeof(bsd0_tag));
     memcpy(patch + 68, encoded, encoded_size);
     fixture_md5(patch, 68 + encoded_size, stored + 12);
     free(encoded);
