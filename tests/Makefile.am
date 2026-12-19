@@ -87,6 +87,7 @@ CLEANFILES = \
 	update-public.mpq \
 	update-publish.bin \
 	update-reference.mpq \
+	update-security-failure.bin \
 	update-shared-attributes.mpq \
 	update-shared-encrypted.mpq \
 	update-shared-list.mpq \
