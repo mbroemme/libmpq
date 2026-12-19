@@ -137,9 +137,57 @@ fixture_copy_patch(
     return stored;
 }
 
-/* Write the decoded COPY body and its final logical size separately. */
+/* Serialize a BSD0 replacement with the same patch-info and MD5 fields. */
+static uint8_t *
+fixture_bsd0_patch(
+    const uint8_t *before, size_t before_size, const uint8_t *after, size_t after_size,
+    size_t *stored_size
+)
+{
+    uint8_t *encoded = NULL;
+    uint8_t *stored;
+    uint8_t *patch;
+    size_t encoded_size;
+    size_t decoded_size;
+
+    if (libmpq__patch_bsd0_encode(
+            before, before_size, after, after_size, 0, &encoded, &encoded_size, &decoded_size
+        ) != 0 ||
+        encoded == NULL || encoded_size > UINT32_MAX - 68 || decoded_size > UINT32_MAX - 68 ||
+        encoded_size > SIZE_MAX - 96) {
+        free(encoded);
+        return NULL;
+    }
+    *stored_size = 96 + encoded_size;
+    stored = calloc(1, *stored_size);
+    if (stored == NULL) {
+        free(encoded);
+        return NULL;
+    }
+    patch = stored + 28;
+    libmpq__store_le32(stored, 28);
+    libmpq__store_le32(stored + 4, 0x80000000u);
+    libmpq__store_le32(stored + 8, (uint32_t)(68 + encoded_size));
+    memcpy(patch, "PTCH", 4);
+    libmpq__store_le32(patch + 4, (uint32_t)(68 + decoded_size));
+    libmpq__store_le32(patch + 8, (uint32_t)before_size);
+    libmpq__store_le32(patch + 12, (uint32_t)after_size);
+    memcpy(patch + 16, "MD5_", 4);
+    libmpq__store_le32(patch + 20, 40);
+    fixture_md5(before, before_size, patch + 24);
+    fixture_md5(after, after_size, patch + 40);
+    memcpy(patch + 56, "XFRM", 4);
+    libmpq__store_le32(patch + 60, (uint32_t)(12 + encoded_size));
+    memcpy(patch + 64, "BSD0", 4);
+    memcpy(patch + 68, encoded, encoded_size);
+    fixture_md5(patch, 68 + encoded_size, stored + 12);
+    free(encoded);
+    return stored;
+}
+
+/* Write the PTCH body and its final logical size separately. */
 static int32_t
-fixture_add_copy(
+fixture_add_patch(
     mpq_archive_s *writer, const char *name, const uint8_t *stored, size_t stored_size,
     size_t after_size, const mpq_file_options_s *storage
 )
@@ -171,7 +219,7 @@ fixture_patch_archive(
     uint8_t *stored;
     size_t stored_size = 0;
 
-    stored = fixture_copy_patch(before, before_size, after, after_size, &stored_size);
+    stored = fixture_bsd0_patch(before, before_size, after, after_size, &stored_size);
     TEST_CHECK(stored != NULL);
     TEST_CHECK(libmpq__archive_create(&writer, path, &options) == 0);
     TEST_CHECK(
@@ -180,7 +228,7 @@ fixture_patch_archive(
         ) == 0
     );
     TEST_CHECK(
-        fixture_add_copy(writer, "overview.txt", stored, stored_size, after_size, &storage) == 0
+        fixture_add_patch(writer, "overview.txt", stored, stored_size, after_size, &storage) == 0
     );
     if (deleted != NULL) {
         TEST_CHECK(libmpq__archive_add_data(writer, deleted, NULL, 0, &storage) == 0);
@@ -217,7 +265,7 @@ test_public_patch_payload(void)
     TEST_CHECK(transferred == 0);
 
     TEST_CHECK(test_temp_path(path, sizeof(path), "public-patch-payload") == 0);
-    stored = fixture_copy_patch(
+    stored = fixture_bsd0_patch(
         first_text, sizeof(first_text) - 1, second_text, sizeof(second_text) - 1, &stored_size
     );
     TEST_CHECK(stored != NULL);
@@ -300,7 +348,7 @@ fixture_namespaced_patch(
             payload = fixture_copy_patch(before, before_size, after, after_size, &payload_size);
             TEST_CHECK(payload != NULL);
             TEST_CHECK(
-                fixture_add_copy(
+                fixture_add_patch(
                     writer, replacement, payload, payload_size, after_size, &storage
                 ) == 0
             );
@@ -474,30 +522,8 @@ generate_feature_patch_fixture(const char *path, int v4)
             TEST_CHECK(after_size > 17);
             after[17] ^= 0x5au;
         }
-        payload = fixture_copy_patch(before, before_size, after, after_size, &payload_size);
+        payload = fixture_bsd0_patch(before, before_size, after, after_size, &payload_size);
         TEST_CHECK(payload != NULL);
-        if (i == 1) {
-            uint8_t *encoded = NULL;
-            size_t encoded_size;
-            size_t expanded_size;
-            TEST_CHECK(
-                libmpq__patch_bsd0_encode(
-                    before, before_size, after, after_size, 0, &encoded, &encoded_size,
-                    &expanded_size
-                ) == 0
-            );
-            TEST_CHECK(
-                encoded != NULL && encoded_size < after_size && expanded_size <= UINT32_MAX - 68
-            );
-            memcpy(payload + 28 + 68, encoded, encoded_size);
-            memcpy(payload + 28 + 64, "BSD0", 4);
-            libmpq__store_le32(payload + 28 + 4, (uint32_t)expanded_size + 68);
-            libmpq__store_le32(payload + 28 + 60, (uint32_t)encoded_size + 12);
-            payload_size = 28 + 68 + encoded_size;
-            libmpq__store_le32(payload + 8, (uint32_t)payload_size - 28);
-            fixture_md5(payload + 28, payload_size - 28, payload + 12);
-            free(encoded);
-        }
         storage.flags = i == 0 ? LIBMPQ_FILE_FLAG_SINGLE : LIBMPQ_FILE_FLAG_COMPRESS;
         if (i == 2)
             storage.flags |= LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY;
@@ -588,8 +614,7 @@ test_v4_patch_fixture(void)
         (flags & LIBMPQ_FILE_FLAG_PATCH_FILE) != 0
     );
     TEST_CHECK(
-        libmpq__patch_payload_size(archive, number, &payload_size) == 0 &&
-        payload_size == 68 + sizeof(v4_fixture_copy) - 1
+        libmpq__patch_payload_size(archive, number, &payload_size) == 0 && payload_size > 68
     );
     data = malloc((size_t)payload_size);
     TEST_CHECK(data != NULL);
@@ -599,8 +624,7 @@ test_v4_patch_fixture(void)
         ) == 0
     );
     TEST_CHECK(transferred == payload_size && memcmp(data, "PTCH", 4) == 0);
-    TEST_CHECK(memcmp(data + 64, "COPY", 4) == 0);
-    TEST_CHECK(memcmp(data + 68, v4_fixture_copy, sizeof(v4_fixture_copy) - 1) == 0);
+    TEST_CHECK(memcmp(data + 64, "BSD0", 4) == 0);
     free(data);
     TEST_CHECK(
         libmpq__file_verify(archive, number, LIBMPQ_VERIFY_RAW_MD5, &mismatch) == 0 && mismatch == 0
@@ -1339,7 +1363,7 @@ test_missing_listfile(void)
             ) == 0
         );
         TEST_CHECK(
-            fixture_add_copy(
+            fixture_add_patch(
                 writer, "overview.txt", stored, stored_size, sizeof(first_text) - 1, &storage
             ) == 0
         );
@@ -1438,7 +1462,7 @@ test_listfile_without_final_newline(void)
         ) == 0
     );
     TEST_CHECK(
-        fixture_add_copy(
+        fixture_add_patch(
             writer, "overview.txt", stored, stored_size, sizeof(first_text) - 1, &storage
         ) == 0
     );

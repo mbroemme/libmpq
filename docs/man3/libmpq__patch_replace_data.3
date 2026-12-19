@@ -29,9 +29,10 @@ libmpq__patch_replace_data \- stage a named replacement from memory
 .fi
 .SH DESCRIPTION
 Stages a replacement for an existing named base member using \fIsize\fP bytes
-from \fIdata\fP. It does not modify the base archive or publish the patch. The
-private writer selects a validated BSD0 delta only when smaller than a
-whole-file PTCH COPY payload. NULL \fIoptions\fP selects patch-writer
+from \fIdata\fP. For zero size, \fIdata\fP may be NULL. It does not modify
+the base archive or publish the patch. The
+private writer uses COPY for identical content and a validated BSD0
+transformation for changed content. NULL \fIoptions\fP selects patch-writer
 defaults. Explicit options control storage of the patch member, not the final
 patched file; locale and platform must match the base member. Use
 \fBlibmpq__patch_add_data\fP() for an ordinary new member. Rename operations

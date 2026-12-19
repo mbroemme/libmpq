@@ -929,8 +929,8 @@ Replacement options control storage of the patch member inside the patch
 archive, not storage of the resulting file in the patched view.
 
 The private `mpq-patch-writer` module stages a same-directory temporary
-archive. It writes named replacements as PTCH BSD0 members when a
-deterministic binary delta is smaller than PTCH COPY, and uses COPY otherwise.
+archive. It writes named replacements as PTCH COPY members when content is
+unchanged and uses BSD0 for changed content.
 Deletions are delete markers. It publishes only on finish; abort discards the
 temporary output. Finish and abort consume the handle even when they report an
 error; the pointer must not be reused. Patch creation does not rename

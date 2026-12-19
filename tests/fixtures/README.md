@@ -21,8 +21,8 @@ authentication conventions are documented once in Shared fixture details.
 | `mpq-v1-features.mpq` | Classic v1 codecs, attributes, weak and strong signatures | `43bd0c32301f03647688eb84d21031826620cba1ce8617040362345f4e3ac3bc` |
 | `mpq-v1-features.mpqe` | MPQE-wrapped v1 features, weak signature only | `1961416258e68cf7b10c271b338ed2c3d45c56619e9446cd8a97caccc56481c7` |
 | `mpq-v1-features.w3x` | HM3W-wrapped v1 features, weak and strong signatures | `f45e7148b86b7a65bce5b92feae046683726dd79efa8f8e87f66afd02b56bdba` |
-| `mpq-v1-features-patch.mpq` | First v1 COPY layer, deletion and addition | `e4373a07e8b2870f4ecc2ee34d592f30301d54347b48e96188485a174232b332` |
-| `mpq-v1-features-patch.w3x` | Second v1 COPY layer with a non-HM3W container prefix | `04412429e0ebb3a887a70b5de3b57e4f14d61a7a452224663df776582143485b` |
+| `mpq-v1-features-patch.mpq` | First v1 BSD0 layer, deletion and addition | `940e4bce340463db1bbd0413b99f2c5d5b3740adf470b9e67e5e3ea8735c5e73` |
+| `mpq-v1-features-patch.w3x` | Second v1 BSD0 layer with a non-HM3W container prefix | `5f845d566deba41128875dc2d34bde26df55c96579f1e4b42b9013a657a59489` |
 
 ### Base archive
 
@@ -70,7 +70,7 @@ The patch `.w3x` described below has a zero prefix, not HM3W, and is unsigned.
 #### MPQ patch
 
 `mpq-v1-features-patch.mpq` targets `mpq-v1-features.mpq`. It replaces
-`overview.txt` with a PTCH COPY yielding `Patch layer one\n`, deletes
+`overview.txt` with a PTCH BSD0 yielding `Patch layer one\n`, deletes
 `pkware.txt`, and adds `patch-only.txt` containing `Patch-only member\n`.
 Members use single-unit storage and include a `(patch_metadata)` member
 containing `test`. There is no signature or true PATCH_BIT attribute.
@@ -78,7 +78,7 @@ containing `test`. There is no signature or true PATCH_BIT attribute.
 #### W3X patch
 
 `mpq-v1-features-patch.w3x` is the second v1 layer, not a container copy of
-the first patch. Its COPY expects `Patch layer one\n` and produces
+the first patch. Its BSD0 expects `Patch layer one\n` and produces
 `Patch layer two\n`; it deletes `bzip2.txt` and contains the same addition.
 A deterministic 512-byte zero prefix precedes its embedded MPQ, without
 HM3W-specific signature semantics.
@@ -123,7 +123,7 @@ to a standalone signed archive preserves signature validity.
 | --- | --- | --- |
 | `mpq-v2-features.mpq` | Classic v2 features including LZMA, attributes and both signatures | `5b6c8a1a91fcc21bfe871a770da78724b8aaf247fa0077efedaf4d8cf0ba0ff0` |
 | `mpq-v2-features.mpqe` | MPQE-wrapped v2 features, weak signature only | `8b139dbba5ac1b7b1f78220a49d2328ea7db91069f906676af7ab675182db2af` |
-| `mpq-v2-features-patch.mpq` | V2 COPY layer, deletion, addition and zero PATCH_BIT array | `d284a59c84f1964d43ab3cad574fa3199fd6429e7a53f9e938b2a4ff3176945a` |
+| `mpq-v2-features-patch.mpq` | V2 BSD0 layer, deletion, addition and zero PATCH_BIT array | `2187a2bb5460454fc3dcceeeeca642285e3d2c490cb20e0cf60eb53aca30e1fb` |
 
 ### Base archive
 
@@ -155,7 +155,7 @@ uses the same public test code as v1 and v3.
 
 ### Patch archive
 
-`mpq-v2-features-patch.mpq` targets `mpq-v2-features.mpq` with COPY output
+`mpq-v2-features-patch.mpq` targets `mpq-v2-features.mpq` with BSD0 output
 `Version two patch\n`, deletion of `pkware.txt`, and the same patch-only
 addition and metadata marker. Its PATCH_BIT attributes array is all zero:
 the legacy fixture recipe changes block flags without writing true patch bits.
@@ -179,7 +179,7 @@ input required by the independent v3 base recipe.
 | --- | --- | --- |
 | `mpq-v3-features.mpq` | Mixed classic/HET-BET codecs, BET-only empty tail and weak signature | `1a9912f063fa2a2090f561ffd01c7163d0657b4b38cac6e67b72aa359b1e3c15` |
 | `mpq-v3-features.mpqe` | MPQE -> v3 -> HET/BET read/stream composition | `b75e011f111b05e6fdaa53c70252540f13ca683ac0fee6c17dd78add8fed2f03` |
-| `mpq-v3-features-patch.mpq` | V3 COPY/BSD0 layer, BET-only deletion and encrypted KEY members | `031ae2155f0c126f02711f8078b259b2b23f2607fcbfbfe02e1ae1956a1885e5` |
+| `mpq-v3-features-patch.mpq` | V3 BSD0 layer, BET-only deletion and encrypted KEY members | `079a2e1c506a5945560ef8670d86e070d1a25fd8effe5f78fee9f2cf3bbd2e2c` |
 
 ### Base archive
 
@@ -220,16 +220,16 @@ signature as the base, without an external strong trailer.
 
 ### Patch archive
 
-`mpq-v3-features-patch.mpq` is a 1,611-byte synthetic layer targeting the
+`mpq-v3-features-patch.mpq` is a 2,652-byte synthetic layer targeting the
 unchanged v3 feature base. Its 0x44-byte/wire-version-2 header, HET/BET, and
 classic tables share row identity. The seven logical entries include generated
 listfile and attributes plus these operations:
 
 | Member | Operation / expected materialized bytes |
 | --- | --- |
-| `overview.txt` | COPY -> `Version three patch\n` |
+| `overview.txt` | BSD0 -> `Version three patch\n` |
 | `zlib.txt` | BSD0 -> original bytes with byte 17 XORed by `0x5a` |
-| `encrypted-compress.txt` | Compressed KEY COPY -> `Encrypted synthetic v3 patch member.\n` repeated 32 times |
+| `encrypted-compress.txt` | Compressed KEY BSD0 -> `Encrypted synthetic v3 patch member.\n` repeated 32 times |
 | `zero.bin` | Delete the unlisted BET-only base tail |
 | `folder/reference.bin` | Add 32 `B` bytes, encrypted single-unit KEY storage |
 
@@ -286,7 +286,7 @@ and base recipe; they are runtime-only archives, not inventory entries:
 | --- | --- | --- |
 | `mpq-v4-features.mpq` | Mixed classic/HET-BET tables, structural/raw MD5, encryption and attributes | `6e948dda24f8f88409870a11407cfbf4dc4e35302cad29100846665338f149b5` |
 | `mpq-v4-features.mpqe` | Public MPQE creation of the same logical v4 bytes | `caf54320cfc496032e8b6cf39816893f5926f6a7f34e683bd68914f85b651eb8` |
-| `mpq-v4-features-patch.mpq` | V4 COPY/BSD0 replacements, deletion and encrypted addition | `6f0bfb56ac744f5b8a9a2501ce46433d1e15d10c695647141f27217fa8473e91` |
+| `mpq-v4-features-patch.mpq` | V4 BSD0 replacements, deletion and encrypted addition | `79e73fa6c9e7fbcdd64c4e2922b15cc4f27b4f8a27f483b9ccd0d61923ddd89f` |
 
 ### Base archive
 
@@ -327,16 +327,16 @@ no staging files are retained in the fixture directory.
 
 ### Patch archive
 
-`mpq-v4-features-patch.mpq` is a 1,879-byte, unsigned v4 archive targeting
+`mpq-v4-features-patch.mpq` is a 3,070-byte, unsigned v4 archive targeting
 this base. It uses the existing fixture/PTCH recipe, BSD0 encoder and v4
 writer, including structural and trailing raw-chunk MD5. No new patch format
 or public interface is involved.
 
 | Member | Operation / expected materialized bytes |
 | --- | --- |
-| `overview.txt` | COPY -> `Version four patch\n` |
+| `overview.txt` | BSD0 -> `Version four patch\n` |
 | `folder/sector.txt` | BSD0 -> original 8,192 bytes with byte 17 XORed by `0x5a` |
-| `large.bin` | Compressed KEY COPY -> `Encrypted synthetic v4 patch member.\n` repeated 32 times |
+| `large.bin` | Compressed KEY BSD0 -> `Encrypted synthetic v4 patch member.\n` repeated 32 times |
 | `remove.txt` | Delete marker |
 | `folder/reference.bin` | Add 32 `B` bytes, encrypted single-unit KEY storage |
 
