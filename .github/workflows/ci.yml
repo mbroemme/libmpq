@@ -1005,7 +1005,7 @@ jobs:
         with:
           release: '11.1'
           arch: x86_64
-          sync: rsync
+          sync: tar
           copyback: 'false'
           prepare: |
             set -eu
