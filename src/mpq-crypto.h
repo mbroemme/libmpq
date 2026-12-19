@@ -62,10 +62,10 @@ int32_t libmpq__crypto_detect_file_key(
 );
 
 /*
- * Recover the seed for an encrypted sector-offset table. The input table is
- * decrypted in place after a candidate is found, and key receives that seed;
- * malformed sizes, unknown seeds, and inconsistent offsets are reported to
- * the caller without transferring ownership of in_buf.
+ * Recover the seed for an encrypted sector-offset table without changing the
+ * encrypted input. A matching candidate writes key; the caller decrypts the
+ * table separately. Malformed sizes, unknown seeds, and inconsistent offsets
+ * are reported without transferring ownership of in_buf.
  */
 int32_t libmpq__crypto_derive_block_table_seed(
     uint8_t *in_buf, uint32_t in_size, uint32_t block_size, uint32_t *key
