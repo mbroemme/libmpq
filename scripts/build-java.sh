@@ -47,7 +47,7 @@ build_java_package() (
 		# The release package contains the same production JARs and POM.
 		maven_test_options=(-Dmaven.test.skip=true)
 	fi
-	mvn -B -f bindings/java/pom.xml clean package \
+	mvn -B -f bindings/java/pom.xml -Prelease-artifacts clean package \
 		"${maven_test_options[@]}" \
 		-Dorg.libmpq.library="${native_library}" \
 		-Dlibmpq.sourceDir="${project_root}"
