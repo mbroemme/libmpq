@@ -907,7 +907,7 @@ private void testPatchCreation(uint archiveVersion = ARCHIVE_VERSION_1) {
     auto payload = encryptedEntry.readPatchPayload("path");
     assert(payload.length == encryptedEntry.patchPayloadSize());
     assert(payload[0 .. 4] == cast(const(ubyte)[]) "PTCH");
-    assert(payload[68 .. $] == cast(const(ubyte)[]) "from path");
+    assert(payload[64 .. 68] == cast(const(ubyte)[]) "BSD0");
     bool wrongName;
     try { encryptedEntry.readPatchPayload("wrong-name"); }
     catch (MPQException) { wrongName = true; }
@@ -1089,8 +1089,8 @@ private void testPatchSigning() {
 
 private void testPatchPayloadFixtures() {
     const vectors = [
-        hexString!"505443485400000088010000100000004d44355f28000000f5e506c1646586cd587606b06204f1edbd9130574d913d6ccec47d341a29d0625846524d1c000000434f50595061746368206c61796572206f6e650a",
-        hexString!"505443485600000088010000120000004d44355f28000000f5e506c1646586cd587606b06204f1ed78a901df03758fa62e8d0471968d79345846524d1e000000434f505956657273696f6e2074776f2070617463680a"
+        hexString!"505443488000000088010000100000004d44355f28000000f5e506c1646586cd587606b06204f1edbd9130574d913d6ccec47d341a29d0625846524d3600000042534430000000008842534449464634300c0680100680100680100a88fcf90bf048ae07fa070085ffad06fff7ea",
+        hexString!"505443488200000088010000120000004d44355f28000000f5e506c1646586cd587606b06204f1ed78a901df03758fa62e8d0471968d79345846524d3800000042534430000000008842534449464634300c0680120680120680120a8202fd09008d49fd09b90212fcad07f206430798"
     ];
     auto root = buildPath(environment.get("LIBMPQ_SOURCE_DIR", "."), "tests", "fixtures");
     assert(FILE_FLAG_PATCH_FILE == 0x00100000u);
@@ -1283,7 +1283,7 @@ private void testSelectedPatchStreams() {
         last.close();
     }
     assert(first.file(name).readPatchPayload()[64 .. 68] == cast(const(ubyte)[]) "BSD0");
-    assert(last.file(name).readPatchPayload()[64 .. 68] == cast(const(ubyte)[]) "COPY");
+    assert(last.file(name).readPatchPayload()[64 .. 68] == cast(const(ubyte)[]) "BSD0");
     bool failed;
     try { base.openPatchStream(name, layers, [""]); }
     catch (MPQException) { failed = true; }

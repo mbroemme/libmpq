@@ -984,7 +984,7 @@ class LibmpqTest {
             List<Archive> layers = List.of(first, last);
             assertEquals("BSD0", new String(first.readPatchPayload(first.fileNumber(name), name),
                 64, 4, StandardCharsets.US_ASCII));
-            assertEquals("COPY", new String(last.readPatchPayload(last.fileNumber(name), name),
+            assertEquals("BSD0", new String(last.readPatchPayload(last.fileNumber(name), name),
                 64, 4, StandardCharsets.US_ASCII));
             assertThrows(IllegalArgumentException.class, () -> base.openPatchStream(name, layers, List.of("")));
             assertThrows(IllegalArgumentException.class, () -> base.openPatchStream(name, layers, List.of("bad\0prefix", "")));
@@ -1506,8 +1506,8 @@ class LibmpqTest {
     @Test
     void patchPayloadFixtures() throws Exception {
         String[] vectors = {
-            "505443485400000088010000100000004d44355f28000000f5e506c1646586cd587606b06204f1edbd9130574d913d6ccec47d341a29d0625846524d1c000000434f50595061746368206c61796572206f6e650a",
-            "505443485600000088010000120000004d44355f28000000f5e506c1646586cd587606b06204f1ed78a901df03758fa62e8d0471968d79345846524d1e000000434f505956657273696f6e2074776f2070617463680a"
+            "505443488000000088010000100000004d44355f28000000f5e506c1646586cd587606b06204f1edbd9130574d913d6ccec47d341a29d0625846524d3600000042534430000000008842534449464634300c0680100680100680100a88fcf90bf048ae07fa070085ffad06fff7ea",
+            "505443488200000088010000120000004d44355f28000000f5e506c1646586cd587606b06204f1ed78a901df03758fa62e8d0471968d79345846524d3800000042534430000000008842534449464634300c0680120680120680120a8202fd09008d49fd09b90212fcad07f206430798"
         };
         Path root = Path.of(System.getProperty("libmpq.sourceDir", "."), "tests", "fixtures");
         assertEquals(0x00100000, Mpq.FILE_FLAG_PATCH_FILE);
@@ -1578,8 +1578,7 @@ class LibmpqTest {
             byte[] payload = archive.readPatchPayload(number, "path");
             assertEquals(archive.patchPayloadSize(number), payload.length);
             assertEquals("PTCH", new String(payload, 0, 4, StandardCharsets.US_ASCII));
-            assertArrayEquals("from path".getBytes(StandardCharsets.UTF_8),
-                              java.util.Arrays.copyOfRange(payload, 68, payload.length));
+            assertEquals("BSD0", new String(payload, 64, 4, StandardCharsets.US_ASCII));
             assertThrows(LibmpqException.class, () -> archive.readPatchPayload(number, "wrong-name"));
             archive.fileNumber("data");
             archive.fileNumber("path");

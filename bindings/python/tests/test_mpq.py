@@ -53,8 +53,8 @@ STRONG_PRIVATE_KEY = STRONG_PUBLIC_KEY[:256] + bytes.fromhex(
 
 
 @pytest.mark.parametrize("version,wire", [
-    (1, "505443485400000088010000100000004d44355f28000000f5e506c1646586cd587606b06204f1edbd9130574d913d6ccec47d341a29d0625846524d1c000000434f50595061746368206c61796572206f6e650a"),
-    (2, "505443485600000088010000120000004d44355f28000000f5e506c1646586cd587606b06204f1ed78a901df03758fa62e8d0471968d79345846524d1e000000434f505956657273696f6e2074776f2070617463680a"),
+    (1, "505443488000000088010000100000004d44355f28000000f5e506c1646586cd587606b06204f1edbd9130574d913d6ccec47d341a29d0625846524d3600000042534430000000008842534449464634300c0680100680100680100a88fcf90bf048ae07fa070085ffad06fff7ea"),
+    (2, "505443488200000088010000120000004d44355f28000000f5e506c1646586cd587606b06204f1ed78a901df03758fa62e8d0471968d79345846524d3800000042534430000000008842534449464634300c0680120680120680120a8202fd09008d49fd09b90212fcad07f206430798"),
 ])
 def test_patch_payload_fixtures(version, wire):
     expected = bytes.fromhex(wire)
@@ -86,15 +86,15 @@ def test_patch_payload_integrity():
     wire[payload_start - 16] ^= 1  # Patch-info MD5, not PTCH contents.
     with mpq.Archive.open_io(io.BytesIO(wire), len(wire)) as archive:
         entry = archive["overview.txt"]
-        assert entry.patch_payload_size == 84
+        assert entry.patch_payload_size == 110
         with pytest.raises(mpq.LibmpqFormatError):
             entry.read_patch_payload()
-        destination = bytearray(b"!" * 84)
+        destination = bytearray(b"!" * 110)
         with pytest.raises(mpq.LibmpqFormatError) as caught:
             entry.read_patch_payload_into(destination)
         assert caught.value.code == mpq.ERROR_FORMAT
         assert not hasattr(caught.value, "transferred")
-        assert destination == b"!" * 84
+        assert destination == b"!" * 110
 
 
 @pytest.mark.parametrize("kind", ["file", "block", "patch_payload", "stream"])
@@ -543,7 +543,7 @@ def test_patch_creation_binding(tmp_path, version):
         entry = archive["path"]
         assert entry.flags & mpq.FILE_FLAG_ENCRYPTED
         payload = entry.read_patch_payload("path")
-        assert payload[:4] == b"PTCH" and payload[68:] == b"from path"
+        assert payload[:4] == b"PTCH" and payload[64:68] == b"BSD0"
         assert len(payload) == entry.patch_payload_size
         with pytest.raises(mpq.LibmpqError):
             entry.read_patch_payload("wrong-name")
@@ -1840,7 +1840,7 @@ def test_open_patch_stream_detached(tmp_path):
     base, first, last = archives
     with base, first, last:
         assert first[name].read_patch_payload()[64:68] == b"BSD0"
-        assert last[name].read_patch_payload()[64:68] == b"COPY"
+        assert last[name].read_patch_payload()[64:68] == b"BSD0"
         with pytest.raises(ValueError):
             base.open_patch_stream(name, [first], [])
         with pytest.raises(ValueError):
