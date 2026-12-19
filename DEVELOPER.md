@@ -652,6 +652,14 @@ including on error. Commit rechecks the destination's filesystem identity
 immediately before atomic replacement, but this is best effort and does not
 lock out a concurrent change between check and publication.
 
+Update destinations must reside in a trusted directory. Another actor able
+to replace temporary names in that directory can interfere with staging and
+publication. POSIX updates restore owner, group and mode before publication;
+Linux updates also retain the original POSIX access ACL or remove an
+inherited POSIX access ACL when the original has none. If required
+restoration fails, commit leaves the original archive in place. Other POSIX
+ACL models are not preserved. Windows retains its existing DACL copy.
+
 Add operations take no selector: `mpq_file_options_s.locale` and `.platform`
 define the identity to create for an absent filename. Replacement uses the
 ordinary or exact lookup to find an existing identity and keeps its tuple;

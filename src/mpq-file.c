@@ -39,6 +39,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
 #endif
 
 /* Select an anchor path in the system temporary directory without creating it. */
@@ -1053,15 +1056,106 @@ libmpq__directory_replace(
                                                                                : LIBMPQ_ERROR_WRITE;
 }
 
-int32_t
-libmpq__directory_copy_security(
-    mpq_directory_s *directory, const char *source, const char *destination
-)
+#ifdef __linux__
+
+/* Copy only the Linux access ACL and discard an inherited ACL when absent. */
+static int32_t
+copy_access_acl(int original, int replacement, mode_t mode)
 {
-    if (directory == NULL || source == NULL || destination == NULL || source[0] == '\0' ||
-        destination[0] == '\0')
+    static const char name[] = "system.posix_acl_access";
+    uint8_t *expected = NULL;
+    uint8_t *actual = NULL;
+    ssize_t size = fgetxattr(original, name, NULL, 0);
+    ssize_t read_size;
+    int32_t result = LIBMPQ_ERROR_WRITE;
+
+    if (size < 0) {
+        int error = errno;
+
+        if (error == ENODATA) {
+            if (fremovexattr(replacement, name) != 0 && errno != ENODATA)
+                return LIBMPQ_ERROR_WRITE;
+            if (fchmod(replacement, mode) != 0)
+                return LIBMPQ_ERROR_WRITE;
+            return fgetxattr(replacement, name, NULL, 0) < 0 && errno == ENODATA
+                       ? 0
+                       : LIBMPQ_ERROR_WRITE;
+        }
+        if (error != ENOTSUP && error != EOPNOTSUPP)
+            return LIBMPQ_ERROR_WRITE;
+        if (fgetxattr(replacement, name, NULL, 0) >= 0 ||
+            (errno != ENOTSUP && errno != EOPNOTSUPP) || fchmod(replacement, mode) != 0)
+            return LIBMPQ_ERROR_WRITE;
+        return 0;
+    }
+
+    /* Linux limits one extended attribute value to 64 KiB. */
+    if (size > 65536)
+        return LIBMPQ_ERROR_SIZE;
+    expected = malloc((size_t)size == 0 ? 1 : (size_t)size);
+    actual = malloc((size_t)size == 0 ? 1 : (size_t)size);
+    if (expected == NULL || actual == NULL) {
+        result = LIBMPQ_ERROR_MALLOC;
+        goto done;
+    }
+    read_size = fgetxattr(original, name, expected, (size_t)size);
+    if (read_size != size || fsetxattr(replacement, name, expected, (size_t)size, 0) != 0)
+        goto done;
+    if (fchmod(replacement, mode) != 0)
+        goto done;
+    read_size = fgetxattr(replacement, name, actual, (size_t)size);
+    if (read_size == size && memcmp(expected, actual, (size_t)size) == 0)
+        result = 0;
+done:
+    free(expected);
+    free(actual);
+    return result;
+}
+#endif
+
+int32_t
+libmpq__directory_copy_security(mpq_directory_s *directory, const char *source, FILE *replacement)
+{
+    FILE *original = NULL;
+    struct stat original_status;
+    struct stat replacement_status;
+    int32_t result = LIBMPQ_ERROR_WRITE;
+
+    if (directory == NULL || source == NULL || replacement == NULL || source[0] == '\0')
         return LIBMPQ_ERROR_EXIST;
-    return 0;
+    original = libmpq__directory_file_open(directory, source, "rb");
+    if (original == NULL || fstat(fileno(original), &original_status) != 0 ||
+        fstat(fileno(replacement), &replacement_status) != 0)
+        goto done;
+    if ((original_status.st_uid != replacement_status.st_uid ||
+         original_status.st_gid != replacement_status.st_gid) &&
+        fchown(
+            fileno(replacement),
+            original_status.st_uid == replacement_status.st_uid ? (uid_t)-1
+                                                                : original_status.st_uid,
+            original_status.st_gid == replacement_status.st_gid ? (gid_t)-1 : original_status.st_gid
+        ) != 0)
+        goto done;
+#ifdef __linux__
+    result =
+        copy_access_acl(fileno(original), fileno(replacement), original_status.st_mode & 07777);
+    if (result != 0)
+        goto done;
+#else
+    if (fchmod(fileno(replacement), original_status.st_mode & 07777) != 0)
+        goto done;
+#endif
+    result = LIBMPQ_ERROR_WRITE;
+    if (fstat(fileno(replacement), &replacement_status) != 0 ||
+        replacement_status.st_uid != original_status.st_uid ||
+        replacement_status.st_gid != original_status.st_gid ||
+        (replacement_status.st_mode & 07777) != (original_status.st_mode & 07777))
+        goto done;
+    result = 0;
+done:
+    if (original != NULL && fclose(original) != 0 && result == 0)
+        result = LIBMPQ_ERROR_CLOSE;
+    return result;
 }
 
 #endif

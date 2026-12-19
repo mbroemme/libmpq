@@ -86,9 +86,6 @@ struct mpq_update
     uint8_t dirty;
     char **known_names;
     uint32_t known_count;
-#ifndef _WIN32
-    uint32_t mode;
-#endif
 };
 
 static const mpq_update_ops_s default_update_ops = { fflush, fclose, libmpq__directory_replace,
@@ -264,7 +261,6 @@ update_transaction_begin_source(mpq_update_s **update, const char *path, uint8_t
             result = LIBMPQ_ERROR_FORMAT;
             goto fail;
         }
-        state->mode = (uint32_t)(status.st_mode & 07777);
     }
 #endif
     if (copy_source) {
@@ -459,17 +455,14 @@ update_commit_mpqe(mpq_update_s *update)
     check = NULL;
     if (result != 0)
         goto done;
-#ifndef _WIN32
-    if (fchmod(fileno(encrypted), (mode_t)update->mode) != 0) {
-        result = LIBMPQ_ERROR_WRITE;
-        goto done;
-    }
-#else
+#ifdef _WIN32
     result =
         libmpq__directory_copy_security(update->directory, update->destination, encrypted_name);
+#else
+    result = libmpq__directory_copy_security(update->directory, update->destination, encrypted);
+#endif
     if (result != 0)
         goto done;
-#endif
     if (fclose(encrypted) != 0) {
         encrypted = NULL;
         result = LIBMPQ_ERROR_CLOSE;
@@ -525,8 +518,10 @@ libmpq__update_transaction_commit(mpq_update_s *update)
         result = LIBMPQ_ERROR_WRITE;
     }
 #ifndef _WIN32
-    if (result == 0 && fchmod(fileno(update->working), (mode_t)update->mode) != 0)
-        result = LIBMPQ_ERROR_WRITE;
+    if (result == 0)
+        result = libmpq__directory_copy_security(
+            update->directory, update->destination, update->working
+        );
     if (update->working != NULL) {
         if (update->ops->close(update->working) != 0)
             update_result(&result, LIBMPQ_ERROR_CLOSE);
