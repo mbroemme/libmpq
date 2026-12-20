@@ -8,6 +8,7 @@
 """End-to-end tests for the public Python binding and native libmpq ABI."""
 
 import array
+import copy
 import ctypes
 import concurrent.futures
 import gc
@@ -998,6 +999,68 @@ def test_custom_io_source_is_released_after_last_derived_handle():
     stream.close()
     gc.collect()
     assert reference() is None
+
+
+@pytest.mark.parametrize("owner_type,attribute,release", [
+    (mpq.Archive, "_mpq", "libmpq__archive_close"),
+    (mpq.Writer, "_mpq", "libmpq__archive_close"),
+    (mpq.WriterFile, "_writer", "libmpq__writer_finish"),
+    (mpq.Update, "_update", "libmpq__update_abort"),
+    (mpq.Patch, "_patch", "libmpq__patch_abort"),
+    (mpq.MpqStream, "_stream", "libmpq__stream_close"),
+])
+def test_native_handle_owners_reject_copy(monkeypatch, owner_type, attribute, release):
+    calls = []
+
+    def close_native(handle):
+        calls.append(handle.value)
+        return 0
+
+    monkeypatch.setattr(mpq.libmpq, release, close_native)
+    owner = object.__new__(owner_type)
+    setattr(owner, attribute, ctypes.c_void_p(12345))
+    if owner_type in (mpq.Archive, mpq.Writer):
+        owner._opened = True
+    if owner_type is mpq.Archive:
+        owner._host_path = None
+        owner._source_state = None
+    elif owner_type is mpq.Writer:
+        owner._sink_state = None
+    elif owner_type is mpq.WriterFile:
+        owner._archive = type("OpenWriter", (), {"_opened": True})()
+    elif owner_type is mpq.MpqStream:
+        owner._source_state = None
+
+    try:
+        with pytest.raises(TypeError):
+            copy.copy(owner)
+        with pytest.raises(TypeError):
+            copy.deepcopy(owner)
+        assert calls == []
+    finally:
+        owner.close()
+    assert calls == [12345]
+
+
+@pytest.mark.parametrize("value", [
+    mpq.ArchiveCreateOptions.defaults(),
+    mpq.FileCreateOptions.raw(),
+    mpq.ArchiveMetadata(1, 2, 0, 1, 1),
+    mpq.FileMetadata(1, 2, 0, 1, False, False, False),
+    mpq.FileIdentity(1, mpq.IDENTITY_CLASSIC, 0, 0),
+    mpq.FileAttributes(0, 0, 0, bytes(16), False),
+    mpq.VerificationResult(0, 0, 0),
+])
+def test_nonowning_values_remain_copyable(value):
+    for duplicate in (copy.copy(value), copy.deepcopy(value)):
+        assert type(duplicate) is type(value)
+        assert duplicate is not value
+        if isinstance(value, ctypes.Structure):
+            fields = (name for name, _ in value._fields_)
+            assert all(getattr(duplicate, name) == getattr(value, name)
+                       for name in fields)
+        else:
+            assert duplicate == value
 
 
 def test_weak_signature(tmp_path):

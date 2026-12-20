@@ -584,7 +584,17 @@ def _identity_call(operation, selection, *arguments):
         *arguments[:2], *selection, *arguments[2:])
 
 
-class Update:
+class _NativeHandleOwner:
+    """Prevent Python copies from sharing ownership of one native handle."""
+
+    def __copy__(self):
+        raise TypeError("native handle owners cannot be copied")
+
+    def __deepcopy__(self, memo):
+        raise TypeError("native handle owners cannot be copied")
+
+
+class Update(_NativeHandleOwner):
     """Transactional edits to one filesystem MPQ; uncommitted changes abort."""
 
     def __init__(self, path):
@@ -789,7 +799,7 @@ class Update:
             pass
 
 
-class Patch:
+class Patch(_NativeHandleOwner):
     """Staged patch artifact; unfinished work is aborted on cleanup."""
 
     def __init__(self, base_archive, output_patch):
@@ -997,7 +1007,7 @@ class FileAttributes:
     patch_bit: bool
 
 
-class WriterFile:
+class WriterFile(_NativeHandleOwner):
     """Explicitly closeable stream for one file being added to an archive."""
 
     def __init__(self, archive, name, size, options):
@@ -1113,7 +1123,7 @@ class _SinkState:
         return ERROR_CLOSE
 
 
-class Writer:
+class Writer(_NativeHandleOwner):
     """Closeable seekable archive creator."""
 
     def __init__(self, filename, version=ARCHIVE_VERSION_1, max_files=0, sector_size=0, flags=0, attributes=0):
@@ -1441,7 +1451,7 @@ class _SourceState:
             return ERROR_READ
 
 
-class MpqStream:
+class MpqStream(_NativeHandleOwner):
     """Closeable, seekable stream over a decoded MPQ member."""
 
     def __init__(self, native, source_state=None):
@@ -1754,7 +1764,7 @@ class File:
         return self.open_reader()
 
 
-class Archive:
+class Archive(_NativeHandleOwner):
     """Opened MPQ archive with metadata, lookup, extraction, and clone support.
 
     version reports the MPQ generation (1 through 4). files counts live
