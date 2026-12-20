@@ -46,6 +46,15 @@ The high-level API uses `Archive.open`, `Archive.openMpqe`, `Archive.create`,
 are reported as `LibmpqException` values containing the original code and
 diagnostic text.
 
+Serialize calls on each archive, stream, writer, update or patch handle.
+Also serialize operations on related clones and streams that can acquire or
+release shared native state, including lazy verification, cloning and
+closing. Native shared references are not atomic. The custom source lock
+only serializes channel positioning and reads; it does not serialize native
+handle operations. Keep callback channels and backing storage valid, and
+synchronize any concurrent callbacks supplied by the application. Callbacks
+must not reenter operations on an active native handle.
+
 `Archive.version()` reports the MPQ generation (1 through 4).
 `ArchiveCreateOptions.version()` uses the `Mpq.ARCHIVE_VERSION_*` selectors
 (0 through 3). `Archive.fileCount()` counts live canonical entries, including
