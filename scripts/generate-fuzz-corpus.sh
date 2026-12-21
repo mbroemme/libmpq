@@ -27,6 +27,7 @@ readonly output_root="$1"
 readonly archive_output="${output_root}/archive-open"
 readonly attributes_output="${output_root}/attributes"
 readonly patch_output="${output_root}/patch-apply"
+readonly patch_chain_output="${output_root}/patch-chain"
 readonly mpqe_output="${output_root}/mpqe-open"
 readonly encrypted_output="${output_root}/encrypted-archive"
 readonly file_read_output="${output_root}/file-read"
@@ -49,6 +50,7 @@ fi
 mkdir -p \
 	"${attributes_output}" \
 	"${patch_output}" \
+	"${patch_chain_output}" \
 	"${archive_output}" \
 	"${mpqe_output}" \
 	"${encrypted_output}" \
@@ -116,6 +118,21 @@ printf '\x01\x01\x64\x00\x00\x00\x01\x00\x00\x00\x78\x56\x34\x12\x00\x00\x00\x00
 	printf '\x00%.0s' {1..16}
 } > "${patch_output}/valid-prefix-header"
 printf '\x00\x00PTCH' > "${patch_output}/truncated-ptch"
+
+# Select committed patch fixtures and expected logical member outcomes.
+printf '\x00\x00' > "${patch_chain_output}/v1-overview"
+printf '\x01\x00' > "${patch_chain_output}/v2-overview"
+printf '\x02\x00' > "${patch_chain_output}/v3-overview"
+printf '\x03\x00' > "${patch_chain_output}/v4-overview"
+printf '\x04\x00' > "${patch_chain_output}/v1-two-layers"
+printf '\x08\x00' > "${patch_chain_output}/v4-copy"
+printf '\x10\x00' > "${patch_chain_output}/v1-added"
+printf '\x13\x00' > "${patch_chain_output}/v4-added"
+printf '\x20\x00' > "${patch_chain_output}/v1-deleted"
+printf '\x24\x00' > "${patch_chain_output}/v1-two-layer-deleted"
+printf '\x30\x00' > "${patch_chain_output}/missing-member"
+printf '\x80\x00' > "${patch_chain_output}/explicit-root"
+printf '\x00\x80\x00' > "${patch_chain_output}/truncated-layer"
 
 write_v1_header()
 {

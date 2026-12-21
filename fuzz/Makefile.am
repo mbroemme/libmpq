@@ -10,6 +10,7 @@ noinst_PROGRAMS = \
 	fuzz-lzma-decode \
 	fuzz-mpqe-open \
 	fuzz-patch-apply \
+	fuzz-patch-chain \
 	fuzz-pkware-decode \
 	fuzz-sector-decode \
 	fuzz-sparse-decode \
@@ -35,6 +36,12 @@ fuzz_ext_table_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 fuzz_patch_apply_SOURCES = fuzz-patch-apply.c
 fuzz_patch_apply_LDADD = $(top_builddir)/src/libmpq-fuzz-internal.la $(LIBS)
 fuzz_patch_apply_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
+
+fuzz_patch_chain_SOURCES = fuzz-patch-chain.c
+fuzz_patch_chain_CPPFLAGS = $(AM_CPPFLAGS) \
+	-DLIBMPQ_FUZZ_FIXTURE_DIR='"$(abs_top_srcdir)/tests/fixtures"'
+fuzz_patch_chain_LDADD = $(top_builddir)/src/libmpq.la
+fuzz_patch_chain_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 
 # Link the public archive-opening API target with the normal shared library.
 fuzz_archive_open_SOURCES = fuzz-archive-open.c
@@ -109,6 +116,7 @@ EXTRA_DIST = \
 	fuzz-file-read.c \
 	fuzz-mpqe-open.c \
 	fuzz-patch-apply.c \
+	fuzz-patch-chain.c \
 	fuzz-sector-decode.c \
 	fuzz-update-transaction.c \
 	fuzz-wave-decode.c \

@@ -22,6 +22,12 @@ Generated update frames cover add, replacement, rename, identity and
 timestamp changes, compaction, commit and abort, including MPQE. The
 target checks the resulting archive against an independent member model.
 
+Generated patch-chain frames select MPQ v1-v4 fixtures, a two-layer v1
+chain, COPY, added and deleted members, and missing names. They also select
+public stream variants and mutate or truncate one layer. Pristine cases
+must produce the known logical fixture contents; mutated cases may reject
+malformed patch archives.
+
 Generated WAVE inputs include compact mono and stereo predictors, bounded
 capacities, truncated headers, historical control values, and invalid
 shifts. Huffman inputs include the short valid tail, required-read

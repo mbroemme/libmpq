@@ -40,9 +40,8 @@ typedef struct
     uint64_t filetime;
 } update_member_s;
 
-static const char *member_names[LIBMPQ_FUZZ_UPDATE_MEMBERS] = {
-    "member-a", "member-b", "member-c", "member-d"
-};
+static const char *member_names[LIBMPQ_FUZZ_UPDATE_MEMBERS] = { "member-a", "member-b", "member-c",
+                                                                "member-d" };
 static const uint8_t mpqe_auth_code[] = "LIBMPQ-MPQE-TEST-AUTH-CODE-00001";
 static char archive_path[4096];
 
@@ -63,9 +62,8 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
     (void)argv;
     if (directory == NULL || directory[0] == '\0')
         directory = "/tmp";
-    length = snprintf(
-        archive_path, sizeof(archive_path), "%s/libmpq-fuzz-update.XXXXXX", directory
-    );
+    length =
+        snprintf(archive_path, sizeof(archive_path), "%s/libmpq-fuzz-update.XXXXXX", directory);
     if (length < 0 || (size_t)length >= sizeof(archive_path))
         exit(EXIT_FAILURE);
     descriptor = mkstemp(archive_path);
@@ -143,11 +141,8 @@ verify_archive(const update_member_s *members, int mpqe)
 
             if (libmpq__file_size_unpacked(archive, number, &size) != 0 ||
                 size != (libmpq__off_t)members[i].size ||
-                libmpq__file_read(
-                    archive, number, output, sizeof(output), &transferred
-                ) != 0 ||
-                transferred != size ||
-                memcmp(output, members[i].bytes, members[i].size) != 0 ||
+                libmpq__file_read(archive, number, output, sizeof(output), &transferred) != 0 ||
+                transferred != size || memcmp(output, members[i].bytes, members[i].size) != 0 ||
                 libmpq__file_attributes(archive, number, &attributes) != 0 ||
                 attributes.filetime != members[i].filetime)
                 abort();
@@ -158,9 +153,7 @@ verify_archive(const update_member_s *members, int mpqe)
 }
 
 static void
-apply_operation(
-    mpq_update_s *update, update_member_s *members, const uint8_t *operation
-)
+apply_operation(mpq_update_s *update, update_member_s *members, const uint8_t *operation)
 {
     uint32_t kind = operation[0] % 7U;
     uint32_t source = operation[1] % LIBMPQ_FUZZ_UPDATE_MEMBERS;
@@ -172,102 +165,97 @@ apply_operation(
 
     fill_member(&candidate, selector);
     switch (kind) {
-        case 0:
-            options.locale = (selector & 0x80U) != 0U ? 0x409U : 0U;
-            result = libmpq__update_add_data(
-                update, member_names[source], candidate.bytes,
-                (libmpq__off_t)candidate.size, &options
-            );
-            if (members[source].present) {
-                if (result != LIBMPQ_ERROR_EXIST)
-                    abort();
-            } else {
-                if (result != 0)
-                    abort();
-                candidate.present = 1;
-                candidate.locale = options.locale;
-                members[source] = candidate;
-            }
-            break;
-        case 1:
-            result = libmpq__update_replace_data_identity(
-                update, member_names[source], members[source].locale, 0,
-                candidate.bytes, (libmpq__off_t)candidate.size, NULL
-            );
-            if (!members[source].present) {
-                if (result != LIBMPQ_ERROR_EXIST)
-                    abort();
-            } else {
-                if (result != 0)
-                    abort();
-                members[source].size = candidate.size;
-                memcpy(members[source].bytes, candidate.bytes, candidate.size);
-            }
-            break;
-        case 2:
-            result = libmpq__update_remove_identity(
-                update, member_names[source], members[source].locale, 0
-            );
-            if (!members[source].present) {
-                if (result != LIBMPQ_ERROR_EXIST)
-                    abort();
-            } else {
-                if (result != 0)
-                    abort();
-                memset(&members[source], 0, sizeof(members[source]));
-            }
-            break;
-        case 3:
-            if (source == destination || members[destination].present)
-                break;
-            result = libmpq__update_rename_identity(
-                update, member_names[source], member_names[destination],
-                members[source].locale, 0
-            );
-            if (!members[source].present) {
-                if (result != LIBMPQ_ERROR_EXIST)
-                    abort();
-            } else {
-                if (result != 0)
-                    abort();
-                members[destination] = members[source];
-                memset(&members[source], 0, sizeof(members[source]));
-            }
-            break;
-        case 4:
-            candidate.locale = members[source].locale == 0 ? 0x409U : 0U;
-            result = libmpq__update_change_identity(
-                update, member_names[source], members[source].locale, 0,
-                candidate.locale, 0
-            );
-            if (!members[source].present) {
-                if (result != LIBMPQ_ERROR_EXIST)
-                    abort();
-            } else {
-                if (result != 0)
-                    abort();
-                members[source].locale = candidate.locale;
-            }
-            break;
-        case 5:
-            candidate.filetime = (uint64_t)selector + 1U;
-            result = libmpq__update_timestamp_identity(
-                update, member_names[source], members[source].locale, 0,
-                candidate.filetime
-            );
-            if (!members[source].present) {
-                if (result != LIBMPQ_ERROR_EXIST)
-                    abort();
-            } else {
-                if (result != 0)
-                    abort();
-                members[source].filetime = candidate.filetime;
-            }
-            break;
-        default:
-            if (libmpq__update_compact(update) != 0)
+    case 0:
+        options.locale = (selector & 0x80U) != 0U ? 0x409U : 0U;
+        result = libmpq__update_add_data(
+            update, member_names[source], candidate.bytes, (libmpq__off_t)candidate.size, &options
+        );
+        if (members[source].present) {
+            if (result != LIBMPQ_ERROR_EXIST)
                 abort();
+        } else {
+            if (result != 0)
+                abort();
+            candidate.present = 1;
+            candidate.locale = options.locale;
+            members[source] = candidate;
+        }
+        break;
+    case 1:
+        result = libmpq__update_replace_data_identity(
+            update, member_names[source], members[source].locale, 0, candidate.bytes,
+            (libmpq__off_t)candidate.size, NULL
+        );
+        if (!members[source].present) {
+            if (result != LIBMPQ_ERROR_EXIST)
+                abort();
+        } else {
+            if (result != 0)
+                abort();
+            members[source].size = candidate.size;
+            memcpy(members[source].bytes, candidate.bytes, candidate.size);
+        }
+        break;
+    case 2:
+        result =
+            libmpq__update_remove_identity(update, member_names[source], members[source].locale, 0);
+        if (!members[source].present) {
+            if (result != LIBMPQ_ERROR_EXIST)
+                abort();
+        } else {
+            if (result != 0)
+                abort();
+            memset(&members[source], 0, sizeof(members[source]));
+        }
+        break;
+    case 3:
+        if (source == destination || members[destination].present)
             break;
+        result = libmpq__update_rename_identity(
+            update, member_names[source], member_names[destination], members[source].locale, 0
+        );
+        if (!members[source].present) {
+            if (result != LIBMPQ_ERROR_EXIST)
+                abort();
+        } else {
+            if (result != 0)
+                abort();
+            members[destination] = members[source];
+            memset(&members[source], 0, sizeof(members[source]));
+        }
+        break;
+    case 4:
+        candidate.locale = members[source].locale == 0 ? 0x409U : 0U;
+        result = libmpq__update_change_identity(
+            update, member_names[source], members[source].locale, 0, candidate.locale, 0
+        );
+        if (!members[source].present) {
+            if (result != LIBMPQ_ERROR_EXIST)
+                abort();
+        } else {
+            if (result != 0)
+                abort();
+            members[source].locale = candidate.locale;
+        }
+        break;
+    case 5:
+        candidate.filetime = (uint64_t)selector + 1U;
+        result = libmpq__update_timestamp_identity(
+            update, member_names[source], members[source].locale, 0, candidate.filetime
+        );
+        if (!members[source].present) {
+            if (result != LIBMPQ_ERROR_EXIST)
+                abort();
+        } else {
+            if (result != 0)
+                abort();
+            members[source].filetime = candidate.filetime;
+        }
+        break;
+    default:
+        if (libmpq__update_compact(update) != 0)
+            abort();
+        break;
     }
 }
 
@@ -276,9 +264,8 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     mpq_archive_s *archive = NULL;
     mpq_update_s *update = NULL;
-    mpq_archive_create_options_s options = { 0, 16, 512,
-                                              LIBMPQ_ARCHIVE_CREATE_LISTFILE,
-                                              LIBMPQ_ATTRIBUTE_FILETIME };
+    mpq_archive_create_options_s options = { 0, 16, 512, LIBMPQ_ARCHIVE_CREATE_LISTFILE,
+                                             LIBMPQ_ATTRIBUTE_FILETIME };
     update_member_s committed[LIBMPQ_FUZZ_UPDATE_MEMBERS] = { { 0 } };
     size_t position = 2;
     uint32_t transactions;
@@ -292,17 +279,14 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     transactions = 1U + (data[1] & 1U);
     unlink(archive_path);
     if ((mpqe ? libmpq__archive_create_mpqe(
-                    &archive, archive_path, mpqe_auth_code,
-                    sizeof(mpqe_auth_code) - 1U, &options
+                    &archive, archive_path, mpqe_auth_code, sizeof(mpqe_auth_code) - 1U, &options
                 )
               : libmpq__archive_create(&archive, archive_path, &options)) != 0)
         goto cleanup;
     committed[0].present = 1;
     committed[0].bytes[0] = 'A';
     committed[0].size = 1;
-    if (libmpq__archive_add_data(
-            archive, member_names[0], committed[0].bytes, 1, NULL
-        ) != 0)
+    if (libmpq__archive_add_data(archive, member_names[0], committed[0].bytes, 1, NULL) != 0)
         goto cleanup;
     if (libmpq__archive_close(archive) != 0) {
         archive = NULL;
