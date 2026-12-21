@@ -48,6 +48,15 @@ Arrays returned by `read` and `readBlock` are owned by the caller. Always close
 archives explicitly; a destructor performs only best-effort cleanup because D
 destructors cannot report native close errors.
 
+Serialize calls on each archive, stream, writer, update or patch handle.
+Also serialize operations on related clones and streams that can acquire or
+release shared native state, including lazy verification, cloning and
+closing. Native shared references are not atomic. Callback handling does not
+serialize native handle operations. Keep caller-owned callbacks and backing
+storage valid until all dependent handles close, and synchronize concurrent
+callbacks supplied by the application. Callbacks must not reenter operations
+on an active native handle.
+
 Low-level calls use `libmpq__*` names. Use `Mpq.version_()` for the version
 string and the high-level wrappers for checked calls. Archives provide
 `clone()`, `nativeHandle()`, and `fileList()` for independent readers, native

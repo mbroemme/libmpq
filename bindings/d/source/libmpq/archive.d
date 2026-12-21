@@ -258,12 +258,12 @@ class Archive {
     /** Open a caller-authenticated MPQE stream containing an MPQ archive. */
     static Archive openMpqe(string path, const(ubyte)[] authCode,
                             off_t offset = -1) {
-        mpq_archive_s* result;
         auto authPointer = authCode.length == 0 ? null : authCode.ptr;
-        checkStatus(libmpq__archive_open_mpqe(&result, checkedStringz(path), offset, authPointer,
+        auto archive = new Archive(cast(mpq_archive_s*) null);
+        checkStatus(libmpq__archive_open_mpqe(&archive.handle, checkedStringz(path), offset, authPointer,
                                                authCode.length),
                     "libmpq__archive_open_mpqe");
-        return new Archive(result);
+        return archive;
     }
 
     /** Open a borrowed typed random-access source; the source remains caller-owned. */
@@ -273,13 +273,12 @@ class Archive {
         if (source is null || sourceSize > cast(ulong)long.max)
             throw new MPQException("Archive.openSource", ERROR_SIZE);
         auto state = new SourceState(source, sourceSize);
-        mpq_archive_s* result;
         auto name = sourceName is null ? null : checkedStringz(sourceName);
-        checkStatus(libmpq__archive_open_io(&result, cast(void*)state, &sourceReadAt,
+        auto archive = new Archive(cast(mpq_archive_s*) null);
+        archive.sourceState = state;
+        checkStatus(libmpq__archive_open_io(&archive.handle, cast(void*)state, &sourceReadAt,
                                              cast(off_t)state.size, offset, name),
                     "libmpq__archive_open_io");
-        auto archive = new Archive(result);
-        archive.sourceState = state;
         return archive;
     }
 
@@ -290,15 +289,14 @@ class Archive {
         if (source is null || sourceSize > cast(ulong)long.max)
             throw new MPQException("Archive.openMpqeSource", ERROR_SIZE);
         auto state = new SourceState(source, sourceSize);
-        mpq_archive_s* result;
         auto name = sourceName is null ? null : checkedStringz(sourceName);
         auto authPointer = authCode.length == 0 ? null : authCode.ptr;
-        checkStatus(libmpq__archive_open_mpqe_io(&result, cast(void*)state, &sourceReadAt,
+        auto archive = new Archive(cast(mpq_archive_s*) null);
+        archive.sourceState = state;
+        checkStatus(libmpq__archive_open_mpqe_io(&archive.handle, cast(void*)state, &sourceReadAt,
                                                   cast(off_t)state.size, offset, authPointer,
                                                   authCode.length, name),
                     "libmpq__archive_open_mpqe_io");
-        auto archive = new Archive(result);
-        archive.sourceState = state;
         return archive;
     }
 
@@ -306,11 +304,11 @@ class Archive {
     static Archive create(string path,
                           ArchiveCreateOptions options = ArchiveCreateOptions.v1()) {
         auto nativeOptions = options.nativeOptions();
-        mpq_archive_s* result;
-        checkStatus(libmpq__archive_create(&result, checkedStringz(path),
+        auto archive = new Archive(cast(mpq_archive_s*) null);
+        checkStatus(libmpq__archive_create(&archive.handle, checkedStringz(path),
                                             &nativeOptions),
                     "libmpq__archive_create");
-        return new Archive(result);
+        return archive;
     }
 
     /**
@@ -361,12 +359,12 @@ class Archive {
     static Archive createMpqe(string path, const(ubyte)[] authCode,
                               ArchiveCreateOptions options = ArchiveCreateOptions.v1()) {
         auto nativeOptions = options.nativeOptions();
-        mpq_archive_s* result;
         auto authPointer = authCode.length == 0 ? null : authCode.ptr;
-        checkStatus(libmpq__archive_create_mpqe(&result, checkedStringz(path), authPointer,
+        auto archive = new Archive(cast(mpq_archive_s*) null);
+        checkStatus(libmpq__archive_create_mpqe(&archive.handle, checkedStringz(path), authPointer,
                                                  authCode.length, &nativeOptions),
                     "libmpq__archive_create_mpqe");
-        return new Archive(result);
+        return archive;
     }
 
     /** Materialize borrowed ordered layers as an independently owned archive.
@@ -470,11 +468,10 @@ class Archive {
     /** Return an independently parsed clone of this archive. */
     Archive clone() {
         ensureOpen();
-        mpq_archive_s* result;
-        checkStatus(libmpq__archive_clone(&result, handle),
-                    "libmpq__archive_clone");
-        auto clone = new Archive(result);
+        auto clone = new Archive(cast(mpq_archive_s*) null);
         clone.sourceState = sourceState;
+        checkStatus(libmpq__archive_clone(&clone.handle, handle),
+                    "libmpq__archive_clone");
         return clone;
     }
 
@@ -575,10 +572,10 @@ class Archive {
     /** Open the exact tuple on an owned clone sharing any caller-owned source. */
     MpqStream openStream(string name, ushort locale, ushort platform) {
         ensureOpen();
-        mpq_stream_s* result;
-        checkStatus(libmpq__stream_open_name_identity(handle, checkedStringz(name), locale, platform, &result),
+        auto stream = new MpqStream(null, sourceState);
+        checkStatus(libmpq__stream_open_name_identity(handle, checkedStringz(name), locale, platform, &stream.handle),
                     "libmpq__stream_open_name_identity");
-        return new MpqStream(result, sourceState);
+        return stream;
     }
 
     /** Resolve a filename through HET/BET when present, falling back to classic lookup on a miss. */
@@ -616,18 +613,18 @@ class Archive {
     /** Open by file number on an owned clone sharing any caller-owned source. */
     MpqStream openStream(uint number) {
         ensureOpen();
-        mpq_stream_s* result;
-        checkStatus(libmpq__stream_open(handle, number, &result), "libmpq__stream_open");
-        return new MpqStream(result, sourceState);
+        auto stream = new MpqStream(null, sourceState);
+        checkStatus(libmpq__stream_open(handle, number, &stream.handle), "libmpq__stream_open");
+        return stream;
     }
 
     /** Open by ordinary filename lookup on an owned clone sharing any caller-owned source. */
     MpqStream openStream(string name) {
         ensureOpen();
-        mpq_stream_s* result;
-        checkStatus(libmpq__stream_open_name(handle, checkedStringz(name), &result),
+        auto stream = new MpqStream(null, sourceState);
+        checkStatus(libmpq__stream_open_name(handle, checkedStringz(name), &stream.handle),
                     "libmpq__stream_open_name");
-        return new MpqStream(result, sourceState);
+        return stream;
     }
 
     /** Compatibility alias for $(LREF addData). */

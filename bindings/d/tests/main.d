@@ -309,6 +309,43 @@ private void testFailures() {
     remove(path);
 }
 
+private void testFactoryFailures() {
+    auto path = temporaryArchive("factory-failures");
+    scope(exit) if (exists(path)) remove(path);
+    auto options = ArchiveCreateOptions.v1();
+    options.version_ = uint.max;
+    bool failed;
+    try { auto unused = Archive.create(path, options); }
+    catch (MPQException error) { failed = error.code == ERROR_FORMAT; }
+    assert(failed && !exists(path));
+
+    auto writer = Archive.create(path);
+    writer.addData("present", cast(const(ubyte)[])"ok");
+    writer.close();
+    auto archive = Archive.open(path);
+    scope(exit) archive.close();
+    failed = false;
+    try { auto unused = archive.openStream("missing"); }
+    catch (MPQException error) { failed = error.code == ERROR_EXIST; }
+    assert(failed && archive.file("present").read() == cast(ubyte[])"ok");
+
+    failed = false;
+    try { auto unused = Archive.openMpqe(path, new ubyte[1]); }
+    catch (MPQException error) { failed = error.code == ERROR_DECRYPT; }
+    assert(failed && exists(path));
+
+    auto absent = temporaryArchive("factory-absent");
+    auto output = temporaryArchive("factory-output");
+    failed = false;
+    try { auto unused = Update.begin(absent); }
+    catch (MPQException) { failed = true; }
+    assert(failed && !exists(absent));
+    failed = false;
+    try { auto unused = Patch.begin(absent, output); }
+    catch (MPQException) { failed = true; }
+    assert(failed && !exists(absent) && !exists(output));
+}
+
 private ubyte[] strongPublicKey() {
     enum modulus = "b76f7dc7cdd3a083b2e52f39a5b7d58f181ab7bc03c1eaa0931744f0218bf74397b68481776a3f49f7b9a7ea08abf1c3a9802b54ee75661190e521453f6e125cdaca5d4b5cb52c84a158f1bb1b51bb9138acc55b45a083d3dde6e9e9cc4cb03adf4dda27a4a673993ebddfefd06e7c8c976387df92ba92d6392b9baf1a40f7b39d3c0ad1a4e2d685b46caea30863c9055d8e0a151d2e5adf5b79c69cc849c8b879ecc53be1207334d60b4194583b44129f272fe4790570ba530df485e2188932d79abb5b3b8713fd2d16de821048328e9ae93da8de983519033806fbd55591ebf5542641af669ad73e7c0f01b2dea45040f6658d2c6ca0f55f8d91c482f81617";
     auto result = new ubyte[](512);
@@ -2298,4 +2335,5 @@ void main() {
     testMpqePatchCreation(ARCHIVE_VERSION_4);
     testPatchSigning();
     testFailures();
+    testFactoryFailures();
 }

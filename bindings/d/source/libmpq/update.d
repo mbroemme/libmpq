@@ -29,18 +29,18 @@ final class Update {
 
     /** Begin an isolated transaction over an existing filesystem MPQ. */
     static Update begin(string path) {
-        mpq_update_s* result;
-        checkStatus(libmpq__update_begin(&result, checkedStringz(path)), "libmpq__update_begin");
-        return new Update(result);
+        auto update = new Update(null);
+        checkStatus(libmpq__update_begin(&update.handle, checkedStringz(path)), "libmpq__update_begin");
+        return update;
     }
 
     /** Begin an authenticated MPQE update using borrowed authentication bytes. */
     static Update beginMpqe(string path, const(ubyte)[] authCode) {
-        mpq_update_s* result;
-        checkStatus(libmpq__update_begin_mpqe(&result, checkedStringz(path),
+        auto update = new Update(null);
+        checkStatus(libmpq__update_begin_mpqe(&update.handle, checkedStringz(path),
                     authCode.length == 0 ? null : authCode.ptr, authCode.length),
                     "libmpq__update_begin_mpqe");
-        return new Update(result);
+        return update;
     }
 
     /** Apply ordered replacements using ordinary filename lookup. */
