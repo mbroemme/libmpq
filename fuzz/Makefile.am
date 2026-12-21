@@ -13,6 +13,7 @@ noinst_PROGRAMS = \
 	fuzz-pkware-decode \
 	fuzz-sector-decode \
 	fuzz-sparse-decode \
+	fuzz-update-transaction \
 	fuzz-wave-decode \
 	fuzz-writer-roundtrip \
 	fuzz-zlib-decode
@@ -53,6 +54,9 @@ fuzz_file_read_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 fuzz_writer_roundtrip_SOURCES = fuzz-writer-roundtrip.c
 fuzz_writer_roundtrip_LDADD = $(top_builddir)/src/libmpq-fuzz-internal.la $(LIBS)
 fuzz_writer_roundtrip_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
+fuzz_update_transaction_SOURCES = fuzz-update-transaction.c
+fuzz_update_transaction_LDADD = $(top_builddir)/src/libmpq.la
+fuzz_update_transaction_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 fuzz_encrypted_archive_SOURCES = fuzz-encrypted-archive.c fuzz-common.h
 fuzz_encrypted_archive_LDADD = $(top_builddir)/src/libmpq.la
 fuzz_encrypted_archive_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
@@ -106,5 +110,6 @@ EXTRA_DIST = \
 	fuzz-mpqe-open.c \
 	fuzz-patch-apply.c \
 	fuzz-sector-decode.c \
+	fuzz-update-transaction.c \
 	fuzz-wave-decode.c \
 	fuzz-writer-roundtrip.c

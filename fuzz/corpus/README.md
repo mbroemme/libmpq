@@ -18,6 +18,10 @@ inputs. Fixture contents, checksums and regeneration belong in
 [tests/fixtures/README.md](../../tests/fixtures/README.md). Build/run commands
 and input contracts are in [the fuzzing guide](../README.md).
 
+Generated update frames cover add, replacement, rename, identity and
+timestamp changes, compaction, commit and abort, including MPQE. The
+target checks the resulting archive against an independent member model.
+
 Generated WAVE inputs include compact mono and stereo predictors, bounded
 capacities, truncated headers, historical control values, and invalid
 shifts. Huffman inputs include the short valid tail, required-read

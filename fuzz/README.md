@@ -39,6 +39,7 @@ output allocations are capped at 64 KiB unless stated otherwise.
 | Encrypted archives | `fuzz-encrypted-archive` | Mutations of a valid encrypted archive, including hash/block tables and known-key reads | 1 MiB |
 | File API | `fuzz-file-read` | Names/index selectors against a generated valid archive; names capped at 255 bytes | 64 KiB |
 | Writer API | `fuzz-writer-roundtrip` | Three selector bytes for archive options, file storage and sector size, then payload; creates/reopens/verifies MPQ v1-v4 archives with or without MPQE wrapping | 64 KiB |
+| Updates | `fuzz-update-transaction` | Stateful operations | 256 B |
 | Attributes | `fuzz-attributes` | Two count/self selector bytes, then serialized attributes; at most 32 rows | 4 KiB |
 | Extended tables | `fuzz-ext-table` | Decoded HET/BET wire bytes, bypassing encryption; envelope/geometry, bounded probing, records, flags, NameHash2 and canonical entries | 1 MiB |
 | Patches | `fuzz-patch-apply` | `uint16_t` base-length selector modulo `input_size - 1`, then base and PTCH bytes; prefix parsing and COPY/BSD0 application | 8 KiB |
@@ -61,10 +62,18 @@ every losslessly stored sector, the first sector, and all non-PCM bytes
 after extraction. Other writer methods retain a complete byte-for-byte
 comparison.
 
+The update target starts with one member and performs at most two
+transactions with four operations each. Each operation has four bytes:
+kind, source name, destination name and payload selector. Kinds select
+add, replace, remove, rename, identity change, timestamp change or
+compaction. Each member contains at most seven data bytes. The target
+reopens the archive after every commit or abort and checks known member
+identities, contents and timestamps.
+
 ## CI
 
 [The fuzz workflow](../.github/workflows/fuzz.yml) shares a bounded time budget
-across all 16 targets, with the limits above, a 1024 MiB RSS limit and a
+across all 17 targets, with the limits above, a 1024 MiB RSS limit and a
 five-second input timeout. It runs ASan/UBSan with leak detection and uploads
 failure artifacts. Reproduction, minimization and seed retention are documented
 in the corpus guide; CI never adds inputs to the repository automatically.

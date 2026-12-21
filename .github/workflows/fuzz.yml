@@ -109,6 +109,7 @@ jobs:
             'fuzz-mpqe-open:mpqe-open:1048576'
             'fuzz-file-read:file-read:65536'
             'fuzz-writer-roundtrip:writer-roundtrip:65536'
+            'fuzz-update-transaction:update-transaction:256'
             'fuzz-encrypted-archive:encrypted-archive:1048576'
             'fuzz-sector-decode:sector-decode:131072'
             'fuzz-ext-table:ext-table:1048576'

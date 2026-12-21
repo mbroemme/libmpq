@@ -33,6 +33,7 @@ readonly file_read_output="${output_root}/file-read"
 readonly sector_output="${output_root}/sector-decode"
 readonly ext_table_output="${output_root}/ext-table"
 readonly writer_output="${output_root}/writer-roundtrip"
+readonly update_output="${output_root}/update-transaction"
 readonly pkware_output="${output_root}/pkware-decode"
 readonly huffman_output="${output_root}/huffman-decode"
 readonly zlib_output="${output_root}/zlib-decode"
@@ -55,6 +56,7 @@ mkdir -p \
 	"${sector_output}" \
 	"${ext_table_output}" \
 	"${writer_output}" \
+	"${update_output}" \
 	"${pkware_output}" \
 	"${huffman_output}" \
 	"${zlib_output}" \
@@ -171,6 +173,16 @@ printf '\x02\x01\x02compressed v3 writer payload VVVVVVVVVVVVVVVVVVVVVVVVVVVV' >
 	"${writer_output}/v3-zlib"
 printf '\x06\x20\x02mpqe v3 lzma writer payload LLLLLLLLLLLLLLLLLLLLLLLLLLLL' > \
 	"${writer_output}/v3-mpqe-lzma"
+
+# Each update frame selects a version, transaction count, and four-byte operations.
+printf '\x00\x00\x03\x00\x01\x00\x01\x01\x00\x22' > \
+	"${update_output}/v1-add-commit"
+printf '\x01\x00\x04\x01\x00\x00\x83\x05\x00\x00\x31\x06\x00\x00\x00' > \
+	"${update_output}/v2-replace-timestamp-compact"
+printf '\x02\x00\x04\x03\x00\x01\x00\x04\x01\x00\x00\x06\x00\x00\x00' > \
+	"${update_output}/v3-rename-identity-compact"
+printf '\x07\x01\x02\x02\x00\x00\x00\x05\x00\x00\x42\x03\x01\x01\x00\x33\x01\x00\x00\x00\x06\x00\x00\x00' > \
+	"${update_output}/v4-mpqe-abort-then-commit"
 
 # Select encrypted seed header, hash/block table, and known-key mutation offsets.
 printf '\x00' > "${encrypted_output}/unmodified-seed"
