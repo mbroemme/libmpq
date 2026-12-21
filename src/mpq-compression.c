@@ -248,7 +248,7 @@ libmpq__compression_decompress_huffman(
 
 /*
  * Decompress an MPQ zlib-compressed stream into the caller-provided buffer.
- * Preserve zlib's output count alongside negative codec errors.
+ * Return the decoded byte count only after zlib completes the stream.
  */
 static int64_t
 decompress_zlib(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size, int exact)
@@ -272,12 +272,12 @@ decompress_zlib(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t ou
 
     /* Use zlib's default window handling; MPQ streams are standard zlib payloads. */
     if ((result = inflateInit(&z)) != Z_OK) {
-        return result;
+        return result == Z_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
     }
 
     if ((result = inflate(&z, Z_FINISH)) != Z_STREAM_END) {
         inflateEnd(&z);
-        return result;
+        return result == Z_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
     }
 
     if (z.total_out > out_size) {
@@ -291,7 +291,7 @@ decompress_zlib(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t ou
     }
 
     if ((result = inflateEnd(&z)) != Z_OK) {
-        return result;
+        return result == Z_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
     }
 
     return tb;

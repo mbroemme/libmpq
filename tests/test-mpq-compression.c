@@ -26,6 +26,80 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <zlib.h>
+
+/* A preset dictionary request is an error, never a decoded byte count. */
+static int
+test_zlib_status_and_capacity(void)
+{
+    uint8_t invalid[] = { 0x78, 0x3f, 0x00, 0x42, 0xff, 0x42 };
+    uint8_t masked[sizeof(invalid) + 1];
+    uint8_t input[64];
+    uint8_t output[sizeof(input) + 2];
+    uint8_t packed[128];
+    unsigned long packed_size = sizeof(packed) - 1;
+
+    masked[0] = LIBMPQ_COMPRESSION_ZLIB;
+    memcpy(masked + 1, invalid, sizeof(invalid));
+    memset(output, 0xa5, sizeof(output));
+    TEST_CHECK(
+        libmpq__compression_decompress_zlib(invalid, sizeof(invalid), output + 1, 1) ==
+        LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(output[0] == 0xa5 && output[2] == 0xa5);
+    TEST_CHECK(
+        libmpq__compression_decompress_zlib(invalid, sizeof(invalid), output + 1, 16) ==
+        LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(
+        libmpq__compression_decompress_multi(
+            masked, sizeof(masked), output + 1, 16, LIBMPQ_ARCHIVE_VERSION_1
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(
+        libmpq__compression_decompress_table(
+            masked, sizeof(masked), output + 1, 16, LIBMPQ_ARCHIVE_VERSION_1
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(
+        libmpq__compression_decompress_block(
+            masked, sizeof(masked), output + 1, 16, LIBMPQ_FLAG_COMPRESS_MULTI,
+            LIBMPQ_ARCHIVE_VERSION_1
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+
+    memset(input, 'Z', sizeof(input));
+    TEST_CHECK(
+        compress2(packed + 1, &packed_size, input, sizeof(input), Z_BEST_COMPRESSION) == Z_OK
+    );
+    TEST_CHECK(packed_size + 1 < sizeof(input));
+    packed[0] = LIBMPQ_COMPRESSION_ZLIB;
+    TEST_CHECK(
+        libmpq__compression_decompress_zlib(
+            packed + 1, (uint32_t)packed_size, output + 1, sizeof(input)
+        ) == sizeof(input)
+    );
+    TEST_CHECK(memcmp(output + 1, input, sizeof(input)) == 0);
+    TEST_CHECK(
+        libmpq__compression_decompress_zlib(
+            packed + 1, (uint32_t)packed_size, output + 1, sizeof(input) + 1
+        ) == sizeof(input)
+    );
+    TEST_CHECK(output[0] == 0xa5 && output[sizeof(input) + 1] == 0xa5);
+    TEST_CHECK(
+        libmpq__compression_decompress_table(
+            packed, (uint32_t)packed_size + 1, output + 1, sizeof(input), LIBMPQ_ARCHIVE_VERSION_1
+        ) == sizeof(input)
+    );
+    TEST_CHECK(
+        libmpq__compression_decompress_block(
+            packed, (uint32_t)packed_size + 1, output + 1, sizeof(input),
+            LIBMPQ_FLAG_COMPRESS_MULTI, LIBMPQ_ARCHIVE_VERSION_1
+        ) == sizeof(input)
+    );
+    TEST_CHECK(memcmp(output + 1, input, sizeof(input)) == 0);
+    return 0;
+}
 
 /* Check the common decoded-length range without requesting large buffers. */
 static int
@@ -575,6 +649,7 @@ main(void)
     TEST_CHECK(test_temp_path(path, sizeof(path), "compression") == 0);
     TEST_CHECK(test_candidate_bounds() == 0);
     TEST_CHECK(test_block_result_range() == 0);
+    TEST_CHECK(test_zlib_status_and_capacity() == 0);
     TEST_CHECK(test_pkware_output_capacity() == 0);
     TEST_CHECK(test_policies() == 0);
     TEST_CHECK(test_modern_sector_semantics() == 0);
