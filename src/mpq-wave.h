@@ -26,6 +26,7 @@
 #ifndef LIBMPQ_WAVE_H
 #define LIBMPQ_WAVE_H
 
+#include "mpq-compression.h"
 #include <stdint.h>
 
 /* Locations and size of the PCM data chunk in a validated RIFF/WAVE file. */
@@ -50,6 +51,12 @@ int32_t libmpq__wave_compress(
 /* Decode mono or stereo MPQ ADPCM predictor data into signed PCM16 bytes. */
 int64_t libmpq__wave_decompress(
     uint8_t *out_buf, uint32_t out_length, uint8_t *in_buf, uint32_t in_length, int32_t channels
+);
+
+/* Decode ADPCM samples through bounded private input/output callbacks. */
+int32_t libmpq__wave_decompress_stream(
+    libmpq_compression_read_fn reader, libmpq_compression_write_fn writer, void *context,
+    uint64_t input_size, uint64_t capacity, int32_t channels, uint64_t *produced
 );
 
 #endif /* LIBMPQ_WAVE_H */

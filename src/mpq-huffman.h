@@ -26,6 +26,7 @@
 #ifndef LIBMPQ_HUFFMAN_H
 #define LIBMPQ_HUFFMAN_H
 
+#include "mpq-compression.h"
 #include <stdint.h>
 
 /*
@@ -49,6 +50,12 @@ struct huffman_input_stream_s
     uint32_t bit_buf;      /* pending bits. */
     uint32_t bits;         /* number of valid bits in bit_buf. */
     int failed;            /* nonzero after input exhaustion. */
+    libmpq_compression_read_fn reader;
+    void *reader_context;
+    uint8_t input_byte;
+    int exhausted;
+    int32_t callback_error;
+    uint64_t consumed;
 };
 
 struct huffman_output_stream_s
@@ -128,6 +135,12 @@ int32_t libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type)
 int64_t libmpq__huffman_decode(
     struct huffman_tree_s *ht, struct huffman_input_stream_s *is, uint8_t *out_buf,
     uint32_t out_length
+);
+
+/* Decode the same adaptive stream through bounded private callbacks. */
+int32_t libmpq__huffman_decode_stream(
+    libmpq_compression_read_fn reader, libmpq_compression_write_fn writer, void *context,
+    uint64_t capacity, uint64_t *consumed, uint64_t *produced
 );
 
 /*

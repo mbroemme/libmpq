@@ -20,6 +20,7 @@
 #ifndef LIBMPQ_SPARSE_H
 #define LIBMPQ_SPARSE_H
 
+#include "mpq-compression.h"
 #include <stdint.h>
 
 /*
@@ -36,6 +37,12 @@ int64_t libmpq__sparse_compress(
  */
 int64_t libmpq__sparse_decompress(
     const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
+);
+
+/* Decode framed zero runs through bounded private input/output callbacks. */
+int32_t libmpq__sparse_decompress_stream(
+    libmpq_compression_read_fn reader, libmpq_compression_write_fn writer, void *context,
+    uint64_t input_size, uint64_t capacity, uint64_t *produced
 );
 
 #endif /* LIBMPQ_SPARSE_H */

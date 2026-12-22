@@ -121,7 +121,7 @@ test_empty_stream(void)
     int64_t result;
 
     TEST_CHECK(libmpq__pkzip_compress(&input, 0, &packed, &packed_size) == 0);
-    info = (pkzip_data_s){ packed, 0, packed_size, &output, 0, 0 };
+    info = (pkzip_data_s){ .in_buf = packed, .in_bytes = packed_size, .out_buf = &output };
     status = libmpq__pkzip_decompress((uint8_t *)&work, &info);
     result = libmpq__compression_decompress_pkzip(packed, packed_size, &output, 1);
     free(packed);
@@ -244,7 +244,9 @@ test_decode_capacity(
 
     TEST_CHECK(work != NULL && capacity < sizeof(output));
     memset(output, 0xa5, sizeof(output));
-    info = (pkzip_data_s){ packed, 0, packed_size, output, 0, capacity };
+    info = (pkzip_data_s){
+        .in_buf = packed, .in_bytes = packed_size, .out_buf = output, .max_out = capacity
+    };
     status = libmpq__pkzip_decompress((uint8_t *)work, &info);
     consumed = work->in_pos;
     written = info.out_pos;
@@ -340,7 +342,9 @@ test_match_crossing_window(void)
         free(work);
         TEST_CHECK(status == 0);
     }
-    info = (pkzip_data_s){ packed, 0, packed_size, output, 0, TOTAL };
+    info = (pkzip_data_s){
+        .in_buf = packed, .in_bytes = packed_size, .out_buf = output, .max_out = TOTAL
+    };
     status = libmpq__pkzip_decompress((uint8_t *)work, &info);
     for (size_t i = 0; i < sizeof(work->offs_2030); ++i)
         if (work->offs_2030[i] != 0)
@@ -382,7 +386,9 @@ test_long_match_crossing_window(void)
         TEST_CHECK(work != NULL);
         packed[28] = match_length == 517 ? 0xfa : 0xfc;
         memset(output, 0xa5, sizeof(output));
-        info = (pkzip_data_s){ packed, 0, sizeof(packed), output + 1, 0, expected };
+        info = (pkzip_data_s){
+            .in_buf = packed, .in_bytes = sizeof(packed), .out_buf = output + 1, .max_out = expected
+        };
         status = libmpq__pkzip_decompress((uint8_t *)work, &info);
         for (i = 1; i <= expected; ++i)
             if (output[i] != 'Z')

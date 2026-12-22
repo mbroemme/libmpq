@@ -25,6 +25,7 @@
 #ifndef LIBMPQ_PKWARE_H
 #define LIBMPQ_PKWARE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -106,6 +107,14 @@ typedef struct
     uint8_t *out_buf;  /* Caller-provided output buffer. */
     uint32_t out_pos;  /* Current offset in the output buffer. */
     uint32_t max_out;  /* Maximum writable bytes in the output buffer. */
+    int32_t (*reader)(void *, uint8_t *, size_t, size_t *);
+    int32_t (*writer)(void *, const uint8_t *, size_t);
+    void *context;
+    uint64_t input_delivered;
+    uint64_t input_consumed;
+    uint64_t total_out;
+    uint64_t max_output;
+    int32_t callback_error;
 } pkzip_data_s;
 
 /*
@@ -114,6 +123,13 @@ typedef struct
  * the result is a PKWARE status constant, not a byte count.
  */
 uint32_t libmpq__pkzip_decompress(uint8_t *work_buf, void *param);
+
+/* Decode through bounded callbacks while retaining the existing work buffer. */
+int32_t libmpq__pkzip_decompress_stream(
+    uint8_t *work_buf, int32_t (*reader)(void *, uint8_t *, size_t, size_t *),
+    int32_t (*writer)(void *, const uint8_t *, size_t), void *context, uint64_t capacity,
+    uint64_t *consumed, uint64_t *produced
+);
 
 /*
  * Encode binary input as a newly allocated DCL stream using literals and

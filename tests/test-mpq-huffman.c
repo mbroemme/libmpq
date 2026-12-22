@@ -176,9 +176,13 @@ static int
 test_truncated_input(void)
 {
     const uint8_t tail[] = { 0 };
-    struct huffman_input_stream_s input = { tail, tail + sizeof(tail), 0, 6, 0 };
-    struct huffman_input_stream_s truncated = { tail, tail, 0, 0, 0 };
-    struct huffman_input_stream_s invalid_type = { tail, tail, 9, 32, 0 };
+    struct huffman_input_stream_s input = { .in_buf = tail,
+                                            .in_end = tail + sizeof(tail),
+                                            .bits = 6 };
+    struct huffman_input_stream_s truncated = { .in_buf = tail, .in_end = tail };
+    struct huffman_input_stream_s invalid_type = {
+        .in_buf = tail, .in_end = tail, .bit_buf = 9, .bits = 32
+    };
     struct huffman_tree_s tree;
     uint8_t output;
 

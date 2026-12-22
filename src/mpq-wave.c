@@ -188,6 +188,40 @@ libmpq__wave_compress(
     return 0;
 }
 
+/* Apply one ADPCM delta using the same predictor arithmetic in both readers. */
+static int32_t
+wave_decode_delta(uint8_t code, uint32_t shift, int32_t predictor, int32_t step_index)
+{
+    int32_t step = (int32_t)wave_step_sizes[step_index];
+    int32_t delta = step >> shift;
+    uint32_t bit;
+
+    for (bit = 0; bit < 6; bit++) {
+        if (code & (1u << bit))
+            delta += step >> bit;
+    }
+    if (code & 0x40)
+        predictor -= delta;
+    else
+        predictor += delta;
+    if (predictor < -32768)
+        predictor = -32768;
+    if (predictor > 32767)
+        predictor = 32767;
+    return predictor;
+}
+
+/* Apply the low five control bits after emitting a predictor sample. */
+static void
+wave_adjust_step(int32_t *step_index, uint8_t code)
+{
+    *step_index += wave_step_adjustments[code & 0x1f];
+    if (*step_index < 0)
+        *step_index = 0;
+    if (*step_index > 0x58)
+        *step_index = 0x58;
+}
+
 /*
  * Decompress mono or stereo MPQ WAVE predictor data into PCM bytes.
  * It restores channel seed samples first, then applies control and delta
@@ -309,39 +343,8 @@ libmpq__wave_decompress(
             /* Low-bit values update the active channel predictor and emit PCM. */
 
             /* Decode a signed delta from the current step-size table entry. */
-            int32_t temp1 = (int32_t)wave_step_sizes[step_indices[index]];
-            int32_t temp2 = temp1 >> shift;
-            int32_t temp3 = predictor_samples[index];
-
-            if (one_byte & 0x01) {
-                temp2 += (temp1 >> 0);
-            }
-            if (one_byte & 0x02) {
-                temp2 += (temp1 >> 1);
-            }
-            if (one_byte & 0x04) {
-                temp2 += (temp1 >> 2);
-            }
-            if (one_byte & 0x08) {
-                temp2 += (temp1 >> 3);
-            }
-            if (one_byte & 0x10) {
-                temp2 += (temp1 >> 4);
-            }
-            if (one_byte & 0x20) {
-                temp2 += (temp1 >> 5);
-            }
-            if (one_byte & 0x40) {
-                temp3 -= temp2;
-                if (temp3 <= (int32_t)0xFFFF8000) {
-                    temp3 = (int32_t)0xFFFF8000;
-                }
-            } else {
-                temp3 += temp2;
-                if (temp3 >= 0x7FFF) {
-                    temp3 = 0x7FFF;
-                }
-            }
+            int32_t temp3 =
+                wave_decode_delta(one_byte, shift, predictor_samples[index], step_indices[index]);
 
             /* Store the clamped predictor sample for the active channel. */
             predictor_samples[index] = temp3;
@@ -350,22 +353,130 @@ libmpq__wave_decompress(
                 break;
             }
 
-            one_byte &= 0x1F;
             libmpq__store_le16(out_ptr, (uint16_t)temp3);
             out_ptr += sizeof(uint16_t);
             out_length -= 2;
             produced += 2;
-            step_indices[index] += wave_step_adjustments[one_byte];
-
-            if (step_indices[index] < 0) {
-                step_indices[index] = 0;
-            } else {
-                if (step_indices[index] > 0x58) {
-                    step_indices[index] = 0x58;
-                }
-            }
+            wave_adjust_step(&step_indices[index], one_byte);
         }
     }
 
     return produced;
+}
+
+/* Pull one byte; the enclosing decoder already bounds the declared extent. */
+static int32_t
+wave_read_stream(libmpq_compression_read_fn reader, void *context, uint8_t *value)
+{
+    size_t transferred = 0;
+    int32_t status = reader(context, value, 1, &transferred);
+    if (status != 0)
+        return status < 0 ? status : LIBMPQ_ERROR_READ;
+    return transferred == 1 ? 0 : LIBMPQ_ERROR_READ;
+}
+
+/* Emit a little-endian predictor sample without exceeding the caller's cap. */
+static int32_t
+wave_write_stream(
+    libmpq_compression_write_fn writer, void *context, int32_t sample, uint64_t capacity,
+    uint64_t *produced
+)
+{
+    uint8_t output[2];
+    int32_t status;
+    if (capacity - *produced < sizeof(output))
+        return LIBMPQ_ERROR_UNPACK;
+    libmpq__store_le16(output, (uint16_t)sample);
+    status = writer(context, output, sizeof(output));
+    if (status != 0)
+        return status < 0 ? status : LIBMPQ_ERROR_WRITE;
+    *produced += sizeof(output);
+    return 0;
+}
+
+/* Reuse the predictor and step arithmetic with bounded callback transfers. */
+int32_t
+libmpq__wave_decompress_stream(
+    libmpq_compression_read_fn reader, libmpq_compression_write_fn writer, void *context,
+    uint64_t input_size, uint64_t capacity, int32_t channels, uint64_t *produced
+)
+{
+    uint8_t header[2];
+    int32_t predictor[2];
+    int32_t step_index[2] = { 0x2c, 0x2c };
+    uint64_t input = 0;
+    uint64_t output = 0;
+    uint32_t shift;
+    uint32_t index;
+    int32_t status;
+    int32_t channel;
+
+    if (channels < 1 || channels > 2 || input_size < 2u + (uint32_t)channels * 2u)
+        return LIBMPQ_ERROR_UNPACK;
+    for (channel = 0; channel < 2; channel++) {
+        status = wave_read_stream(reader, context, &header[channel]);
+        if (status < 0)
+            return status;
+    }
+    input = 2;
+    shift = header[1];
+    if (shift >= 32)
+        return LIBMPQ_ERROR_UNPACK;
+    for (channel = 0; channel < channels; channel++) {
+        status = wave_read_stream(reader, context, &header[0]);
+        if (status < 0)
+            return status;
+        status = wave_read_stream(reader, context, &header[1]);
+        if (status < 0)
+            return status;
+        input += 2;
+        predictor[channel] = (int16_t)libmpq__load_le16(header);
+        status = wave_write_stream(writer, context, predictor[channel], capacity, &output);
+        if (status < 0)
+            return status;
+    }
+    index = (uint32_t)channels - 1;
+    while (input < input_size) {
+        uint8_t code;
+        status = wave_read_stream(reader, context, &code);
+        if (status < 0)
+            return status;
+        input++;
+        if (channels == 2)
+            index = index == 0 ? 1 : 0;
+        if (code & 0x80) {
+            switch (code & 0x7f) {
+            case 0:
+                if (step_index[index] != 0)
+                    step_index[index]--;
+                status = wave_write_stream(writer, context, predictor[index], capacity, &output);
+                if (status < 0)
+                    return status;
+                continue;
+            case 1:
+                step_index[index] += 8;
+                if (step_index[index] > 0x58)
+                    step_index[index] = 0x58;
+                if (channels == 2)
+                    index = index == 0 ? 1 : 0;
+                continue;
+            case 2:
+                continue;
+            default:
+                step_index[index] -= 8;
+                if (step_index[index] < 0)
+                    step_index[index] = 0;
+                if (channels == 2)
+                    index = index == 0 ? 1 : 0;
+                continue;
+            }
+        }
+        predictor[index] = wave_decode_delta(code, shift, predictor[index], step_index[index]);
+        status = wave_write_stream(writer, context, predictor[index], capacity, &output);
+        if (status < 0)
+            return status;
+        wave_adjust_step(&step_index[index], code);
+    }
+    *produced = output;
+    return 0;
 }

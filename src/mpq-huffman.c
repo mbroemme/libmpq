@@ -341,9 +341,33 @@ libmpq__huffman_remove_item(struct huffman_tree_s *ht, struct huffman_tree_item_
  * lookahead, so a valid stream tail cannot read beyond its input buffer.
  */
 static int
+huffman_fetch(struct huffman_input_stream_s *is)
+{
+    size_t transferred = 0;
+    int32_t status;
+
+    if (is->in_buf < is->in_end || is->reader == NULL || is->exhausted)
+        return is->in_buf < is->in_end;
+    status = is->reader(is->reader_context, &is->input_byte, 1, &transferred);
+    if (status != 0 || transferred > 1) {
+        is->callback_error = status < 0 ? status : LIBMPQ_ERROR_READ;
+        is->failed = 1;
+        return 0;
+    }
+    if (transferred == 0) {
+        is->exhausted = 1;
+        return 0;
+    }
+    is->in_buf = &is->input_byte;
+    is->in_end = is->in_buf + 1;
+    is->consumed++;
+    return 1;
+}
+
+static int
 huffman_refill(struct huffman_input_stream_s *is, uint32_t required_bits)
 {
-    while (is->bits < required_bits && is->in_buf < is->in_end) {
+    while (is->bits < required_bits && huffman_fetch(is)) {
         is->bit_buf |= (uint32_t)*is->in_buf++ << is->bits;
         is->bits += 8;
     }
@@ -591,17 +615,17 @@ libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type)
  * literal-introduction and end markers, and requires an end marker before
  * accepting a complete stream.
  */
-int64_t
-libmpq__huffman_decode(
+static int64_t
+huffman_decode_core(
     struct huffman_tree_s *ht, struct huffman_input_stream_s *is, uint8_t *out_buf,
-    uint32_t out_length
+    uint64_t out_length, libmpq_compression_write_fn writer, void *writer_context
 )
 {
 
     /* Output cursor, decoded symbol and adaptive tree traversal state. */
     uint32_t dcmp_byte = 0;
     uint8_t *out_pos = out_buf;
-    uint32_t produced = 0;
+    uint64_t produced = 0;
     uint32_t bit_count;
     struct huffman_decompress_s *qd;
     struct huffman_tree_item_s *p_item1;
@@ -620,8 +644,8 @@ libmpq__huffman_decode(
     uint32_t has_qd;
     uint32_t has_prefix;
 
-    /* Nothing can be written when the caller requested a zero-length output. */
-    if (out_length == 0) {
+    /* Preserve the buffer decoder's zero-capacity result. */
+    if (out_length == 0 && writer == NULL) {
         return 0;
     }
 
@@ -643,6 +667,10 @@ libmpq__huffman_decode(
     for (;;) {
 
         /* A short tail can still contain a complete symbol. */
+        if (is->bits < 7)
+            huffman_fetch(is);
+        if (is->callback_error < 0)
+            return is->callback_error;
         has_prefix = is->bits >= 7 || is->in_buf < is->in_end;
         n7bits = has_prefix ? libmpq__huffman_peek_seven_bits(is) : 0;
 
@@ -674,7 +702,7 @@ libmpq__huffman_decode(
 
         if (found == 1) {
             if (p_item1 == NULL) {
-                return 0;
+                return writer != NULL ? LIBMPQ_ERROR_UNPACK : 0;
             }
 
             bit_count = 0;
@@ -685,14 +713,14 @@ libmpq__huffman_decode(
                 p_item1 = p_item1->child;
 
                 if (p_item1 == NULL) {
-                    return 0;
+                    return writer != NULL ? LIBMPQ_ERROR_UNPACK : 0;
                 }
 
                 if (libmpq__huffman_read_bit(is)) {
                     p_item1 = p_item1->prev;
 
                     if (p_item1 == NULL) {
-                        return 0;
+                        return writer != NULL ? LIBMPQ_ERROR_UNPACK : 0;
                     }
                 }
                 if (is->failed) {
@@ -744,7 +772,7 @@ libmpq__huffman_decode(
             if (p_item1 == &ht->list_head)
                 p_item1 = NULL;
             if (p_item1 == NULL || !huffman_item_reference_valid(ht, p_item1)) {
-                return 0;
+                return writer != NULL ? LIBMPQ_ERROR_UNPACK : 0;
             }
             p_item2 = libmpq__huffman_acquire_item(ht);
             if (p_item2 == NULL) {
@@ -778,7 +806,17 @@ libmpq__huffman_decode(
             break;
         }
 
-        *out_pos++ = (uint8_t)dcmp_byte;
+        if (produced == INT64_MAX)
+            return LIBMPQ_ERROR_SIZE;
+
+        if (writer != NULL) {
+            uint8_t value = (uint8_t)dcmp_byte;
+            int32_t status = writer(writer_context, &value, 1);
+            if (status != 0)
+                return status < 0 ? status : LIBMPQ_ERROR_WRITE;
+        } else {
+            *out_pos++ = (uint8_t)dcmp_byte;
+        }
         produced++;
         out_length--;
 
@@ -787,7 +825,66 @@ libmpq__huffman_decode(
         }
     }
 
-    return produced;
+    return (int64_t)produced;
+}
+
+int64_t
+libmpq__huffman_decode(
+    struct huffman_tree_s *ht, struct huffman_input_stream_s *is, uint8_t *out_buf,
+    uint32_t out_length
+)
+{
+    return huffman_decode_core(ht, is, out_buf, out_length, NULL, NULL);
+}
+
+/* Initialize the existing tree and bit decoder for callback input. */
+int32_t
+libmpq__huffman_decode_stream(
+    libmpq_compression_read_fn reader, libmpq_compression_write_fn writer, void *context,
+    uint64_t capacity, uint64_t *consumed, uint64_t *produced
+)
+{
+    struct huffman_tree_s *tree = malloc(sizeof(*tree));
+    struct huffman_input_stream_s *input = calloc(1, sizeof(*input));
+    uint8_t prefix[4];
+    size_t i;
+    int64_t result;
+
+    if (tree == NULL || input == NULL) {
+        free(tree);
+        free(input);
+        return LIBMPQ_ERROR_MALLOC;
+    }
+    memset(tree, 0, sizeof(*tree));
+    input->reader = reader;
+    input->reader_context = context;
+    input->in_buf = &input->input_byte;
+    input->in_end = input->in_buf;
+    for (i = 0; i < sizeof(prefix); i++) {
+        if (!huffman_fetch(input)) {
+            int32_t status =
+                input->callback_error < 0 ? input->callback_error : LIBMPQ_ERROR_FORMAT;
+            free(input);
+            free(tree);
+            return status;
+        }
+        prefix[i] = *input->in_buf++;
+    }
+    input->bit_buf = (uint32_t)prefix[0] | (uint32_t)prefix[1] << 8 | (uint32_t)prefix[2] << 16 |
+                     (uint32_t)prefix[3] << 24;
+    input->bits = 32;
+    libmpq__huffman_tree_init(tree, LIBMPQ_HUFF_DECOMPRESS);
+    result = huffman_decode_core(tree, input, NULL, capacity, writer, context);
+    if (input->callback_error < 0)
+        result = input->callback_error;
+    if (result >= 0) {
+        uint64_t logical = input->consumed - input->bits / 8u;
+        *consumed = logical < sizeof(prefix) ? sizeof(prefix) : logical;
+        *produced = (uint64_t)result;
+    }
+    free(input);
+    free(tree);
+    return result < 0 ? (int32_t)result : 0;
 }
 
 /*

@@ -338,6 +338,7 @@ libmpq__compression_decompress_pkzip(
 
     /* The PKWARE decoder uses caller-provided scratch memory as its full state. */
     memset(work_buf, 0, sizeof(*work_buf));
+    memset(&info, 0, sizeof(info));
 
     /* Callback state tracks input and output positions for the decoder. */
     info.in_buf = in_buf;
@@ -346,6 +347,7 @@ libmpq__compression_decompress_pkzip(
     info.out_buf = out_buf;
     info.out_pos = 0;
     info.max_out = out_size;
+    info.max_output = out_size;
 
     status = libmpq__pkzip_decompress((uint8_t *)work_buf, &info);
     if (status != LIBMPQ_PKZIP_CMP_NO_ERROR) {
@@ -601,6 +603,8 @@ typedef struct
     size_t output_chunk;
     size_t input_position;
     size_t input_length;
+    size_t pending;
+    int32_t excess_error;
     uint8_t input[4096];
     uint8_t output[4096];
 } compression_incremental_s;
@@ -692,6 +696,120 @@ incremental_emit(compression_incremental_s *state, size_t size, int32_t excess_e
         return status < 0 ? status : LIBMPQ_ERROR_WRITE;
     state->produced += size;
     return 0;
+}
+
+/* Supply codec callbacks from the bounded input buffer. */
+static int32_t
+incremental_pull(void *context, uint8_t *buffer, size_t capacity, size_t *transferred)
+{
+    compression_incremental_s *state = context;
+    size_t available;
+    int32_t status;
+
+    *transferred = 0;
+    if (capacity == 0)
+        return 0;
+    status = incremental_fill(state);
+    if (status < 0)
+        return status;
+    available = state->input_length - state->input_position;
+    if (available > capacity)
+        available = capacity;
+    memcpy(buffer, state->input + state->input_position, available);
+    state->input_position += available;
+    state->consumed += available;
+    *transferred = available;
+    return 0;
+}
+
+/* Buffer small codec emissions without exceeding the caller's capacity. */
+static int32_t
+incremental_push(void *context, const uint8_t *buffer, size_t size)
+{
+    compression_incremental_s *state = context;
+
+    if (size > state->output_capacity - state->produced - state->pending)
+        return state->excess_error;
+    while (size != 0) {
+        size_t available = state->output_chunk - state->pending;
+        size_t copied = size < available ? size : available;
+        int32_t status;
+
+        memcpy(state->output + state->pending, buffer, copied);
+        state->pending += copied;
+        buffer += copied;
+        size -= copied;
+        if (state->pending != state->output_chunk)
+            continue;
+        status = incremental_emit(state, state->pending, state->excess_error);
+        if (status < 0)
+            return status;
+        state->pending = 0;
+    }
+    return 0;
+}
+
+/* Drive the existing PKWARE decoder through its bounded callback state. */
+static int32_t
+incremental_pkware(compression_incremental_s *state)
+{
+    pkzip_cmp_s *work = malloc(sizeof(*work));
+    uint64_t consumed = 0;
+    uint64_t produced = 0;
+    int32_t status;
+
+    if (work == NULL)
+        return LIBMPQ_ERROR_MALLOC;
+    state->excess_error = LIBMPQ_ERROR_UNPACK;
+    status = libmpq__pkzip_decompress_stream(
+        (uint8_t *)work, incremental_pull, incremental_push, state, state->output_capacity,
+        &consumed, &produced
+    );
+    if (status == 0)
+        state->consumed = consumed;
+    free(work);
+    return status;
+}
+
+/* Decode adaptive Huffman symbols with the existing tree and bit reader. */
+static int32_t
+incremental_huffman(compression_incremental_s *state)
+{
+    uint64_t consumed = 0;
+    uint64_t produced = 0;
+    int32_t status;
+
+    state->excess_error = LIBMPQ_ERROR_UNPACK;
+    status = libmpq__huffman_decode_stream(
+        incremental_pull, incremental_push, state, state->output_capacity, &consumed, &produced
+    );
+    if (status == 0)
+        state->consumed = consumed;
+    return status;
+}
+
+/* Expand framed zero runs while retaining only one token at a time. */
+static int32_t
+incremental_sparse(compression_incremental_s *state)
+{
+    uint64_t produced = 0;
+    state->excess_error = LIBMPQ_ERROR_UNPACK;
+    return libmpq__sparse_decompress_stream(
+        incremental_pull, incremental_push, state, state->input_size, state->output_capacity,
+        &produced
+    );
+}
+
+/* Decode mono or stereo ADPCM samples with bounded predictor state. */
+static int32_t
+incremental_wave(compression_incremental_s *state, int32_t channels)
+{
+    uint64_t produced = 0;
+    state->excess_error = LIBMPQ_ERROR_UNPACK;
+    return libmpq__wave_decompress_stream(
+        incremental_pull, incremental_push, state, state->input_size, state->output_capacity,
+        channels, &produced
+    );
 }
 
 /* Use the framed library decoder while keeping input and output bounded. */
@@ -890,7 +1008,9 @@ libmpq__compression_decode_incremental(
         output_chunk == 0 || output_chunk > sizeof(state.output) ||
         version > LIBMPQ_ARCHIVE_VERSION_4 ||
         (method != LIBMPQ_COMPRESSION_ZLIB && method != LIBMPQ_COMPRESSION_BZIP2 &&
-         method != LIBMPQ_COMPRESSION_LZMA_METHOD) ||
+         method != LIBMPQ_COMPRESSION_PKZIP && method != LIBMPQ_COMPRESSION_HUFFMAN &&
+         method != LIBMPQ_COMPRESSION_SPARSE && method != LIBMPQ_COMPRESSION_WAVE_MONO &&
+         method != LIBMPQ_COMPRESSION_WAVE_STEREO && method != LIBMPQ_COMPRESSION_LZMA_METHOD) ||
         (method == LIBMPQ_COMPRESSION_LZMA_METHOD && version < LIBMPQ_ARCHIVE_VERSION_2))
         return LIBMPQ_ERROR_UNPACK;
     memset(&state, 0, sizeof(state));
@@ -905,8 +1025,20 @@ libmpq__compression_decode_incremental(
         status = incremental_zlib(&state);
     else if (method == LIBMPQ_COMPRESSION_BZIP2)
         status = incremental_bzip2(&state);
+    else if (method == LIBMPQ_COMPRESSION_PKZIP)
+        status = incremental_pkware(&state);
+    else if (method == LIBMPQ_COMPRESSION_HUFFMAN)
+        status = incremental_huffman(&state);
+    else if (method == LIBMPQ_COMPRESSION_SPARSE)
+        status = incremental_sparse(&state);
+    else if (method == LIBMPQ_COMPRESSION_WAVE_MONO)
+        status = incremental_wave(&state, 1);
+    else if (method == LIBMPQ_COMPRESSION_WAVE_STEREO)
+        status = incremental_wave(&state, 2);
     else
         status = incremental_lzma(&state);
+    if (status == 0 && state.pending != 0)
+        status = incremental_emit(&state, state.pending, state.excess_error);
     if (status == 0 &&
         ((exact_input || method == LIBMPQ_COMPRESSION_LZMA_METHOD) && state.consumed != input_size))
         status = LIBMPQ_ERROR_UNPACK;

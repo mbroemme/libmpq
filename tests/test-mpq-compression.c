@@ -20,7 +20,10 @@
 /* Exercise raw, zlib, bzip2, and invalid compression paths. */
 #include "mpq-block.h"
 #include "mpq-compression.h"
+#include "mpq-huffman.h"
 #include "mpq-pkware.h"
+#include "mpq-sparse.h"
+#include "mpq-wave.h"
 #include "test-mpq-helper.h"
 
 #include <bzlib.h>
@@ -269,6 +272,359 @@ test_incremental_framed(uint32_t method, size_t plain_size)
     free(packed);
     free(complete);
     free(decoded);
+    return 0;
+}
+
+/* Compare callback decoding with the existing native buffer decoders. */
+static int
+test_incremental_native_case(
+    uint32_t method, const uint8_t *packed, size_t packed_size, size_t capacity
+)
+{
+    static const size_t chunks[] = { 1, 3, 4096 };
+    incremental_test_s test = { 0 };
+    uint8_t *expected = malloc(capacity + 2);
+    uint8_t *decoded = malloc(capacity + 2);
+    int64_t result;
+    uint64_t consumed = 1;
+    uint64_t produced = 1;
+    size_t i;
+
+    TEST_CHECK(expected != NULL && decoded != NULL);
+    if (method == LIBMPQ_COMPRESSION_PKZIP)
+        result = libmpq__compression_decompress_pkzip(
+            (uint8_t *)packed, (uint32_t)packed_size, expected + 1, (uint32_t)capacity
+        );
+    else if (method == LIBMPQ_COMPRESSION_HUFFMAN)
+        result = libmpq__compression_decompress_huffman(
+            (uint8_t *)packed, (uint32_t)packed_size, expected + 1, (uint32_t)capacity
+        );
+    else if (method == LIBMPQ_COMPRESSION_SPARSE)
+        result = libmpq__compression_decompress_sparse(
+            (uint8_t *)packed, (uint32_t)packed_size, expected + 1, (uint32_t)capacity
+        );
+    else if (method == LIBMPQ_COMPRESSION_WAVE_MONO)
+        result = libmpq__compression_decompress_wave_mono(
+            (uint8_t *)packed, (uint32_t)packed_size, expected + 1, (uint32_t)capacity
+        );
+    else
+        result = libmpq__compression_decompress_wave_stereo(
+            (uint8_t *)packed, (uint32_t)packed_size, expected + 1, (uint32_t)capacity
+        );
+    TEST_CHECK(result > 0 && (uint64_t)result <= capacity);
+    test.input = packed;
+    test.input_size = packed_size;
+    test.output = decoded + 1;
+    test.output_capacity = capacity;
+    for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+        int32_t status;
+        memset(decoded, 0xa5, capacity + 2);
+        test.input_chunk = chunks[i];
+        status = incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result, chunks[i], 0, 1, &consumed, &produced
+        );
+        TEST_CHECK(status == 0 && produced == (uint64_t)result);
+        TEST_CHECK(consumed <= packed_size && test.output_position == (size_t)result);
+        TEST_CHECK(test.max_input_request <= 4096 && test.max_output_chunk <= chunks[i]);
+        TEST_CHECK(memcmp(decoded + 1, expected + 1, (size_t)result) == 0);
+        TEST_CHECK(decoded[0] == 0xa5 && decoded[capacity + 1] == 0xa5);
+    }
+    test.input_chunk = 1;
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result, 7, 1, 1, &consumed, &produced
+        ) == 0
+    );
+    TEST_CHECK(consumed == packed_size && produced == (uint64_t)result);
+    if (method == LIBMPQ_COMPRESSION_HUFFMAN) {
+        uint8_t *trailing = malloc(packed_size + 1);
+        TEST_CHECK(trailing != NULL);
+        memcpy(trailing, packed, packed_size);
+        trailing[packed_size] = 0x82;
+        test.input = trailing;
+        test.input_size = packed_size + 1;
+        TEST_CHECK(
+            incremental_test_decode(
+                &test, method, packed_size + 1, (uint64_t)result, 7, 1, 1, &consumed, &produced
+            ) == LIBMPQ_ERROR_UNPACK
+        );
+        TEST_CHECK(consumed == 0 && produced == 0);
+        test.input = packed;
+        test.input_size = packed_size;
+        free(trailing);
+    }
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result + 1, 7, 0, 0, &consumed, &produced
+        ) == 0
+    );
+    TEST_CHECK(produced == (uint64_t)result);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, UINT64_MAX, 7, 0, 0, &consumed, &produced
+        ) == 0
+    );
+    TEST_CHECK(produced == (uint64_t)result);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result + 1, 7, 0, 1, &consumed, &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result - 1, 7, 0, 0, &consumed, &produced
+        ) < 0
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    test.fail_after = 1;
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result, 7, 0, 1, &consumed, &produced
+        ) == LIBMPQ_ERROR_READ
+    );
+    test.fail_after = 0;
+    test.zero_after = 1;
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result, 7, 0, 1, &consumed, &produced
+        ) == LIBMPQ_ERROR_READ
+    );
+    test.zero_after = 0;
+    test.invalid_count = 1;
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result, 7, 0, 1, &consumed, &produced
+        ) == LIBMPQ_ERROR_READ
+    );
+    test.invalid_count = 0;
+    test.fail_output = 1;
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size, (uint64_t)result, 7, 0, 1, &consumed, &produced
+        ) == LIBMPQ_ERROR_WRITE
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    test.fail_output = 0;
+    TEST_CHECK(
+        incremental_test_decode(&test, method, 0, (uint64_t)result, 7, 0, 1, &consumed, &produced) <
+        0
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, method, packed_size / 2, (uint64_t)result, 7, 0, 1, &consumed, &produced
+        ) < 0
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    TEST_CHECK(
+        incremental_test_decode(&test, method, 1, (uint64_t)result, 7, 0, 1, &consumed, &produced) <
+        0
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    TEST_CHECK(decoded[0] == 0xa5 && decoded[capacity + 1] == 0xa5);
+    free(expected);
+    free(decoded);
+    return 0;
+}
+
+/* Exercise each native decoder with a packed stream spanning several reads. */
+static int
+test_incremental_native(void)
+{
+    static const uint8_t short_huffman[] = { 0x00, 0x98, 0x12, 0xe8, 0x3f, 0x4c };
+    uint8_t long_match[] = { 0x00, 0x06, 0xb4, 0x02, 0xf8, 0x07, 0x02, 0xf8, 0x07, 0x02, 0xf8,
+                             0x07, 0x02, 0xf8, 0x07, 0x02, 0xf8, 0x07, 0x02, 0xf8, 0x07, 0x02,
+                             0xf8, 0x07, 0x02, 0xb4, 0x07, 0x02, 0xfc, 0x07, 0x02, 0xfe, 0x01 };
+    uint8_t input[16384];
+    uint8_t packed[32768];
+    struct huffman_tree_s *tree;
+    struct huffman_output_stream_s stream;
+    uint8_t *allocated = NULL;
+    uint32_t allocated_size = 0;
+    uint32_t random_state = 0x12345678u;
+    int64_t size;
+    size_t i;
+
+    for (i = 0; i < sizeof(input); i++) {
+        random_state ^= random_state << 13;
+        random_state ^= random_state >> 17;
+        random_state ^= random_state << 5;
+        input[i] = (uint8_t)(random_state >> 16);
+    }
+    TEST_CHECK(libmpq__pkzip_compress(input, 8192, &allocated, &allocated_size) == 0);
+    TEST_CHECK(allocated_size > 4096);
+    TEST_CHECK(
+        test_incremental_native_case(LIBMPQ_COMPRESSION_PKZIP, allocated, allocated_size, 8192) == 0
+    );
+    free(allocated);
+    for (i = 0; i < 2; i++) {
+        uint8_t output[4615];
+        incremental_test_s test = { 0 };
+        uint64_t consumed = 0;
+        uint64_t produced = 0;
+        size_t expected = 4613 - i;
+        long_match[28] = i == 0 ? 0xfc : 0xfa;
+        memset(output, 0xa5, sizeof(output));
+        test.input = long_match;
+        test.input_size = sizeof(long_match);
+        test.input_chunk = 1;
+        test.output = output + 1;
+        test.output_capacity = expected;
+        TEST_CHECK(
+            incremental_test_decode(
+                &test, LIBMPQ_COMPRESSION_PKZIP, sizeof(long_match), expected, 1, 0, 1, &consumed,
+                &produced
+            ) == 0
+        );
+        TEST_CHECK(produced == expected && test.output_position == expected);
+        for (size_t j = 1; j <= expected; j++)
+            TEST_CHECK(output[j] == 'Z');
+        TEST_CHECK(output[0] == 0xa5 && output[expected + 1] == 0xa5);
+    }
+
+    tree = calloc(1, sizeof(*tree));
+    TEST_CHECK(tree != NULL);
+    stream.out_buf = packed;
+    stream.capacity = sizeof(packed);
+    size = libmpq__huffman_encode(tree, &stream, input, 8192);
+    free(tree);
+    TEST_CHECK(size > 4096);
+    TEST_CHECK(
+        test_incremental_native_case(LIBMPQ_COMPRESSION_HUFFMAN, packed, (size_t)size, 8192) == 0
+    );
+    TEST_CHECK(
+        test_incremental_native_case(
+            LIBMPQ_COMPRESSION_HUFFMAN, short_huffman, sizeof(short_huffman), 16
+        ) == 0
+    );
+    {
+        uint8_t output = 0xa5;
+        uint64_t consumed = 1;
+        uint64_t produced = 1;
+        incremental_test_s test = { 0 };
+        test.input = short_huffman;
+        test.input_size = sizeof(short_huffman);
+        test.input_chunk = 1;
+        test.output = &output;
+        TEST_CHECK(
+            incremental_test_decode(
+                &test, LIBMPQ_COMPRESSION_HUFFMAN, sizeof(short_huffman), 0, 1, 0, 0, &consumed,
+                &produced
+            ) == LIBMPQ_ERROR_UNPACK
+        );
+        TEST_CHECK(consumed == 0 && produced == 0 && output == 0xa5);
+    }
+
+    size = libmpq__sparse_compress(input, 8192, packed, sizeof(packed));
+    TEST_CHECK(size > 4096);
+    TEST_CHECK(
+        test_incremental_native_case(LIBMPQ_COMPRESSION_SPARSE, packed, (size_t)size, 8192) == 0
+    );
+
+    TEST_CHECK(libmpq__wave_compress(input, sizeof(input), &allocated, &allocated_size, 1) == 0);
+    TEST_CHECK(allocated_size > 4096);
+    TEST_CHECK(
+        test_incremental_native_case(
+            LIBMPQ_COMPRESSION_WAVE_MONO, allocated, allocated_size, sizeof(input)
+        ) == 0
+    );
+    free(allocated);
+    TEST_CHECK(libmpq__wave_compress(input, sizeof(input), &allocated, &allocated_size, 2) == 0);
+    TEST_CHECK(
+        test_incremental_native_case(
+            LIBMPQ_COMPRESSION_WAVE_STEREO, allocated, allocated_size, sizeof(input)
+        ) == 0
+    );
+    free(allocated);
+    return 0;
+}
+
+/* A zero-capacity stream still needs a complete Huffman end symbol. */
+static int
+test_incremental_huffman_empty(void)
+{
+    static const uint8_t empty[] = { 0x00, 0x04, 0x00, 0x00 };
+    static const uint8_t missing_end[] = { 0x00, 0x00, 0x00, 0x00 };
+    static const uint8_t invalid_type[] = { 0xff, 0x04, 0x00, 0x00 };
+    static const uint8_t with_output[] = { 0x00, 0x98, 0x12, 0xe8, 0x3f, 0x4c };
+    uint8_t padded[sizeof(empty) + 1];
+    uint8_t guarded[3] = { 0xa5, 0xa5, 0xa5 };
+    incremental_test_s test = { 0 };
+    uint64_t consumed;
+    uint64_t produced;
+    int exact_input;
+    int exact_output;
+
+    test.input = empty;
+    test.input_size = sizeof(empty);
+    test.input_chunk = 1;
+    test.output = guarded + 1;
+    test.output_capacity = 0;
+    for (exact_input = 0; exact_input <= 1; exact_input++) {
+        for (exact_output = 0; exact_output <= 1; exact_output++) {
+            consumed = produced = 1;
+            TEST_CHECK(
+                incremental_test_decode(
+                    &test, LIBMPQ_COMPRESSION_HUFFMAN, sizeof(empty), 0, 1, exact_input,
+                    exact_output, &consumed, &produced
+                ) == 0
+            );
+            TEST_CHECK(consumed == sizeof(empty) && produced == 0);
+            TEST_CHECK(test.output_position == 0 && guarded[1] == 0xa5);
+        }
+    }
+    memcpy(padded, empty, sizeof(empty));
+    padded[sizeof(empty)] = 0x82;
+    test.input = padded;
+    test.input_size = sizeof(padded);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, LIBMPQ_COMPRESSION_HUFFMAN, sizeof(padded), 0, 1, 0, 1, &consumed, &produced
+        ) == 0
+    );
+    TEST_CHECK(consumed == sizeof(empty) && produced == 0);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, LIBMPQ_COMPRESSION_HUFFMAN, sizeof(padded), 0, 1, 1, 1, &consumed, &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+
+    test.input = missing_end;
+    test.input_size = sizeof(missing_end);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, LIBMPQ_COMPRESSION_HUFFMAN, sizeof(missing_end), 0, 1, 0, 0, &consumed, &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    test.input = invalid_type;
+    test.input_size = sizeof(invalid_type);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, LIBMPQ_COMPRESSION_HUFFMAN, sizeof(invalid_type), 0, 1, 0, 0, &consumed,
+            &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    test.input = with_output;
+    test.input_size = sizeof(with_output);
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, LIBMPQ_COMPRESSION_HUFFMAN, sizeof(with_output), 0, 1, 0, 0, &consumed, &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    test.input = empty;
+    test.input_size = 0;
+    TEST_CHECK(
+        incremental_test_decode(
+            &test, LIBMPQ_COMPRESSION_HUFFMAN, 0, 0, 1, 0, 0, &consumed, &produced
+        ) < 0
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
+    TEST_CHECK(guarded[0] == 0xa5 && guarded[1] == 0xa5 && guarded[2] == 0xa5);
     return 0;
 }
 
@@ -918,6 +1274,8 @@ main(void)
     TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_BZIP2, 31) == 0);
     TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_BZIP2, 65536) == 0);
     TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_BZIP2, 16384) == 0);
+    TEST_CHECK(test_incremental_native() == 0);
+    TEST_CHECK(test_incremental_huffman_empty() == 0);
     TEST_CHECK(test_pkware_output_capacity() == 0);
     TEST_CHECK(test_policies() == 0);
     TEST_CHECK(test_modern_sector_semantics() == 0);

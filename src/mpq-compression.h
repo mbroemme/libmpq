@@ -52,12 +52,14 @@ typedef int32_t (*libmpq_compression_write_fn)(void *context, const uint8_t *buf
  * Decode one framed codec payload after its MPQ method selector. The reader
  * must provide at most input_size bytes. Output is delivered in bounded
  * chunks no larger than output_chunk after checking output_capacity. The
- * chunk size must be from 1 through 4096. Exact input rejects trailing
- * bytes for zlib and bzip2; LZMA always requires complete input and exact
- * output regardless of those flags. The reported input count is logically
- * consumed bytes; the reader may have fetched farther and cannot be rewound
- * through this interface. Exact output requires output_capacity bytes for
- * zlib and bzip2. On failure, both counts are zero
+ * chunk size must be from 1 through 4096. Exact input requires the reported
+ * consumed count to match input_size. PKWARE bit refill can consume padding
+ * after its end marker, so this check does not establish a strict trailing
+ * byte policy for PKWARE. SPARSE and ADPCM consume all declared input on
+ * success. LZMA always requires complete input and exact output regardless
+ * of the flags. The reader may have fetched beyond the consumed position and
+ * cannot be rewound through this interface. Exact output requires
+ * output_capacity bytes for each supported codec. On failure, both counts are zero
  * and the caller must discard any chunks already delivered to its writer.
  * The caller owns both contexts and must keep them alive until return.
  */

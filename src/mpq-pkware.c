@@ -148,6 +148,7 @@ skip_bit(pkzip_cmp_s *mpq_pkzip, uint32_t bits)
     }
 
     mpq_pkzip->bit_buf |= (mpq_pkzip->in_buf[mpq_pkzip->in_pos++] << 8);
+    ((pkzip_data_s *)mpq_pkzip->param)->input_consumed++;
     mpq_pkzip->bit_buf >>= (bits - mpq_pkzip->extra_bits);
     mpq_pkzip->extra_bits = (mpq_pkzip->extra_bits - bits) + 8;
 
@@ -382,6 +383,26 @@ data_read_input(char *buf, uint32_t *size, void *param)
     uint32_t max_avail;
     uint32_t to_read = *size;
 
+    if (info->callback_error < 0)
+        return 0;
+    if (info->reader != NULL) {
+        uint32_t total = 0;
+        while (total < to_read) {
+            size_t transferred = 0;
+            int32_t status =
+                info->reader(info->context, (uint8_t *)buf + total, to_read - total, &transferred);
+            if (status != 0 || transferred > to_read - total) {
+                info->callback_error = status < 0 ? status : LIBMPQ_ERROR_READ;
+                return total;
+            }
+            if (transferred == 0)
+                break;
+            total += (uint32_t)transferred;
+        }
+        info->input_delivered += total;
+        return total;
+    }
+
     if (info->in_pos > info->in_bytes)
         return 0;
     max_avail = info->in_bytes - info->in_pos;
@@ -409,6 +430,24 @@ data_write_output(char *buf, uint32_t *size, void *param)
     uint32_t max_write;
     uint32_t to_write = *size;
 
+    if (info->callback_error < 0 || to_write == 0)
+        return;
+    if (info->writer != NULL) {
+        int32_t status;
+
+        if (to_write > info->max_output - info->total_out) {
+            info->callback_error = LIBMPQ_ERROR_UNPACK;
+            return;
+        }
+        status = info->writer(info->context, (const uint8_t *)buf, to_write);
+        if (status != 0) {
+            info->callback_error = status < 0 ? status : LIBMPQ_ERROR_WRITE;
+            return;
+        }
+        info->total_out += to_write;
+        return;
+    }
+
     if (info->out_pos > info->max_out)
         return;
     max_write = info->max_out - info->out_pos;
@@ -418,6 +457,7 @@ data_write_output(char *buf, uint32_t *size, void *param)
 
     memcpy(info->out_buf + info->out_pos, buf, to_write);
     info->out_pos += to_write;
+    info->total_out += to_write;
 }
 
 /*
@@ -438,10 +478,11 @@ expand(pkzip_cmp_s *mpq_pkzip)
 
     while ((result = one_byte = decode_literal(mpq_pkzip)) < 0x305) {
         uint32_t token_bytes = one_byte >= 0x100 ? one_byte - 0xFE : 1;
-        uint64_t produced = (uint64_t)info->out_pos + mpq_pkzip->out_pos - 0x1000;
+        uint32_t pending = mpq_pkzip->out_pos - 0x1000;
 
         /* Count buffered bytes before accepting the next decoded token. */
-        if (produced + token_bytes > info->max_out)
+        if (pending > info->max_output - info->total_out ||
+            token_bytes > info->max_output - info->total_out - pending)
             return 0x306;
 
         /* Values above 0x100 are LZ matches; lower values are literal bytes. */
@@ -464,6 +505,8 @@ expand(pkzip_cmp_s *mpq_pkzip)
                 mpq_pkzip->write_buf(
                     (char *)&mpq_pkzip->out_buf[0x1000], &copy_bytes, mpq_pkzip->param
                 );
+                if (info->callback_error < 0)
+                    return 0x306;
                 memmove(
                     mpq_pkzip->out_buf, &mpq_pkzip->out_buf[mpq_pkzip->out_pos - 0x1000], 0x1000
                 );
@@ -488,6 +531,8 @@ expand(pkzip_cmp_s *mpq_pkzip)
             mpq_pkzip->write_buf(
                 (char *)&mpq_pkzip->out_buf[0x1000], &copy_bytes, mpq_pkzip->param
             );
+            if (info->callback_error < 0)
+                return 0x306;
 
             memmove(mpq_pkzip->out_buf, &mpq_pkzip->out_buf[0x1000], mpq_pkzip->out_pos - 0x1000);
             mpq_pkzip->out_pos -= 0x1000;
@@ -496,6 +541,8 @@ expand(pkzip_cmp_s *mpq_pkzip)
 
     copy_bytes = mpq_pkzip->out_pos - 0x1000;
     mpq_pkzip->write_buf((char *)&mpq_pkzip->out_buf[0x1000], &copy_bytes, mpq_pkzip->param);
+    if (info->callback_error < 0)
+        return 0x306;
 
     return result;
 }
@@ -657,6 +704,10 @@ libmpq__pkzip_decompress(uint8_t *work_buf, void *param)
 
     /* Caller-provided work buffer interpreted as PKWARE decoder state. */
     pkzip_cmp_s *mpq_pkzip = (pkzip_cmp_s *)work_buf;
+    pkzip_data_s *info = (pkzip_data_s *)param;
+
+    if (info->reader == NULL && info->writer == NULL && info->max_output == 0)
+        info->max_output = info->max_out;
 
     memset(mpq_pkzip, 0, sizeof(pkzip_cmp_s));
 
@@ -680,6 +731,7 @@ libmpq__pkzip_decompress(uint8_t *work_buf, void *param)
     mpq_pkzip->bit_buf = mpq_pkzip->in_buf[2];
     mpq_pkzip->extra_bits = 0;
     mpq_pkzip->in_pos = 3;
+    info->input_consumed = 3;
 
     if (4 > mpq_pkzip->dsize_bits || mpq_pkzip->dsize_bits > 6) {
         return LIBMPQ_PKZIP_CMP_INV_DICTSIZE;
@@ -711,4 +763,31 @@ libmpq__pkzip_decompress(uint8_t *work_buf, void *param)
     }
 
     return LIBMPQ_PKZIP_CMP_ABORT;
+}
+
+/* Reuse the native decoder with callback-backed packed input and output. */
+int32_t
+libmpq__pkzip_decompress_stream(
+    uint8_t *work_buf, int32_t (*reader)(void *, uint8_t *, size_t, size_t *),
+    int32_t (*writer)(void *, const uint8_t *, size_t), void *context, uint64_t capacity,
+    uint64_t *consumed, uint64_t *produced
+)
+{
+    pkzip_data_s info = { 0 };
+    uint32_t result;
+
+    info.reader = reader;
+    info.writer = writer;
+    info.context = context;
+    info.max_output = capacity;
+    result = libmpq__pkzip_decompress(work_buf, &info);
+    if (info.callback_error < 0)
+        return info.callback_error;
+    if (result != LIBMPQ_PKZIP_CMP_NO_ERROR)
+        return LIBMPQ_ERROR_UNPACK;
+    if (info.input_consumed > info.input_delivered)
+        return LIBMPQ_ERROR_UNPACK;
+    *consumed = info.input_consumed;
+    *produced = info.total_out;
+    return 0;
 }

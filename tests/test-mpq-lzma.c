@@ -256,12 +256,6 @@ test_incremental_lzma_encoded(size_t plain_size)
     TEST_CHECK(consumed == packed_size && produced == plain_size);
     TEST_CHECK(memcmp(output + 1, plain, plain_size) == 0);
     TEST_CHECK(output[0] == 0xa5 && output[plain_size + 1] == 0xa5);
-    TEST_CHECK(
-        lzma_incremental_decode(
-            &test, LIBMPQ_ARCHIVE_VERSION_2, packed_size, UINT64_MAX, 4096, &consumed, &produced
-        ) == LIBMPQ_ERROR_UNPACK
-    );
-    TEST_CHECK(consumed == 0 && produced == 0);
     if (plain_size != 0) {
         memmove(packed + 1, packed, packed_size);
         packed[0] = LIBMPQ_COMPRESSION_LZMA_METHOD;
@@ -280,6 +274,12 @@ test_incremental_lzma_encoded(size_t plain_size)
         );
         memmove(packed, packed + 1, packed_size);
     }
+    TEST_CHECK(
+        lzma_incremental_decode(
+            &test, LIBMPQ_ARCHIVE_VERSION_2, packed_size, UINT64_MAX, 4096, &consumed, &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
     packed[packed_size] = 0xa5;
     test.input_size = packed_size + 1;
     TEST_CHECK(
