@@ -750,6 +750,63 @@ check_view(mpq_patch_view_s *view, const uint8_t *expected, size_t expected_size
     return 0;
 }
 
+/* An unreadable optional name table does not prevent a named replacement. */
+static int
+test_optional_listfile_read(void)
+{
+    static const uint8_t before[] = "before";
+    static const uint8_t after[] = "after";
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096,
+                                             LIBMPQ_ARCHIVE_CREATE_LISTFILE, 0 };
+    mpq_file_options_s storage = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
+    mpq_archive_s *writer = NULL;
+    mpq_archive_s *base = NULL;
+    mpq_archive_s *patch = NULL;
+    mpq_archive_s *result = NULL;
+    uint8_t *stored = NULL;
+    uint8_t *actual = NULL;
+    size_t stored_size = 0;
+    size_t actual_size = 0;
+    uint32_t number;
+    char base_path[512];
+    char patch_path[512];
+
+    TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "optional-base") == 0);
+    TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "optional-patch") == 0);
+    TEST_CHECK(libmpq__archive_create(&writer, base_path, &options) == 0);
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, "overview.txt", before, sizeof(before) - 1, &storage) == 0
+    );
+    TEST_CHECK(libmpq__archive_close(writer) == 0);
+    stored = fixture_bsd0_patch(before, sizeof(before) - 1, after, sizeof(after) - 1, &stored_size);
+    TEST_CHECK(stored != NULL);
+    TEST_CHECK(libmpq__archive_create(&writer, patch_path, &options) == 0);
+    TEST_CHECK(
+        fixture_add_patch(
+            writer, "overview.txt", stored, stored_size, sizeof(after) - 1, &storage
+        ) == 0
+    );
+    TEST_CHECK(libmpq__archive_close(writer) == 0);
+    free(stored);
+    TEST_CHECK(libmpq__archive_open(&base, base_path, 0) == 0);
+    TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+    TEST_CHECK(libmpq__file_number(patch, LIBMPQ_LISTFILE_NAME, &number) == 0);
+    patch->mpq_entry[patch->mpq_map[number].entry_index].packed_size = UINT32_MAX;
+    TEST_CHECK(libmpq__archive_open_patch(&result, base, &patch, NULL, 1) == 0);
+    TEST_CHECK(result != NULL);
+    TEST_CHECK(libmpq__file_number(result, "overview.txt", &number) == 0);
+    TEST_CHECK(test_archive_read(result, number, &actual, &actual_size) == 0);
+    TEST_CHECK(actual_size == sizeof(after) - 1);
+    TEST_CHECK(memcmp(actual, after, actual_size) == 0);
+    free(actual);
+    TEST_CHECK(libmpq__archive_close(result) == 0);
+    TEST_CHECK(libmpq__archive_close(patch) == 0);
+    TEST_CHECK(libmpq__archive_close(base) == 0);
+    TEST_CHECK(remove(patch_path) == 0);
+    TEST_CHECK(remove(base_path) == 0);
+    return 0;
+}
+
 /* Exercise replacement, deletion, ordered chains, and the embedded container. */
 static int
 test_views(void)
@@ -3761,6 +3818,16 @@ test_v3_materialization(
         before[i] = (uint8_t)(i % 31);
         after[i] = (uint8_t)(i % 29);
     }
+    if (flags == (LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS)) {
+        uint32_t value = 1;
+
+        for (size_t i = 0; i < member_size; i++) {
+            value = value * 1664525u + 1013904223u;
+            before[i] = (uint8_t)(value >> 24);
+            value = value * 1664525u + 1013904223u;
+            after[i] = (uint8_t)(value >> 24);
+        }
+    }
     TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "v3-materialize-base") == 0);
     TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "v3-materialize-layer") == 0);
     TEST_CHECK(libmpq__archive_create(&writer, base_path, &options) == 0);
@@ -3826,6 +3893,18 @@ test_v3_materialization(
         libmpq__archive_add_data(writer, physical, first_text, sizeof(first_text) - 1, &plain) == 0
     );
     TEST_CHECK(libmpq__archive_close(writer) == 0);
+    if (flags == (LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS)) {
+        TEST_CHECK(libmpq__archive_open(&archive, patch_path, 0) == 0);
+        TEST_CHECK(libmpq__file_number(archive, name, &number) == 0);
+        TEST_CHECK(
+            (archive->mpq_entry[archive->mpq_map[number].entry_index].flags &
+             LIBMPQ_FILE_FLAG_COMPRESS) != 0
+        );
+        TEST_CHECK(
+            archive->mpq_entry[archive->mpq_map[number].entry_index].packed_size == payload_size
+        );
+        TEST_CHECK(libmpq__archive_close(archive) == 0);
+    }
     if (bet_only)
         TEST_CHECK(strip_v3_classic_tables(patch_path) == 0);
     TEST_CHECK(test_read_path(base.path, &base_image, &base_size) == 0);
@@ -5794,6 +5873,7 @@ main(int argc, char **argv)
             FIXTURE_DIR "/mpq-v1-features-patch.w3x", second_text, sizeof(second_text) - 1
         ) == 0
     );
+    TEST_CHECK(test_optional_listfile_read() == 0);
     TEST_CHECK(test_views() == 0);
     TEST_CHECK(test_mpqe_base_views() == 0);
     TEST_CHECK(test_mpqe_patch_layers() == 0);
@@ -5816,6 +5896,11 @@ main(int argc, char **argv)
     TEST_CHECK(test_patch_cipher_vector() == 0);
     TEST_CHECK(test_v3_committed_patch() == 0);
     TEST_CHECK(test_v3_materialization(0, 0, LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0) == 0);
+    TEST_CHECK(
+        test_v3_materialization(
+            0, 0, LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS, 0, 0, 0
+        ) == 0
+    );
     TEST_CHECK(
         test_v3_materialization(
             0, 1, LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_ENCRYPTED, 0, 0, 0

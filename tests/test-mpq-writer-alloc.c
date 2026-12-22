@@ -36,6 +36,7 @@ static unsigned single_live;
 static unsigned single_calls;
 static int single_fail = -1;
 static int single_tracking;
+static int single_record_ownership = 1;
 static size_t single_veto;
 static size_t single_denied;
 static unsigned single_failures;
@@ -64,7 +65,7 @@ single_allocation_fail(size_t size, const char *file, unsigned line)
 static void *
 single_allocation_record(void *pointer)
 {
-    if (single_tracking && pointer != NULL) {
+    if (single_tracking && single_record_ownership && pointer != NULL) {
         for (unsigned i = 0; i < 128; i++)
             if (single_allocations[i] == NULL) {
                 single_allocations[i] = pointer;
@@ -413,10 +414,79 @@ test_patch_geometry_allocation(void)
     return 0;
 }
 
+/* Malformed patch members must fail before requesting their declared size. */
+static int
+test_patch_member_allocation(void)
+{
+    static const uint8_t expected[] = "Patch layer one\n";
+    static const char *base_paths[] = { FIXTURE_DIR "/mpq-v1-features.mpq",
+                                        FIXTURE_DIR "/mpq-v2-features.mpq" };
+    static const char *patch_paths[] = { FIXTURE_DIR "/mpq-v1-features-patch.mpq",
+                                         FIXTURE_DIR "/mpq-v2-features-patch.mpq" };
+    static const size_t offsets[] = { 589, 1039 };
+    static const uint8_t originals[] = { 0x13, 0x00 };
+    static const uint8_t changes[] = { 0x7d, 0xa1 };
+
+    for (unsigned i = 0; i < 2; i++) {
+        mpq_archive_s *base = NULL;
+        mpq_archive_s *patch = NULL;
+        mpq_archive_s *view = NULL;
+        uint8_t *image = NULL;
+        size_t image_size = 0;
+        char path[512];
+        FILE *file;
+        int32_t status;
+        uint8_t *actual = NULL;
+        size_t actual_size = 0;
+        uint32_t number;
+
+        TEST_CHECK(test_read_path(patch_paths[i], &image, &image_size) == 0);
+        TEST_CHECK(offsets[i] < image_size && image[offsets[i]] == originals[i]);
+        image[offsets[i]] ^= changes[i];
+        TEST_CHECK(test_temp_path(path, sizeof(path), "patch-allocation") == 0);
+        file = fopen(path, "wb");
+        TEST_CHECK(file != NULL);
+        TEST_CHECK(fwrite(image, 1, image_size, file) == image_size);
+        TEST_CHECK(fclose(file) == 0);
+        free(image);
+        TEST_CHECK(libmpq__archive_open(&base, base_paths[i], 0) == 0);
+        TEST_CHECK(libmpq__archive_open(&patch, path, 0) == 0);
+        view = base;
+        single_calls = 0;
+        single_failures = 0;
+        single_denied = 0;
+        single_fail = -1;
+        single_veto = 1048576;
+        single_tracking = 1;
+        single_record_ownership = 0;
+        status = libmpq__archive_open_patch(&view, base, &patch, NULL, 1);
+        single_tracking = 0;
+        single_record_ownership = 1;
+        single_veto = 0;
+        if (i == 0) {
+            TEST_CHECK(status == 0 && view != NULL);
+            TEST_CHECK(libmpq__file_number(view, "overview.txt", &number) == 0);
+            TEST_CHECK(test_archive_read(view, number, &actual, &actual_size) == 0);
+            TEST_CHECK(actual_size == sizeof(expected) - 1);
+            TEST_CHECK(memcmp(actual, expected, actual_size) == 0);
+            free(actual);
+            TEST_CHECK(libmpq__file_number(view, "pkware.txt", &number) == LIBMPQ_ERROR_EXIST);
+            TEST_CHECK(libmpq__archive_close(view) == 0);
+        } else
+            TEST_CHECK(status == LIBMPQ_ERROR_FORMAT && view == NULL);
+        TEST_CHECK(single_denied == 0 && single_failures == 0);
+        TEST_CHECK(libmpq__archive_close(patch) == 0);
+        TEST_CHECK(libmpq__archive_close(base) == 0);
+        TEST_CHECK(remove(path) == 0);
+    }
+    return 0;
+}
+
 /* Run only allocation scenarios; the production writer matrix runs separately. */
 int
 main(void)
 {
+    TEST_CHECK(test_patch_member_allocation() == 0);
     TEST_CHECK(test_patch_geometry_allocation() == 0);
     TEST_CHECK(test_wave_allocation() == 0);
     TEST_CHECK(test_single_allocations() == 0);

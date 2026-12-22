@@ -468,6 +468,15 @@ patch_read_adjusted(
     uint8_t *bytes = NULL;
     int32_t status;
 
+    status = libmpq__reader_validate_file_number(archive, number);
+    if (status != 0)
+        return status;
+    uint32_t index = archive->mpq_map[number].entry_index;
+    status = libmpq__reader_validate_payload_range(
+        archive, index, 0, archive->mpq_entry[index].packed_size
+    );
+    if (status != 0)
+        return status;
     status = libmpq__reader_offsets_acquire_key(archive, number, name, seed);
     if (status != 0)
         return status;
@@ -565,6 +574,9 @@ patch_body_view(
     uint32_t index = archive->mpq_map[number].entry_index;
     mpq_entry_s *block = &archive->mpq_entry[index];
     if (info->length > block->packed_size || info->length > UINT64_MAX - block->offset)
+        return LIBMPQ_ERROR_FORMAT;
+    if ((block->flags & (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE)) == 0 &&
+        info->data_size != block->packed_size - info->length)
         return LIBMPQ_ERROR_FORMAT;
     uint64_t shifted = block->offset + info->length;
     if (shifted > UINT32_MAX && archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_1)
