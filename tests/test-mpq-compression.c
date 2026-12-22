@@ -23,10 +23,254 @@
 #include "mpq-pkware.h"
 #include "test-mpq-helper.h"
 
+#include <bzlib.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
+
+typedef struct
+{
+    const uint8_t *input;
+    size_t input_size;
+    size_t input_position;
+    size_t input_chunk;
+    size_t fail_after;
+    size_t zero_after;
+    int invalid_count;
+    uint8_t *output;
+    size_t output_capacity;
+    size_t output_position;
+    int fail_output;
+    size_t max_input_request;
+    size_t max_output_chunk;
+} incremental_test_s;
+
+static int32_t
+incremental_test_read(void *context, uint8_t *buffer, size_t capacity, size_t *transferred)
+{
+    incremental_test_s *test = context;
+    size_t size = test->input_size - test->input_position;
+    *transferred = 0;
+    if (capacity > test->max_input_request)
+        test->max_input_request = capacity;
+    if (test->fail_after != 0 && test->input_position >= test->fail_after)
+        return LIBMPQ_ERROR_READ;
+    if (test->zero_after != 0 && test->input_position >= test->zero_after)
+        return 0;
+    if (test->invalid_count) {
+        *transferred = capacity + 1;
+        return 0;
+    }
+    if (size > capacity)
+        size = capacity;
+    if (size > test->input_chunk)
+        size = test->input_chunk;
+    memcpy(buffer, test->input + test->input_position, size);
+    test->input_position += size;
+    *transferred = size;
+    return 0;
+}
+
+static int32_t
+incremental_test_write(void *context, const uint8_t *buffer, size_t size)
+{
+    incremental_test_s *test = context;
+    if (size > test->max_output_chunk)
+        test->max_output_chunk = size;
+    if (test->fail_output)
+        return LIBMPQ_ERROR_WRITE;
+    if (size > test->output_capacity - test->output_position)
+        return LIBMPQ_ERROR_SIZE;
+    memcpy(test->output + test->output_position, buffer, size);
+    test->output_position += size;
+    return 0;
+}
+
+static int32_t
+incremental_test_decode(
+    incremental_test_s *test, uint32_t method, uint64_t input_size, uint64_t output_capacity,
+    size_t output_chunk, int exact_input, int exact_output, uint64_t *consumed, uint64_t *produced
+)
+{
+    test->input_position = 0;
+    test->output_position = 0;
+    test->max_input_request = 0;
+    test->max_output_chunk = 0;
+    return libmpq__compression_decode_incremental(
+        method, LIBMPQ_ARCHIVE_VERSION_2, input_size, output_capacity, output_chunk, exact_input,
+        exact_output, incremental_test_read, test, incremental_test_write, test, consumed, produced
+    );
+}
+
+/* Compare chunked framed codecs with their complete-buffer decoders. */
+static int
+test_incremental_framed(uint32_t method, size_t plain_size)
+{
+    static const size_t chunks[] = { 1, 3, 4096 };
+    incremental_test_s test = { 0 };
+    uint8_t *plain = malloc(plain_size + 1);
+    uint8_t *packed = malloc(plain_size + 2048);
+    uint8_t *complete = malloc(plain_size + 2);
+    uint8_t *decoded = malloc(plain_size + 2);
+    unsigned int bzip_size = (unsigned int)(plain_size + 2048);
+    unsigned long zlib_size = plain_size + 2048;
+    size_t packed_size;
+    uint64_t consumed;
+    uint64_t produced;
+    int32_t status;
+    size_t i;
+    uint32_t random_state = 0x12345678U;
+
+    TEST_CHECK(plain != NULL && packed != NULL && complete != NULL && decoded != NULL);
+    for (i = 0; i < plain_size; i++) {
+        random_state ^= random_state << 13;
+        random_state ^= random_state >> 17;
+        random_state ^= random_state << 5;
+        plain[i] = plain_size == 16384 ? (uint8_t)(random_state >> 16) : (uint8_t)(i % 31);
+    }
+    if (method == LIBMPQ_COMPRESSION_ZLIB) {
+        TEST_CHECK(compress2(packed, &zlib_size, plain, plain_size, Z_BEST_COMPRESSION) == Z_OK);
+        packed_size = zlib_size;
+        if (plain_size != 0)
+            TEST_CHECK(
+                libmpq__compression_decompress_zlib(
+                    packed, (uint32_t)packed_size, complete + 1, (uint32_t)plain_size
+                ) == (int64_t)plain_size
+            );
+    } else {
+        TEST_CHECK(
+            BZ2_bzBuffToBuffCompress(
+                (char *)packed, &bzip_size, (char *)plain, (unsigned int)plain_size, 9, 0, 30
+            ) == BZ_OK
+        );
+        packed_size = bzip_size;
+        if (plain_size != 0)
+            TEST_CHECK(
+                libmpq__compression_decompress_bzip2(
+                    packed, (uint32_t)packed_size, complete + 1, (uint32_t)plain_size
+                ) == (int64_t)plain_size
+            );
+    }
+    if (plain_size != 0)
+        TEST_CHECK(memcmp(complete + 1, plain, plain_size) == 0);
+    if (plain_size == 16384)
+        TEST_CHECK(packed_size > 4096);
+    test.input = packed;
+    test.input_size = packed_size;
+    test.output = decoded + 1;
+    test.output_capacity = plain_size;
+    memset(decoded, 0xa5, plain_size + 2);
+    for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+        test.input_chunk = chunks[i];
+        status = incremental_test_decode(
+            &test, method, packed_size, plain_size, chunks[i], 1, 1, &consumed, &produced
+        );
+        TEST_CHECK(status == 0 && consumed == packed_size && produced == plain_size);
+        TEST_CHECK(test.output_position == plain_size);
+        TEST_CHECK(test.max_input_request <= 4096 && test.max_output_chunk <= chunks[i]);
+        TEST_CHECK(memcmp(decoded + 1, plain, plain_size) == 0);
+        TEST_CHECK(decoded[0] == 0xa5 && decoded[plain_size + 1] == 0xa5);
+    }
+    test.input_chunk = 7;
+    test.output_capacity = plain_size + 1;
+    status = incremental_test_decode(
+        &test, method, packed_size, plain_size, 7, 0, 0, &consumed, &produced
+    );
+    TEST_CHECK(status == 0 && consumed == packed_size && produced == plain_size);
+    if (plain_size != 0) {
+        int64_t complete_result =
+            method == LIBMPQ_COMPRESSION_ZLIB
+                ? libmpq__compression_decompress_zlib(
+                      packed, (uint32_t)packed_size, complete + 1, (uint32_t)plain_size + 1
+                  )
+                : libmpq__compression_decompress_bzip2(
+                      packed, (uint32_t)packed_size, complete + 1, (uint32_t)plain_size + 1
+                  );
+        TEST_CHECK(complete_result == (int64_t)produced);
+        TEST_CHECK(memcmp(complete + 1, decoded + 1, plain_size) == 0);
+    }
+    status = incremental_test_decode(
+        &test, method, packed_size, plain_size + 1, 7, 0, 0, &consumed, &produced
+    );
+    TEST_CHECK(status == 0 && produced == plain_size);
+    status = incremental_test_decode(
+        &test, method, packed_size, plain_size + 1, 7, 0, 1, &consumed, &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_UNPACK && consumed == 0 && produced == 0);
+    status = incremental_test_decode(
+        &test, method, packed_size, UINT64_MAX, 7, 0, 0, &consumed, &produced
+    );
+    TEST_CHECK(status == 0 && produced == plain_size);
+    if (plain_size != 0) {
+        status = incremental_test_decode(
+            &test, method, packed_size, plain_size - 1, 7, 0, 0, &consumed, &produced
+        );
+        TEST_CHECK(
+            status == (method == LIBMPQ_COMPRESSION_BZIP2 ? LIBMPQ_ERROR_SIZE : LIBMPQ_ERROR_UNPACK)
+        );
+        TEST_CHECK(consumed == 0 && produced == 0);
+    }
+    status = incremental_test_decode(
+        &test, method, packed_size - 1, plain_size, 7, 0, 1, &consumed, &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_UNPACK && consumed == 0 && produced == 0);
+    packed[packed_size] = 0xa5;
+    test.input_size = packed_size + 1;
+    status = incremental_test_decode(
+        &test, method, packed_size + 1, plain_size, 7, 1, 1, &consumed, &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_UNPACK);
+    status = incremental_test_decode(
+        &test, method, packed_size + 1, plain_size, 7, 0, 1, &consumed, &produced
+    );
+    TEST_CHECK(status == 0 && consumed == packed_size && produced == plain_size);
+    test.input_chunk = 4096;
+    status = incremental_test_decode(
+        &test, method, packed_size + 1, plain_size, 7, 0, 0, &consumed, &produced
+    );
+    TEST_CHECK(status == 0 && consumed == packed_size && produced == plain_size);
+    TEST_CHECK(test.input_position > consumed);
+    test.input_size = packed_size;
+    packed[0] ^= 0xff;
+    status = incremental_test_decode(
+        &test, method, packed_size, plain_size, 7, 0, 1, &consumed, &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_UNPACK && consumed == 0 && produced == 0);
+    packed[0] ^= 0xff;
+    test.fail_after = 1;
+    test.input_chunk = 1;
+    status = incremental_test_decode(
+        &test, method, packed_size, plain_size, 7, 0, 1, &consumed, &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_READ && consumed == 0 && produced == 0);
+    test.fail_after = 0;
+    test.zero_after = 1;
+    status = incremental_test_decode(
+        &test, method, packed_size, plain_size, 7, 0, 1, &consumed, &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_READ && consumed == 0 && produced == 0);
+    test.zero_after = 0;
+    test.invalid_count = 1;
+    status = incremental_test_decode(
+        &test, method, packed_size, plain_size, 7, 0, 1, &consumed, &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_READ && consumed == 0 && produced == 0);
+    test.invalid_count = 0;
+    test.fail_output = 1;
+    status = incremental_test_decode(
+        &test, method, packed_size, plain_size, 7, 0, 1, &consumed, &produced
+    );
+    if (plain_size != 0)
+        TEST_CHECK(status == LIBMPQ_ERROR_WRITE && consumed == 0 && produced == 0);
+    TEST_CHECK(decoded[0] == 0xa5 && decoded[plain_size + 1] == 0xa5);
+    test.fail_output = 0;
+    free(plain);
+    free(packed);
+    free(complete);
+    free(decoded);
+    return 0;
+}
 
 /* A preset dictionary request is an error, never a decoded byte count. */
 static int
@@ -38,6 +282,22 @@ test_zlib_status_and_capacity(void)
     uint8_t output[sizeof(input) + 2];
     uint8_t packed[128];
     unsigned long packed_size = sizeof(packed) - 1;
+    incremental_test_s incremental = { 0 };
+    uint64_t consumed = 1;
+    uint64_t produced = 1;
+
+    incremental.input = invalid;
+    incremental.input_size = sizeof(invalid);
+    incremental.input_chunk = 2;
+    incremental.output = output + 1;
+    incremental.output_capacity = sizeof(input);
+    TEST_CHECK(
+        incremental_test_decode(
+            &incremental, LIBMPQ_COMPRESSION_ZLIB, sizeof(invalid), sizeof(input), 3, 0, 0,
+            &consumed, &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK(consumed == 0 && produced == 0);
 
     masked[0] = LIBMPQ_COMPRESSION_ZLIB;
     memcpy(masked + 1, invalid, sizeof(invalid));
@@ -650,6 +910,14 @@ main(void)
     TEST_CHECK(test_candidate_bounds() == 0);
     TEST_CHECK(test_block_result_range() == 0);
     TEST_CHECK(test_zlib_status_and_capacity() == 0);
+    TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_ZLIB, 0) == 0);
+    TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_ZLIB, 31) == 0);
+    TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_ZLIB, 65536) == 0);
+    TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_ZLIB, 16384) == 0);
+    TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_BZIP2, 0) == 0);
+    TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_BZIP2, 31) == 0);
+    TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_BZIP2, 65536) == 0);
+    TEST_CHECK(test_incremental_framed(LIBMPQ_COMPRESSION_BZIP2, 16384) == 0);
     TEST_CHECK(test_pkware_output_capacity() == 0);
     TEST_CHECK(test_policies() == 0);
     TEST_CHECK(test_modern_sector_semantics() == 0);

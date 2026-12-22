@@ -40,6 +40,34 @@
 #define LIBMPQ_LZMA_DICTIONARY_SIZE_MAX (64u * 1024u * 1024u)
 #define LIBMPQ_LZMA_DECODER_MEMORY_MAX (65u * 1024u * 1024u)
 
+/* A reader returns zero bytes only at end of its declared packed input. */
+typedef int32_t (*libmpq_compression_read_fn)(
+    void *context, uint8_t *buffer, size_t capacity, size_t *transferred
+);
+
+/* A writer borrows each decoded chunk only for the duration of the call. */
+typedef int32_t (*libmpq_compression_write_fn)(void *context, const uint8_t *buffer, size_t size);
+
+/*
+ * Decode one framed codec payload after its MPQ method selector. The reader
+ * must provide at most input_size bytes. Output is delivered in bounded
+ * chunks no larger than output_chunk after checking output_capacity. The
+ * chunk size must be from 1 through 4096. Exact input rejects trailing
+ * bytes for zlib and bzip2; LZMA always requires complete input and exact
+ * output regardless of those flags. The reported input count is logically
+ * consumed bytes; the reader may have fetched farther and cannot be rewound
+ * through this interface. Exact output requires output_capacity bytes for
+ * zlib and bzip2. On failure, both counts are zero
+ * and the caller must discard any chunks already delivered to its writer.
+ * The caller owns both contexts and must keep them alive until return.
+ */
+int32_t libmpq__compression_decode_incremental(
+    uint32_t method, uint32_t version, uint64_t input_size, uint64_t output_capacity,
+    size_t output_chunk, int exact_input, int exact_output, libmpq_compression_read_fn reader,
+    void *reader_context, libmpq_compression_write_fn writer, void *writer_context,
+    uint64_t *input_consumed, uint64_t *output_size
+);
+
 /*
  * Codec callback signature used by the multi-compression dispatcher. The
  * input and output buffers are owned by the caller; a successful codec

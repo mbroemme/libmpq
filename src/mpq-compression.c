@@ -65,34 +65,44 @@ copy_raw(
     return 0;
 }
 
+/* Apply the same property and memory limits to complete and chunked LZMA. */
+static int32_t
+lzma_prepare(lzma_filter filters[2], const uint8_t header[LIBMPQ_LZMA_HEADER_SIZE])
+{
+    uint64_t memusage;
+    lzma_ret ret;
+
+    if (header[0] != LIBMPQ_LZMA_USE_FILTER)
+        return LIBMPQ_ERROR_UNPACK;
+    ret = lzma_properties_decode(&filters[0], NULL, header + 1, LIBMPQ_LZMA_PROPERTIES_SIZE);
+    if (ret == LZMA_MEM_ERROR)
+        return LIBMPQ_ERROR_MALLOC;
+    if (ret != LZMA_OK)
+        return LIBMPQ_ERROR_UNPACK;
+    if (((lzma_options_lzma *)filters[0].options)->dict_size > LIBMPQ_LZMA_DICTIONARY_SIZE_MAX)
+        return LIBMPQ_ERROR_UNPACK;
+    memusage = lzma_raw_decoder_memusage(filters);
+    if (memusage == UINT64_MAX || memusage > LIBMPQ_LZMA_DECODER_MEMORY_MAX)
+        return LIBMPQ_ERROR_UNPACK;
+    return 0;
+}
+
 /* Decode the MPQ v2+ LZMA framing using the caller-known unpacked sector size. */
 static int64_t
 decompress_lzma(uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size)
 {
     lzma_filter filters[2] = { { LZMA_FILTER_LZMA1, NULL }, { LZMA_VLI_UNKNOWN, NULL } };
     lzma_stream strm = LZMA_STREAM_INIT;
-    uint64_t memusage;
     lzma_ret ret;
     int decoder_initialized = 0;
     int64_t result = LIBMPQ_ERROR_UNPACK;
 
     if (in_buf == NULL || out_buf == NULL || in_size <= LIBMPQ_LZMA_HEADER_SIZE)
         return LIBMPQ_ERROR_UNPACK;
-    if (in_buf[0] != LIBMPQ_LZMA_USE_FILTER)
-        return LIBMPQ_ERROR_UNPACK;
-
-    ret = lzma_properties_decode(&filters[0], NULL, in_buf + 1, LIBMPQ_LZMA_PROPERTIES_SIZE);
-    if (ret == LZMA_MEM_ERROR)
-        return LIBMPQ_ERROR_MALLOC;
-    if (ret != LZMA_OK)
-        return LIBMPQ_ERROR_UNPACK;
-
-    if (((lzma_options_lzma *)filters[0].options)->dict_size > LIBMPQ_LZMA_DICTIONARY_SIZE_MAX)
+    result = lzma_prepare(filters, in_buf);
+    if (result < 0)
         goto cleanup;
-
-    memusage = lzma_raw_decoder_memusage(filters);
-    if (memusage == UINT64_MAX || memusage > LIBMPQ_LZMA_DECODER_MEMORY_MAX)
-        goto cleanup;
+    result = LIBMPQ_ERROR_UNPACK;
 
     ret = lzma_raw_decoder(&strm, filters);
     if (ret == LZMA_MEM_ERROR) {
@@ -574,6 +584,340 @@ libmpq__compression_decompress_bzip2(
 )
 {
     return decompress_bzip2(in_buf, in_size, out_buf, out_size, 0);
+}
+
+/* Fixed storage is independent of the declared decoded length. */
+typedef struct
+{
+    libmpq_compression_read_fn reader;
+    void *reader_context;
+    libmpq_compression_write_fn writer;
+    void *writer_context;
+    uint64_t input_size;
+    uint64_t output_capacity;
+    uint64_t fetched;
+    uint64_t consumed;
+    uint64_t produced;
+    size_t output_chunk;
+    size_t input_position;
+    size_t input_length;
+    uint8_t input[4096];
+    uint8_t output[4096];
+} compression_incremental_s;
+
+/* A zero-byte read before the declared packed end is a source failure. */
+static int32_t
+incremental_fill(compression_incremental_s *state)
+{
+    size_t request;
+    size_t received = 0;
+    int32_t status;
+
+    if (state->input_position < state->input_length || state->fetched == state->input_size)
+        return 0;
+    request = sizeof(state->input);
+    if (state->input_size - state->fetched < request)
+        request = (size_t)(state->input_size - state->fetched);
+    status = state->reader(state->reader_context, state->input, request, &received);
+    if (status != 0)
+        return status < 0 ? status : LIBMPQ_ERROR_READ;
+    if (received == 0 || received > request)
+        return LIBMPQ_ERROR_READ;
+    state->fetched += received;
+    state->input_position = 0;
+    state->input_length = received;
+    return 0;
+}
+
+/* Retain unconsumed prefix bytes when a decoder needs more input. */
+static int32_t
+incremental_extend(compression_incremental_s *state)
+{
+    size_t remaining = state->input_length - state->input_position;
+    size_t request;
+    size_t received = 0;
+    int32_t status;
+
+    if (state->fetched == state->input_size || remaining == sizeof(state->input))
+        return LIBMPQ_ERROR_UNPACK;
+    memmove(state->input, state->input + state->input_position, remaining);
+    state->input_position = 0;
+    state->input_length = remaining;
+    request = sizeof(state->input) - remaining;
+    if (state->input_size - state->fetched < request)
+        request = (size_t)(state->input_size - state->fetched);
+    status = state->reader(state->reader_context, state->input + remaining, request, &received);
+    if (status != 0)
+        return status < 0 ? status : LIBMPQ_ERROR_READ;
+    if (received == 0 || received > request)
+        return LIBMPQ_ERROR_READ;
+    state->fetched += received;
+    state->input_length += received;
+    return 0;
+}
+
+static int32_t
+incremental_header(compression_incremental_s *state, uint8_t *header, size_t size)
+{
+    size_t copied = 0;
+    while (copied < size) {
+        size_t available;
+        int32_t status = incremental_fill(state);
+        if (status < 0)
+            return status;
+        available = state->input_length - state->input_position;
+        if (available == 0)
+            return LIBMPQ_ERROR_UNPACK;
+        if (available > size - copied)
+            available = size - copied;
+        memcpy(header + copied, state->input + state->input_position, available);
+        state->input_position += available;
+        state->consumed += available;
+        copied += available;
+    }
+    return 0;
+}
+
+/* Reject an oversized chunk before handing it to the caller's writer. */
+static int32_t
+incremental_emit(compression_incremental_s *state, size_t size, int32_t excess_error)
+{
+    int32_t status;
+    if (size > state->output_capacity - state->produced)
+        return excess_error;
+    if (size == 0)
+        return 0;
+    status = state->writer(state->writer_context, state->output, size);
+    if (status != 0)
+        return status < 0 ? status : LIBMPQ_ERROR_WRITE;
+    state->produced += size;
+    return 0;
+}
+
+/* Use the framed library decoder while keeping input and output bounded. */
+static int32_t
+incremental_zlib(compression_incremental_s *state)
+{
+    z_stream stream;
+    int result;
+    int32_t status = LIBMPQ_ERROR_UNPACK;
+    memset(&stream, 0, sizeof(stream));
+    result = inflateInit(&stream);
+    if (result != Z_OK)
+        return result == Z_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
+    for (;;) {
+        uInt before_in;
+        size_t used;
+        size_t produced;
+        status = incremental_fill(state);
+        if (status < 0)
+            break;
+        stream.next_in = state->input + state->input_position;
+        stream.avail_in = (uInt)(state->input_length - state->input_position);
+        stream.next_out = state->output;
+        stream.avail_out = (uInt)state->output_chunk;
+        before_in = stream.avail_in;
+        result = inflate(&stream, Z_NO_FLUSH);
+        used = before_in - stream.avail_in;
+        produced = state->output_chunk - stream.avail_out;
+        state->input_position += used;
+        state->consumed += used;
+        status = incremental_emit(state, produced, LIBMPQ_ERROR_UNPACK);
+        if (status < 0)
+            break;
+        if (result == Z_STREAM_END) {
+            status = 0;
+            break;
+        }
+        if (used == 0 && produced == 0 && state->fetched < state->input_size &&
+            (result == Z_OK || result == Z_BUF_ERROR)) {
+            status = incremental_extend(state);
+            if (status == 0)
+                continue;
+            break;
+        }
+        if (result != Z_OK || (used == 0 && produced == 0)) {
+            status = result == Z_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
+            break;
+        }
+    }
+    result = inflateEnd(&stream);
+    if (status == 0 && result != Z_OK)
+        status = result == Z_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
+    return status;
+}
+
+static int32_t
+incremental_bzip2(compression_incremental_s *state)
+{
+    bz_stream stream;
+    int result;
+    int32_t status = LIBMPQ_ERROR_UNPACK;
+    memset(&stream, 0, sizeof(stream));
+    result = BZ2_bzDecompressInit(&stream, 0, 0);
+    if (result != BZ_OK)
+        return result == BZ_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
+    for (;;) {
+        unsigned int before_in;
+        size_t used;
+        size_t produced;
+        status = incremental_fill(state);
+        if (status < 0)
+            break;
+        stream.next_in = (char *)state->input + state->input_position;
+        stream.avail_in = (unsigned int)(state->input_length - state->input_position);
+        stream.next_out = (char *)state->output;
+        stream.avail_out = (unsigned int)state->output_chunk;
+        before_in = stream.avail_in;
+        result = BZ2_bzDecompress(&stream);
+        used = before_in - stream.avail_in;
+        produced = state->output_chunk - stream.avail_out;
+        state->input_position += used;
+        state->consumed += used;
+        status = incremental_emit(state, produced, LIBMPQ_ERROR_SIZE);
+        if (status < 0)
+            break;
+        if (result == BZ_STREAM_END) {
+            status = 0;
+            break;
+        }
+        if (result == BZ_OK && used == 0 && produced == 0 && state->fetched < state->input_size) {
+            status = incremental_extend(state);
+            if (status == 0)
+                continue;
+            break;
+        }
+        if (result != BZ_OK || (used == 0 && produced == 0)) {
+            status = result == BZ_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
+            break;
+        }
+    }
+    result = BZ2_bzDecompressEnd(&stream);
+    if (status == 0 && result != BZ_OK)
+        status = LIBMPQ_ERROR_UNPACK;
+    return status;
+}
+
+static int32_t
+incremental_lzma(compression_incremental_s *state)
+{
+    lzma_filter filters[2] = { { LZMA_FILTER_LZMA1, NULL }, { LZMA_VLI_UNKNOWN, NULL } };
+    lzma_stream stream = LZMA_STREAM_INIT;
+    uint8_t header[LIBMPQ_LZMA_HEADER_SIZE];
+    lzma_ret result;
+    int initialized = 0;
+    int finish_retry = 0;
+    int32_t status;
+
+    status = incremental_header(state, header, sizeof(header));
+    if (status < 0)
+        return status;
+    status = lzma_prepare(filters, header);
+    if (status < 0)
+        goto cleanup;
+    result = lzma_raw_decoder(&stream, filters);
+    if (result != LZMA_OK) {
+        status = result == LZMA_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
+        goto cleanup;
+    }
+    initialized = 1;
+    for (;;) {
+        size_t before_in;
+        size_t used;
+        size_t produced;
+        status = incremental_fill(state);
+        if (status < 0)
+            break;
+        stream.next_in = state->input + state->input_position;
+        stream.avail_in = state->input_length - state->input_position;
+        stream.next_out = state->output;
+        stream.avail_out = state->output_chunk;
+        before_in = stream.avail_in;
+        result = lzma_code(&stream, state->fetched == state->input_size ? LZMA_FINISH : LZMA_RUN);
+        used = before_in - stream.avail_in;
+        produced = state->output_chunk - stream.avail_out;
+        state->input_position += used;
+        state->consumed += used;
+        status = incremental_emit(state, produced, LIBMPQ_ERROR_UNPACK);
+        if (status < 0)
+            break;
+        if (result == LZMA_STREAM_END ||
+            (result == LZMA_BUF_ERROR && state->consumed == state->input_size &&
+             state->produced == state->output_capacity)) {
+            status = 0;
+            break;
+        }
+        if (result == LZMA_OK && used == 0 && produced == 0 && finish_retry == 0 &&
+            state->consumed == state->input_size && state->produced == state->output_capacity) {
+            finish_retry = 1;
+            continue;
+        }
+        if (used == 0 && produced == 0 && state->fetched < state->input_size &&
+            (result == LZMA_OK || result == LZMA_BUF_ERROR)) {
+            status = incremental_extend(state);
+            if (status == 0)
+                continue;
+            break;
+        }
+        if (result != LZMA_OK || (used == 0 && produced == 0)) {
+            status = result == LZMA_MEM_ERROR ? LIBMPQ_ERROR_MALLOC : LIBMPQ_ERROR_UNPACK;
+            break;
+        }
+    }
+cleanup:
+    if (initialized)
+        lzma_end(&stream);
+    free(filters[0].options);
+    return status;
+}
+
+int32_t
+libmpq__compression_decode_incremental(
+    uint32_t method, uint32_t version, uint64_t input_size, uint64_t output_capacity,
+    size_t output_chunk, int exact_input, int exact_output, libmpq_compression_read_fn reader,
+    void *reader_context, libmpq_compression_write_fn writer, void *writer_context,
+    uint64_t *input_consumed, uint64_t *output_size
+)
+{
+    compression_incremental_s state;
+    int32_t status;
+
+    if (input_consumed != NULL)
+        *input_consumed = 0;
+    if (output_size != NULL)
+        *output_size = 0;
+    if (reader == NULL || writer == NULL || input_consumed == NULL || output_size == NULL ||
+        output_chunk == 0 || output_chunk > sizeof(state.output) ||
+        version > LIBMPQ_ARCHIVE_VERSION_4 ||
+        (method != LIBMPQ_COMPRESSION_ZLIB && method != LIBMPQ_COMPRESSION_BZIP2 &&
+         method != LIBMPQ_COMPRESSION_LZMA_METHOD) ||
+        (method == LIBMPQ_COMPRESSION_LZMA_METHOD && version < LIBMPQ_ARCHIVE_VERSION_2))
+        return LIBMPQ_ERROR_UNPACK;
+    memset(&state, 0, sizeof(state));
+    state.reader = reader;
+    state.reader_context = reader_context;
+    state.writer = writer;
+    state.writer_context = writer_context;
+    state.input_size = input_size;
+    state.output_capacity = output_capacity;
+    state.output_chunk = output_chunk;
+    if (method == LIBMPQ_COMPRESSION_ZLIB)
+        status = incremental_zlib(&state);
+    else if (method == LIBMPQ_COMPRESSION_BZIP2)
+        status = incremental_bzip2(&state);
+    else
+        status = incremental_lzma(&state);
+    if (status == 0 &&
+        ((exact_input || method == LIBMPQ_COMPRESSION_LZMA_METHOD) && state.consumed != input_size))
+        status = LIBMPQ_ERROR_UNPACK;
+    if (status == 0 && (exact_output || method == LIBMPQ_COMPRESSION_LZMA_METHOD) &&
+        state.produced != output_capacity)
+        status = LIBMPQ_ERROR_UNPACK;
+    if (status == 0) {
+        *input_consumed = state.consumed;
+        *output_size = state.produced;
+    }
+    return status;
 }
 
 int64_t
