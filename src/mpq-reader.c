@@ -1395,6 +1395,133 @@ read_packed(mpq_archive_s *archive, uint32_t number, uint32_t block, uint8_t *bu
     return 0;
 }
 
+/* Keep the offset reference and the original block cipher seed for this reader. */
+int32_t
+libmpq__reader_packed_open(
+    mpq_packed_reader_s *reader, mpq_archive_s *archive, uint32_t number, uint32_t block,
+    const char *name, const uint32_t *seed
+)
+{
+    uint32_t length;
+    uint32_t block_seed;
+    uint32_t index;
+    int32_t status;
+
+    if (reader == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    memset(reader, 0, sizeof(*reader));
+    if (libmpq__reader_validate_file_number(archive, number) < 0 ||
+        libmpq__reader_validate_block_number(archive, number, block) < 0)
+        return LIBMPQ_ERROR_EXIST;
+    status = libmpq__reader_offsets_acquire_key(archive, number, name, seed);
+    if (status < 0)
+        return status;
+    status = reader_block_span(archive, number, block, &reader->offset, &length);
+    if (status < 0)
+        goto failed;
+    index = archive->mpq_map[number].entry_index;
+    if ((archive->mpq_entry[index].flags & LIBMPQ_FLAG_ENCRYPTED) != 0 && length >= 4) {
+        status = libmpq__reader_get_block_seed(archive, number, block, &block_seed);
+        if (status < 0)
+            goto failed;
+        reader->cipher[0] = block_seed;
+        reader->cipher[1] = 0xeeeeeeee;
+        reader->encrypted = 1;
+    }
+    reader->archive = archive;
+    reader->number = number;
+    reader->length = length;
+    return 0;
+failed:
+    (void)libmpq__reader_offsets_release(archive, number);
+    memset(reader, 0, sizeof(*reader));
+    return status;
+}
+
+/* Read an exact bounded source portion without advancing on a short read. */
+static int32_t
+packed_reader_fetch(mpq_packed_reader_s *reader, uint8_t *buffer, uint32_t size)
+{
+    int32_t status = libmpq__source_read_at(
+        reader->archive->source, reader->offset + reader->fetched, buffer, size
+    );
+    if (status < 0) {
+        reader->failed = 1;
+        return status;
+    }
+    reader->fetched += size;
+    return 0;
+}
+
+/* Return plain packed bytes while decrypting only complete MPQ words. */
+int32_t
+libmpq__reader_packed_read(
+    mpq_packed_reader_s *reader, uint8_t *buffer, size_t capacity, size_t *transferred
+)
+{
+    size_t written = 0;
+    int32_t status;
+
+    if (transferred != NULL)
+        *transferred = 0;
+    if (reader == NULL || reader->archive == NULL || reader->failed || transferred == NULL ||
+        (capacity != 0 && buffer == NULL))
+        return LIBMPQ_ERROR_EXIST;
+    while (written < capacity && reader->position < reader->length) {
+        uint32_t available = reader->length - reader->position;
+        size_t wanted = capacity - written;
+        if (wanted > available)
+            wanted = available;
+        if (reader->pending_position < reader->pending_length) {
+            size_t pending = reader->pending_length - reader->pending_position;
+            if (wanted > pending)
+                wanted = pending;
+            memcpy(buffer + written, reader->pending + reader->pending_position, wanted);
+            reader->pending_position += (uint8_t)wanted;
+        } else if (reader->encrypted && reader->length - reader->fetched >= 4 && wanted >= 4) {
+            uint32_t direct = (uint32_t)(wanted > 4096 ? 4096 : wanted) & ~3U;
+            status = packed_reader_fetch(reader, buffer + written, direct);
+            if (status < 0)
+                return status;
+            libmpq__crypto_decrypt_chunk(buffer + written, direct, reader->cipher);
+            wanted = direct;
+        } else if (reader->encrypted) {
+            uint32_t next = reader->length - reader->fetched;
+            if (next > 4)
+                next = 4;
+            status = packed_reader_fetch(reader, reader->pending, next);
+            if (status < 0)
+                return status;
+            if (next == 4)
+                libmpq__crypto_decrypt_chunk(reader->pending, next, reader->cipher);
+            reader->pending_length = (uint8_t)next;
+            reader->pending_position = 0;
+            continue;
+        } else {
+            uint32_t direct = (uint32_t)(wanted > 4096 ? 4096 : wanted);
+            status = packed_reader_fetch(reader, buffer + written, direct);
+            if (status < 0)
+                return status;
+            wanted = direct;
+        }
+        written += wanted;
+        reader->position += (uint32_t)wanted;
+    }
+    *transferred = written;
+    return 0;
+}
+
+int32_t
+libmpq__reader_packed_close(mpq_packed_reader_s *reader)
+{
+    int32_t status;
+    if (reader == NULL || reader->archive == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    status = libmpq__reader_offsets_release(reader->archive, reader->number);
+    memset(reader, 0, sizeof(*reader));
+    return status;
+}
+
 /* Inspect the stored method without a sector-sized buffer or decompression. */
 int32_t
 libmpq__reader_block_compression(

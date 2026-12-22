@@ -260,6 +260,13 @@ libmpq__crypto_decrypt_block(uint8_t *in_buf, uint32_t in_size, uint32_t seed)
     return 0;
 }
 
+/* Continue decryption across complete-word chunks with caller-owned state. */
+void
+libmpq__crypto_decrypt_chunk(uint8_t *buffer, uint32_t size, uint32_t state[2])
+{
+    crypto_transform(buffer, size, &state[0], &state[1], 0);
+}
+
 /* Retain both cipher states while changing only the encryption of stored bytes. */
 void
 libmpq__crypto_reencrypt_block(uint8_t *buffer, uint32_t size, uint32_t state[4])

@@ -113,6 +113,51 @@ int32_t libmpq__reader_validate_payload_range(
     const mpq_archive_s *archive, uint32_t index, uint64_t offset, uint64_t size
 );
 
+/* A packed reader borrows the archive and owns one cached offset reference. */
+typedef struct
+{
+    mpq_archive_s *archive;
+    uint32_t number;
+    uint64_t offset;
+    uint32_t length;
+    uint32_t position;
+    uint32_t fetched;
+    uint32_t cipher[2];
+    uint8_t pending[4];
+    uint8_t pending_position;
+    uint8_t pending_length;
+    uint8_t encrypted;
+    uint8_t failed;
+} mpq_packed_reader_s;
+
+/*
+ * Open a validated packed block without requiring a prior offset reference.
+ * A name derives the member key; a supplied seed takes precedence when the
+ * cached offset reference has no known key. An already known cached key is
+ * retained. A supplied seed must describe the original member before any
+ * patch-body adjustment. The name and seed are borrowed only during open.
+ * The archive must outlive the reader. A successful open requires close. A
+ * failed open releases its reference and leaves the reader inactive.
+ */
+int32_t libmpq__reader_packed_open(
+    mpq_packed_reader_s *reader, mpq_archive_s *archive, uint32_t number, uint32_t block,
+    const char *name, const uint32_t *seed
+);
+
+/*
+ * Read at most capacity decrypted packed bytes. End of input returns zero
+ * transferred bytes. Further reads after a source failure return EXIST.
+ * After a read failure, close the reader and discard the caller buffer,
+ * which may contain partial output even when transferred is zero. The
+ * consuming layer performs raw MD5 and sector checksum checks.
+ */
+int32_t libmpq__reader_packed_read(
+    mpq_packed_reader_s *reader, uint8_t *buffer, size_t capacity, size_t *transferred
+);
+
+/* Release the owned offset reference and clear the reader after open. */
+int32_t libmpq__reader_packed_close(mpq_packed_reader_s *reader);
+
 /* Discovery provenance is revalidated from source bytes, not inherited from clones. */
 typedef struct
 {
