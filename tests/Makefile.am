@@ -312,7 +312,8 @@ test_writer_alloc_SOURCES = \
 	test-mpq-writer-alloc.c \
 	../src/mpq-api.c \
 	$(COMMON_SOURCES)
-test_writer_alloc_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_builddir)
+test_writer_alloc_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_builddir) \
+	-DFIXTURE_DIR='"$(top_srcdir)/tests/fixtures"'
 test_writer_alloc_LDADD = \
 	libmpq-fault-alloc.la \
 	$(top_builddir)/src/libmpq-fault-base.a
