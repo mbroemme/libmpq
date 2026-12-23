@@ -482,11 +482,62 @@ test_patch_member_allocation(void)
     return 0;
 }
 
+/* A compressed body with an impossible declaration must not request that size. */
+static int
+test_compressed_patch_allocation(void)
+{
+    static const char *base_path = FIXTURE_DIR "/mpq-v1-features.mpq";
+    static const uint8_t after[] = "Changed overview for compressed patch.\n";
+    mpq_file_options_s options = { LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS,
+                                   LIBMPQ_COMPRESSION_ZLIB, LIBMPQ_COMPRESSION_ZLIB, 0, 0 };
+    char patch_path[512];
+    mpq_patch_s *writer = NULL;
+    mpq_archive_s *base = NULL;
+    mpq_archive_s *patch = NULL;
+    mpq_archive_s *view = NULL;
+    libmpq__off_t offset;
+    uint32_t number;
+    FILE *file;
+    int32_t status;
+
+    TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "compressed-patch-veto") == 0);
+    TEST_CHECK(libmpq__patch_begin(&writer, base_path, patch_path) == 0);
+    TEST_CHECK(
+        libmpq__patch_replace_data(writer, "overview.txt", after, sizeof(after) - 1, &options) == 0
+    );
+    TEST_CHECK(libmpq__patch_finish(writer) == 0);
+    TEST_CHECK(libmpq__archive_open(&base, base_path, 0) == 0);
+    TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+    TEST_CHECK(libmpq__file_number(patch, "overview.txt", &number) == 0);
+    TEST_CHECK(libmpq__file_offset(patch, number, &offset) == 0);
+    file = fopen(patch_path, "r+b");
+    TEST_CHECK(file != NULL && libmpq__file_seek(file, offset + 11, SEEK_SET) == 0);
+    TEST_CHECK(fputc(0xa1, file) == 0xa1 && fclose(file) == 0);
+
+    single_calls = 0;
+    single_failures = 0;
+    single_denied = 0;
+    single_fail = -1;
+    single_veto = 1048576;
+    single_tracking = 1;
+    single_record_ownership = 0;
+    status = libmpq__archive_open_patch(&view, base, &patch, NULL, 1);
+    single_tracking = 0;
+    single_record_ownership = 1;
+    single_veto = 0;
+    TEST_CHECK(status != 0 && view == NULL && single_denied == 0);
+    TEST_CHECK(libmpq__archive_close(patch) == 0);
+    TEST_CHECK(libmpq__archive_close(base) == 0);
+    TEST_CHECK(remove(patch_path) == 0);
+    return 0;
+}
+
 /* Run only allocation scenarios; the production writer matrix runs separately. */
 int
 main(void)
 {
     TEST_CHECK(test_patch_member_allocation() == 0);
+    TEST_CHECK(test_compressed_patch_allocation() == 0);
     TEST_CHECK(test_patch_geometry_allocation() == 0);
     TEST_CHECK(test_wave_allocation() == 0);
     TEST_CHECK(test_single_allocations() == 0);

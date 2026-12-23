@@ -78,6 +78,9 @@ int32_t libmpq__compression_decode_incremental(
  * consumes caller-owned input; the last writes to caller-owned output.
  * input_consumed includes the selector and counts logical consumption; the
  * input callback may physically fetch beyond that position.
+ * Zlib and Bzip2 require complete logical input only when exact_input is
+ * requested. LZMA always requires complete input and exact output. Native
+ * codecs retain their individual end-marker or whole-input contracts.
  * On failure, both counts are zero and the caller discards any final output
  * already delivered. No temporary file is created for a single method.
  */

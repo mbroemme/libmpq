@@ -5612,6 +5612,189 @@ test_selected_transforms(void)
     return 0;
 }
 
+/* A compressed single-unit body is verified before either composition view uses it. */
+static int
+test_compressed_single_body(void)
+{
+    uint8_t before[8192];
+    uint8_t after[8192];
+    memset(before, 'a', sizeof(before));
+    memset(after, 'b', sizeof(after));
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        memset(before, mode == 2 ? 0 : 'a', sizeof(before));
+        memset(after, mode == 2 ? 0 : 'b', sizeof(after));
+        if (mode == 0)
+            memcpy(after, before, sizeof(after));
+        uint32_t version = mode == 0   ? LIBMPQ_ARCHIVE_VERSION_1
+                           : mode == 1 ? LIBMPQ_ARCHIVE_VERSION_4
+                           : mode == 2 ? LIBMPQ_ARCHIVE_VERSION_2
+                                       : LIBMPQ_ARCHIVE_VERSION_3;
+        uint32_t method = mode == 2 ? LIBMPQ_COMPRESSION_ZLIB | LIBMPQ_COMPRESSION_SPARSE
+                                    : LIBMPQ_COMPRESSION_ZLIB;
+        mpq_archive_create_options_s create = { version, 16, 4096, LIBMPQ_ARCHIVE_CREATE_LISTFILE,
+                                                0 };
+        mpq_file_options_s plain = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
+        mpq_file_options_s compressed = {
+            LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS |
+                (mode == 1 ? LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY : 0),
+            method, method, 0, 0
+        };
+        char base_path[1024];
+        char patch_path[1024];
+        char secure_path[1024];
+        mpq_patch_source_s base_source = { base_path, NULL, 0, NULL };
+        mpq_patch_source_s patch_source = { patch_path, NULL, 0, NULL };
+        mpq_archive_s *writer = NULL;
+        mpq_archive_s *base = NULL;
+        mpq_archive_s *patch = NULL;
+        mpq_archive_s *callback_patch = NULL;
+        mpq_patch_view_s *view = NULL;
+        mpq_stream_s *stream = NULL;
+        uint8_t *stored;
+        uint8_t *actual = NULL;
+        size_t stored_size;
+        size_t actual_size;
+        uint32_t number;
+        libmpq__off_t packed;
+        libmpq__off_t offset;
+
+        TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "bounded-base") == 0);
+        TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "bounded-patch") == 0);
+        TEST_CHECK(libmpq__archive_create(&writer, base_path, &create) == 0);
+        TEST_CHECK(libmpq__archive_add_data(writer, "target", before, sizeof(before), &plain) == 0);
+        TEST_CHECK(libmpq__archive_close(writer) == 0);
+        if (mode == 0 || mode == 2)
+            stored = fixture_copy_patch(before, sizeof(before), after, sizeof(after), &stored_size);
+        else
+            stored = fixture_bsd0_patch(before, sizeof(before), after, sizeof(after), &stored_size);
+        TEST_CHECK(stored != NULL);
+        TEST_CHECK(libmpq__archive_create(&writer, patch_path, &create) == 0);
+        TEST_CHECK(
+            fixture_add_patch(writer, "target", stored, stored_size, sizeof(after), &compressed) ==
+            0
+        );
+        TEST_CHECK(libmpq__archive_close(writer) == 0);
+        free(stored);
+        TEST_CHECK(libmpq__archive_open(&base, base_path, 0) == 0);
+        TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+        TEST_CHECK(libmpq__file_number(patch, "target", &number) == 0);
+        TEST_CHECK(libmpq__file_size_packed(patch, number, &packed) == 0);
+        TEST_CHECK(packed < (libmpq__off_t)stored_size);
+        TEST_CHECK(libmpq__file_offset(patch, number, &offset) == 0);
+        if (mode == 2) {
+            FILE *physical = fopen(patch_path, "rb");
+            TEST_CHECK(
+                physical != NULL &&
+                libmpq__file_seek(physical, offset + LIBMPQ_PATCH_INFO_SIZE, SEEK_SET) == 0
+            );
+            TEST_CHECK(fgetc(physical) == (int)method && fclose(physical) == 0);
+        }
+        TEST_CHECK(libmpq__stream_open_patch(base, &patch, NULL, 1, "target", &stream) == 0);
+        TEST_CHECK(owned_stream_read(stream, after, sizeof(after)) == 0);
+        TEST_CHECK(libmpq__stream_close(stream) == 0);
+        TEST_CHECK(libmpq__patch_view_open_sources(&view, &base_source, &patch_source, 1) == 0);
+        TEST_CHECK(libmpq__file_number(libmpq__patch_view_archive(view), "target", &number) == 0);
+        TEST_CHECK(
+            test_archive_read(libmpq__patch_view_archive(view), number, &actual, &actual_size) == 0
+        );
+        TEST_CHECK(actual_size == sizeof(after) && memcmp(actual, after, sizeof(after)) == 0);
+        free(actual);
+        TEST_CHECK(libmpq__patch_view_close(view) == 0);
+        if (mode == 1) {
+            mpq_archive_s *secure = NULL;
+            mpq_patch_source_s secure_source;
+
+            TEST_CHECK(test_temp_path(secure_path, sizeof(secure_path), "bounded-mpqe") == 0);
+            TEST_CHECK(
+                fixture_mpqe_patch(
+                    patch_path, secure_path, mpqe_auth_code, sizeof(mpqe_auth_code) - 1
+                ) == 0
+            );
+            secure_source = (mpq_patch_source_s){ secure_path, mpqe_auth_code,
+                                                  sizeof(mpqe_auth_code) - 1, NULL };
+            TEST_CHECK(
+                libmpq__patch_view_open_sources(&view, &base_source, &secure_source, 1) == 0
+            );
+            TEST_CHECK(
+                libmpq__file_number(libmpq__patch_view_archive(view), "target", &number) == 0
+            );
+            TEST_CHECK(
+                test_archive_read(
+                    libmpq__patch_view_archive(view), number, &actual, &actual_size
+                ) == 0
+            );
+            TEST_CHECK(actual_size == sizeof(after) && memcmp(actual, after, sizeof(after)) == 0);
+            free(actual);
+            TEST_CHECK(libmpq__patch_view_close(view) == 0);
+            TEST_CHECK(
+                libmpq__archive_open_mpqe(
+                    &secure, secure_path, 0, mpqe_auth_code, sizeof(mpqe_auth_code) - 1
+                ) == 0
+            );
+            TEST_CHECK(libmpq__stream_open_patch(base, &secure, NULL, 1, "target", &stream) == 0);
+            TEST_CHECK(owned_stream_read(stream, after, sizeof(after)) == 0);
+            TEST_CHECK(libmpq__stream_close(stream) == 0);
+            TEST_CHECK(libmpq__archive_close(secure) == 0);
+            TEST_CHECK(remove(secure_path) == 0);
+        }
+        owned_input_s callback = { 0 };
+        TEST_CHECK(test_read_path(patch_path, &callback.data, &callback.size) == 0);
+        callback.fail_at = (uint64_t)offset + LIBMPQ_PATCH_INFO_SIZE;
+        callback.failure = LIBMPQ_ERROR_READ;
+        TEST_CHECK(
+            libmpq__archive_open_io(
+                &callback_patch, &callback, owned_input_read, (libmpq__off_t)callback.size, 0, NULL
+            ) == 0
+        );
+        stream = (mpq_stream_s *)callback_patch;
+        TEST_CHECK(
+            libmpq__stream_open_patch(base, &callback_patch, NULL, 1, "target", &stream) ==
+                LIBMPQ_ERROR_READ &&
+            stream == NULL
+        );
+        TEST_CHECK(libmpq__archive_close(callback_patch) == 0);
+        free(callback.data);
+        TEST_CHECK(libmpq__archive_close(patch) == 0);
+        FILE *file = fopen(patch_path, "r+b");
+        uint8_t huge[4];
+        libmpq__store_le32(huge, UINT32_MAX);
+        TEST_CHECK(file != NULL && libmpq__file_seek(file, offset + 8, SEEK_SET) == 0);
+        TEST_CHECK(fwrite(huge, 1, sizeof(huge), file) == sizeof(huge) && fclose(file) == 0);
+        TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+        stream = (mpq_stream_s *)patch;
+        TEST_CHECK(
+            libmpq__stream_open_patch(base, &patch, NULL, 1, "target", &stream) != 0 &&
+            stream == NULL
+        );
+        view = (mpq_patch_view_s *)patch;
+        TEST_CHECK(
+            libmpq__patch_view_open_sources(&view, &base_source, &patch_source, 1) != 0 &&
+            view == NULL
+        );
+        TEST_CHECK(libmpq__archive_close(patch) == 0);
+        file = fopen(patch_path, "r+b");
+        TEST_CHECK(file != NULL && libmpq__file_seek(file, offset + 11, SEEK_SET) == 0);
+        TEST_CHECK(fputc(0, file) == 0);
+        TEST_CHECK(libmpq__file_seek(file, offset + LIBMPQ_PATCH_INFO_SIZE, SEEK_SET) == 0);
+        TEST_CHECK(fputc(0xff, file) == 0xff && fclose(file) == 0);
+        TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+        stream = (mpq_stream_s *)patch;
+        TEST_CHECK(
+            libmpq__stream_open_patch(base, &patch, NULL, 1, "target", &stream) != 0 &&
+            stream == NULL
+        );
+        view = (mpq_patch_view_s *)patch;
+        TEST_CHECK(
+            libmpq__patch_view_open_sources(&view, &base_source, &patch_source, 1) != 0 &&
+            view == NULL
+        );
+        TEST_CHECK(libmpq__archive_close(patch) == 0);
+        TEST_CHECK(libmpq__archive_close(base) == 0);
+        TEST_CHECK(remove(patch_path) == 0 && remove(base_path) == 0);
+    }
+    return 0;
+}
+
 #ifndef _WIN32
 
 /* Exercise real backend failures and consuming cleanup against private storage. */
@@ -5809,6 +5992,7 @@ main(int argc, char **argv)
     TEST_CHECK(test_selected_isolation() == 0);
     TEST_CHECK(test_selected_arguments() == 0);
     TEST_CHECK(test_selected_transforms() == 0);
+    TEST_CHECK(test_compressed_single_body() == 0);
 #ifndef _WIN32
     TEST_CHECK(test_selected_spool_failures() == 0);
 #endif
