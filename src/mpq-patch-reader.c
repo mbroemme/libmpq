@@ -643,7 +643,9 @@ patch_read_incremental(
         uint32_t index = clone->mpq_map[number].entry_index;
         flags = clone->mpq_entry[index].flags;
         result_size = clone->mpq_entry[index].unpacked_size;
-        uint32_t checked, unavailable, mismatches;
+        uint32_t checked;
+        uint32_t unavailable;
+        uint32_t mismatches;
         status = libmpq__verify_file_ex(
             clone, number, NULL, LIBMPQ_VERIFY_RAW_MD5, &checked, &unavailable, &mismatches, malloc
         );

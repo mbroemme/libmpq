@@ -39,6 +39,8 @@ static int single_tracking;
 static int single_record_ownership = 1;
 static size_t single_veto;
 static size_t single_denied;
+static size_t single_max_requested;
+static unsigned single_veto_calls;
 static unsigned single_failures;
 static unsigned single_reallocations;
 static unsigned single_realloc_failures;
@@ -50,8 +52,11 @@ single_allocation_fail(size_t size, const char *file, unsigned line)
 
     if (!single_tracking)
         return 0;
+    if (size > single_max_requested)
+        single_max_requested = size;
     if (single_veto != 0 && size > single_veto) {
         single_denied = size;
+        single_veto_calls++;
         fail = 1;
     } else
         fail = (int)single_calls++ == single_fail;
@@ -163,7 +168,11 @@ test_single_reallocation(void)
     single_failures = 0;
     single_fail = -1;
     original = test_writer_malloc(8, __FILE__, __LINE__);
-    TEST_CHECK(original != NULL && single_live == 1);
+    if (original == NULL || single_live != 1) {
+        test_writer_free(original);
+        test_failure(__FILE__, __LINE__, "initial allocation ownership");
+        return 1;
+    }
     memset(original, 0x5a, 8);
     resized = test_writer_realloc(original, 16, __FILE__, __LINE__);
     TEST_CHECK(resized != NULL && single_live == 1);
@@ -488,6 +497,7 @@ test_compressed_patch_allocation(void)
 {
     static const char *base_path = FIXTURE_DIR "/mpq-v1-features.mpq";
     static const uint8_t after[] = "Changed overview for compressed patch.\n";
+    static const uint8_t declarations[] = { 0xa1, 0x40 };
     mpq_file_options_s options = { LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS,
                                    LIBMPQ_COMPRESSION_ZLIB, LIBMPQ_COMPRESSION_ZLIB, 0, 0 };
     char patch_path[512];
@@ -495,6 +505,7 @@ test_compressed_patch_allocation(void)
     mpq_archive_s *base = NULL;
     mpq_archive_s *patch = NULL;
     mpq_archive_s *view = NULL;
+    mpq_stream_s *stream = NULL;
     libmpq__off_t offset;
     uint32_t number;
     FILE *file;
@@ -510,23 +521,33 @@ test_compressed_patch_allocation(void)
     TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
     TEST_CHECK(libmpq__file_number(patch, "overview.txt", &number) == 0);
     TEST_CHECK(libmpq__file_offset(patch, number, &offset) == 0);
-    file = fopen(patch_path, "r+b");
-    TEST_CHECK(file != NULL && libmpq__file_seek(file, offset + 11, SEEK_SET) == 0);
-    TEST_CHECK(fputc(0xa1, file) == 0xa1 && fclose(file) == 0);
-
-    single_calls = 0;
-    single_failures = 0;
-    single_denied = 0;
-    single_fail = -1;
-    single_veto = 1048576;
-    single_tracking = 1;
-    single_record_ownership = 0;
-    status = libmpq__archive_open_patch(&view, base, &patch, NULL, 1);
-    single_tracking = 0;
-    single_record_ownership = 1;
-    single_veto = 0;
-    TEST_CHECK(status != 0 && view == NULL && single_denied == 0);
     TEST_CHECK(libmpq__archive_close(patch) == 0);
+    for (unsigned i = 0; i < sizeof(declarations); i++) {
+        file = fopen(patch_path, "r+b");
+        TEST_CHECK(file != NULL && libmpq__file_seek(file, offset + 11, SEEK_SET) == 0);
+        TEST_CHECK(fputc(declarations[i], file) == declarations[i] && fclose(file) == 0);
+        TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+        for (unsigned backend = 0; backend < 2; backend++) {
+            single_calls = 0;
+            single_failures = 0;
+            single_denied = 0;
+            single_max_requested = 0;
+            single_veto_calls = 0;
+            single_fail = -1;
+            single_veto = 1048576;
+            single_tracking = 1;
+            if (backend == 0)
+                status = libmpq__archive_open_patch(&view, base, &patch, NULL, 1);
+            else
+                status = libmpq__stream_open_patch(base, &patch, NULL, 1, "overview.txt", &stream);
+            single_tracking = 0;
+            single_veto = 0;
+            TEST_CHECK(status != 0 && view == NULL && stream == NULL);
+            TEST_CHECK(single_denied == 0 && single_veto_calls == 0 && single_failures == 0);
+            TEST_CHECK(single_max_requested <= 1048576 && single_live == 0);
+        }
+        TEST_CHECK(libmpq__archive_close(patch) == 0);
+    }
     TEST_CHECK(libmpq__archive_close(base) == 0);
     TEST_CHECK(remove(patch_path) == 0);
     return 0;

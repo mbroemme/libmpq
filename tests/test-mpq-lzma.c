@@ -215,8 +215,9 @@ test_incremental_lzma_encoded(size_t plain_size)
     uint64_t produced;
     size_t i;
     uint32_t random_state = 0x87654321U;
+    int test_failed = 1;
 
-    TEST_CHECK(plain != NULL && packed != NULL && output != NULL && complete != NULL);
+    TEST_CHECK_CLEAN(plain != NULL && packed != NULL && output != NULL && complete != NULL);
     for (i = 0; i < plain_size; i++) {
         random_state ^= random_state << 13;
         random_state ^= random_state >> 17;
@@ -224,49 +225,49 @@ test_incremental_lzma_encoded(size_t plain_size)
         plain[i] = plain_size == 16384 ? (uint8_t)(random_state >> 16) : (uint8_t)(i % 23);
     }
     memset(&options, 0, sizeof(options));
-    TEST_CHECK(lzma_lzma_preset(&options, 6) == 0);
+    TEST_CHECK_CLEAN(lzma_lzma_preset(&options, 6) == 0);
     options.dict_size = 1U << 20;
     options.lc = 3;
     options.lp = 0;
     options.pb = 2;
     packed[0] = LIBMPQ_LZMA_USE_FILTER;
-    TEST_CHECK(lzma_properties_encode(&filters[0], packed + 1) == LZMA_OK);
+    TEST_CHECK_CLEAN(lzma_properties_encode(&filters[0], packed + 1) == LZMA_OK);
     libmpq__store_le64(packed + 6, plain_size);
-    TEST_CHECK(
+    TEST_CHECK_CLEAN(
         lzma_raw_buffer_encode(
             filters, NULL, plain, plain_size, packed + LIBMPQ_LZMA_HEADER_SIZE, &encoded,
             plain_size + 2048 - LIBMPQ_LZMA_HEADER_SIZE
         ) == LZMA_OK
     );
     packed_size = LIBMPQ_LZMA_HEADER_SIZE + encoded;
-    TEST_CHECK(packed_size + 1 <= plain_size + 2048);
+    TEST_CHECK_CLEAN(packed_size + 1 <= plain_size + 2048);
     if (plain_size == 16384)
-        TEST_CHECK(packed_size > 4096);
+        TEST_CHECK_CLEAN(packed_size > 4096);
     test.input = packed;
     test.input_size = packed_size;
     test.input_chunk = 3;
     test.output = output + 1;
     test.output_capacity = plain_size;
     memset(output, 0xa5, plain_size + 2);
-    TEST_CHECK(
+    TEST_CHECK_CLEAN(
         lzma_incremental_decode(
             &test, LIBMPQ_ARCHIVE_VERSION_2, packed_size, plain_size, 7, &consumed, &produced
         ) == 0
     );
-    TEST_CHECK(consumed == packed_size && produced == plain_size);
-    TEST_CHECK(memcmp(output + 1, plain, plain_size) == 0);
-    TEST_CHECK(output[0] == 0xa5 && output[plain_size + 1] == 0xa5);
+    TEST_CHECK_CLEAN(consumed == packed_size && produced == plain_size);
+    TEST_CHECK_CLEAN(memcmp(output + 1, plain, plain_size) == 0);
+    TEST_CHECK_CLEAN(output[0] == 0xa5 && output[plain_size + 1] == 0xa5);
     if (plain_size != 0) {
         memmove(packed + 1, packed, packed_size);
         packed[0] = LIBMPQ_COMPRESSION_LZMA_METHOD;
-        TEST_CHECK(
+        TEST_CHECK_CLEAN(
             libmpq__compression_decompress_multi(
                 packed, (uint32_t)packed_size + 1, complete + 1, (uint32_t)plain_size,
                 LIBMPQ_ARCHIVE_VERSION_2
             ) == (int64_t)plain_size
         );
-        TEST_CHECK(memcmp(output + 1, complete + 1, plain_size) == 0);
-        TEST_CHECK(
+        TEST_CHECK_CLEAN(memcmp(output + 1, complete + 1, plain_size) == 0);
+        TEST_CHECK_CLEAN(
             libmpq__compression_decompress_multi(
                 packed, (uint32_t)packed_size + 1, complete + 1, (uint32_t)plain_size + 1,
                 LIBMPQ_ARCHIVE_VERSION_2
@@ -274,24 +275,26 @@ test_incremental_lzma_encoded(size_t plain_size)
         );
         memmove(packed, packed + 1, packed_size);
     }
-    TEST_CHECK(
+    TEST_CHECK_CLEAN(
         lzma_incremental_decode(
             &test, LIBMPQ_ARCHIVE_VERSION_2, packed_size, UINT64_MAX, 4096, &consumed, &produced
         ) == LIBMPQ_ERROR_UNPACK
     );
-    TEST_CHECK(consumed == 0 && produced == 0);
+    TEST_CHECK_CLEAN(consumed == 0 && produced == 0);
     packed[packed_size] = 0xa5;
     test.input_size = packed_size + 1;
-    TEST_CHECK(
+    TEST_CHECK_CLEAN(
         lzma_incremental_decode(
             &test, LIBMPQ_ARCHIVE_VERSION_2, packed_size + 1, plain_size, 7, &consumed, &produced
         ) == LIBMPQ_ERROR_UNPACK
     );
+    test_failed = 0;
+cleanup:
     free(plain);
     free(packed);
     free(output);
     free(complete);
-    return 0;
+    return test_failed;
 }
 
 /* Locate the serialized LZMA method, framing prefix, and advisory size. */

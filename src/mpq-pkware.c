@@ -409,6 +409,8 @@ data_read_input(char *buf, uint32_t *size, void *param)
     if (to_read > max_avail) {
         to_read = max_avail;
     }
+    if (to_read == 0 || info->in_buf == NULL)
+        return 0;
 
     memcpy(buf, info->in_buf + info->in_pos, to_read);
     info->in_pos += to_read;

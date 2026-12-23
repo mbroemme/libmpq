@@ -142,6 +142,14 @@ static const uint8_t test_strong_signature_public_key[512] = {
         }                                                 \
     } while (0)
 
+#define TEST_CHECK_CLEAN(condition)                       \
+    do {                                                  \
+        if (!(condition)) {                               \
+            test_failure(__FILE__, __LINE__, #condition); \
+            goto cleanup;                                 \
+        }                                                 \
+    } while (0)
+
 void test_failure(const char *file, unsigned line, const char *condition);
 int test_temp_path(char *path, size_t path_size, const char *tag);
 
