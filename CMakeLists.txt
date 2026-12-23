@@ -249,7 +249,10 @@ if(BUILD_TESTING)
         $<TARGET_OBJECTS:mpq-fault-alloc>
     )
     target_include_directories(test-writer-alloc PRIVATE include src tests)
-    target_compile_definitions(test-writer-alloc PRIVATE VERSION="${PROJECT_VERSION}")
+    target_compile_definitions(test-writer-alloc PRIVATE
+        VERSION="${PROJECT_VERSION}"
+        FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+    )
     target_link_libraries(test-writer-alloc PRIVATE mpq-fault-base ${codec_libraries})
     target_link_libraries(test-writer-alloc PRIVATE bcrypt advapi32)
 
