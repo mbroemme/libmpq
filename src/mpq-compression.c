@@ -20,12 +20,14 @@
 #include "mpq-compression.h"
 #include "mpq-block.h"
 #include "mpq-endian.h"
+#include "mpq-file.h"
 #include "mpq-huffman.h"
 #include "mpq-pkware.h"
 #include "mpq-sparse.h"
 #include "mpq-wave.h"
 #include <libmpq/mpq.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1048,6 +1050,208 @@ libmpq__compression_decode_incremental(
     if (status == 0) {
         *input_consumed = state.consumed;
         *output_size = state.produced;
+    }
+    return status;
+}
+
+/* A private stage stores only bytes actually emitted by its decoder. */
+typedef struct
+{
+    FILE *file;
+    char *name;
+    uint64_t length;
+    uint64_t position;
+} compression_spool_s;
+
+/* Release one temporary stage while retaining the first reported error. */
+static int32_t
+incremental_spool_close(mpq_directory_s *directory, compression_spool_s *spool, int32_t status)
+{
+    if (spool->file != NULL && fclose(spool->file) != 0 && status == 0)
+        status = LIBMPQ_ERROR_CLOSE;
+    if (spool->name != NULL && libmpq__directory_remove(directory, spool->name) != 0 && status == 0)
+        status = LIBMPQ_ERROR_CLOSE;
+    free(spool->name);
+    memset(spool, 0, sizeof(*spool));
+    return status;
+}
+
+/* Create a private, directory-anchored file without preallocating output. */
+static int32_t
+incremental_spool_open(mpq_directory_s *directory, compression_spool_s *spool)
+{
+    return libmpq__directory_temporary(
+        directory, ".libmpq-compression-XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", 1, &spool->name,
+        &spool->file
+    );
+}
+
+/* Count actual output and reject short writes or unrepresentable extents. */
+static int32_t
+incremental_spool_write(void *context, const uint8_t *buffer, size_t size)
+{
+    compression_spool_s *spool = context;
+    if (size > (uint64_t)INT64_MAX - spool->length)
+        return LIBMPQ_ERROR_SIZE;
+    if (fwrite(buffer, 1, size, spool->file) != size)
+        return LIBMPQ_ERROR_WRITE;
+    spool->length += size;
+    return 0;
+}
+
+/* Read no further than the measured extent of the preceding stage. */
+static int32_t
+incremental_spool_read(void *context, uint8_t *buffer, size_t capacity, size_t *transferred)
+{
+    compression_spool_s *spool = context;
+    size_t size;
+
+    *transferred = 0;
+    if (spool->position == spool->length)
+        return 0;
+    size = capacity;
+    if (spool->length - spool->position < size)
+        size = (size_t)(spool->length - spool->position);
+    *transferred = fread(buffer, 1, size, spool->file);
+    if (*transferred != size)
+        return LIBMPQ_ERROR_READ;
+    spool->position += size;
+    return 0;
+}
+
+/* Complete writes before switching a spool from output to input. */
+static int32_t
+incremental_spool_rewind(compression_spool_s *spool)
+{
+    if (fflush(spool->file) != 0)
+        return LIBMPQ_ERROR_WRITE;
+    if (libmpq__file_seek(spool->file, 0, SEEK_SET) != 0)
+        return LIBMPQ_ERROR_SEEK;
+    spool->position = 0;
+    return 0;
+}
+
+/* Decode selected stages in the same order as the buffer dispatcher. */
+int32_t
+libmpq__compression_decode_incremental_multi(
+    uint32_t version, uint64_t input_size, uint64_t output_capacity, size_t output_chunk,
+    int exact_input, int exact_output, libmpq_compression_read_fn reader, void *reader_context,
+    libmpq_compression_write_fn writer, void *writer_context, uint64_t *input_consumed,
+    uint64_t *output_size
+)
+{
+    compression_spool_s input_spool = { 0 };
+    compression_spool_s output_spool = { 0 };
+    mpq_directory_s *directory = NULL;
+    char *anchor = NULL;
+    char *unused_name = NULL;
+    uint64_t source_size;
+    uint64_t original_consumed = 0;
+    uint64_t final_size = 0;
+    uint8_t mask;
+    uint8_t remaining;
+    size_t transferred = 0;
+    size_t stages = 0;
+    size_t completed = 0;
+    size_t entries = sizeof(dcmp_table) / sizeof(dcmp_table[0]);
+    size_t i;
+    int32_t status = 0;
+    int lzma_method;
+
+    if (input_consumed != NULL)
+        *input_consumed = 0;
+    if (output_size != NULL)
+        *output_size = 0;
+    if (reader == NULL || writer == NULL || input_consumed == NULL || output_size == NULL ||
+        input_size == 0 || output_chunk == 0 || output_chunk > 4096 ||
+        version > LIBMPQ_ARCHIVE_VERSION_4)
+        return LIBMPQ_ERROR_UNPACK;
+    status = reader(reader_context, &mask, 1, &transferred);
+    if (status != 0)
+        return status < 0 ? status : LIBMPQ_ERROR_READ;
+    if (transferred != 1)
+        return LIBMPQ_ERROR_READ;
+    source_size = input_size - 1;
+    lzma_method = version >= LIBMPQ_ARCHIVE_VERSION_2 && mask == LIBMPQ_COMPRESSION_LZMA_METHOD;
+
+    /* MPQ v2+ reserves 0x12 for LZMA rather than a two-stage mask. */
+    if (lzma_method) {
+        stages = 1;
+    } else {
+        remaining = mask;
+        for (i = 0; i < entries; i++) {
+            if (mask & dcmp_table[i].mask) {
+                stages++;
+                remaining &= (uint8_t)~dcmp_table[i].mask;
+            }
+        }
+        if (stages == 0 || remaining != 0)
+            return LIBMPQ_ERROR_UNPACK;
+    }
+    if (stages > 1) {
+        anchor = libmpq__file_temporary_anchor();
+        if (anchor == NULL)
+            return LIBMPQ_ERROR_MALLOC;
+        status = libmpq__directory_open(anchor, &directory, &unused_name);
+        free(anchor);
+        free(unused_name);
+        if (status != 0)
+            return status;
+    }
+
+    for (i = 0; i < (lzma_method ? 1 : entries); i++) {
+        uint32_t method = lzma_method ? LIBMPQ_COMPRESSION_LZMA_METHOD : dcmp_table[i].mask;
+        uint64_t consumed = 0;
+        uint64_t produced = 0;
+        libmpq_compression_read_fn stage_reader;
+        libmpq_compression_write_fn stage_writer;
+        void *stage_reader_context;
+        void *stage_writer_context;
+
+        if (!lzma_method && !(mask & method))
+            continue;
+        stage_reader = completed == 0 ? reader : incremental_spool_read;
+        stage_reader_context = completed == 0 ? reader_context : &input_spool;
+        stage_writer = completed + 1 == stages ? writer : incremental_spool_write;
+        stage_writer_context = completed + 1 == stages ? writer_context : &output_spool;
+        if (completed + 1 != stages) {
+            status = incremental_spool_open(directory, &output_spool);
+            if (status != 0)
+                break;
+        }
+        status = libmpq__compression_decode_incremental(
+            method, version, source_size, output_capacity, output_chunk,
+            exact_input &&
+                (method == LIBMPQ_COMPRESSION_ZLIB || method == LIBMPQ_COMPRESSION_BZIP2),
+            completed + 1 == stages && exact_output, stage_reader, stage_reader_context,
+            stage_writer, stage_writer_context, &consumed, &produced
+        );
+        if (status != 0)
+            break;
+        if (completed == 0)
+            original_consumed = consumed + 1;
+        completed++;
+        if (completed == stages) {
+            final_size = produced;
+            break;
+        }
+        status = incremental_spool_rewind(&output_spool);
+        if (status != 0)
+            break;
+        status = incremental_spool_close(directory, &input_spool, 0);
+        if (status != 0)
+            break;
+        input_spool = output_spool;
+        memset(&output_spool, 0, sizeof(output_spool));
+        source_size = produced;
+    }
+    status = incremental_spool_close(directory, &output_spool, status);
+    status = incremental_spool_close(directory, &input_spool, status);
+    if (directory != NULL)
+        libmpq__directory_close(directory);
+    if (status == 0) {
+        *input_consumed = original_consumed;
+        *output_size = final_size;
     }
     return status;
 }

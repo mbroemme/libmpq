@@ -71,6 +71,24 @@ int32_t libmpq__compression_decode_incremental(
 );
 
 /*
+ * Decode a leading MPQ method selector and its selected stages. Each stage
+ * is bounded by output_capacity, but only the final stage must satisfy
+ * exact_output. Intermediate results are stored in private temporary files
+ * and their measured lengths are passed to the next stage. The first stage
+ * consumes caller-owned input; the last writes to caller-owned output.
+ * input_consumed includes the selector and counts logical consumption; the
+ * input callback may physically fetch beyond that position.
+ * On failure, both counts are zero and the caller discards any final output
+ * already delivered. No temporary file is created for a single method.
+ */
+int32_t libmpq__compression_decode_incremental_multi(
+    uint32_t version, uint64_t input_size, uint64_t output_capacity, size_t output_chunk,
+    int exact_input, int exact_output, libmpq_compression_read_fn reader, void *reader_context,
+    libmpq_compression_write_fn writer, void *writer_context, uint64_t *input_consumed,
+    uint64_t *output_size
+);
+
+/*
  * Codec callback signature used by the multi-compression dispatcher. The
  * input and output buffers are owned by the caller; a successful codec
  * returns the number of bytes written, while a negative result is a libmpq
