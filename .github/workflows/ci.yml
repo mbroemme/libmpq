@@ -206,6 +206,7 @@ jobs:
             -I. \
             -Iinclude \
             -Isrc \
+            -DLIBMPQ_FUZZ_FIXTURE_DIR="\"${PWD}/tests/fixtures\"" \
             -std=c99 \
             -fvisibility=hidden
           for codec in PKZIP HUFFMAN ZLIB BZIP2 LZMA SPARSE; do
@@ -1005,7 +1006,7 @@ jobs:
         with:
           release: '11.1'
           arch: x86_64
-          sync: rsync
+          sync: tar
           copyback: 'false'
           prepare: |
             set -eu

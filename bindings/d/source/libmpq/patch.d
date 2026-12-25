@@ -22,20 +22,20 @@ final class Patch {
 
     /** Begin a patch without changing its base archive. */
     static Patch begin(string baseArchive, string outputPatch) {
-        mpq_patch_s* result;
-        checkStatus(libmpq__patch_begin(&result, checkedStringz(baseArchive),
+        auto patch = new Patch(null);
+        checkStatus(libmpq__patch_begin(&patch.handle, checkedStringz(baseArchive),
                     checkedStringz(outputPatch)), "libmpq__patch_begin");
-        return new Patch(result);
+        return patch;
     }
 
     /** Begin an MPQE-wrapped patch using borrowed authentication bytes. */
     static Patch beginMpqe(string baseArchive, string outputPatch,
                            const(ubyte)[] authCode) {
-        mpq_patch_s* result;
-        checkStatus(libmpq__patch_begin_mpqe(&result, checkedStringz(baseArchive),
+        auto patch = new Patch(null);
+        checkStatus(libmpq__patch_begin_mpqe(&patch.handle, checkedStringz(baseArchive),
                     checkedStringz(outputPatch), authCode.length == 0 ? null : authCode.ptr,
                     authCode.length), "libmpq__patch_begin_mpqe");
-        return new Patch(result);
+        return patch;
     }
 
     /** Stage ordinary addition using native ordinary writer defaults. */

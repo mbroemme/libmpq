@@ -34,6 +34,19 @@ with mpq.Archive("data.mpq", offset=0) as archive:
     print(entry.read())
 ```
 
+Native handle owners cannot be copied with `copy.copy()` or
+`copy.deepcopy()`. Use `Archive.clone()` for an independently closable
+archive. Metadata and creation options remain copyable.
+
+Serialize calls on each archive, stream, writer, update or patch handle.
+Also serialize operations on related clones and streams that can acquire or
+release shared native state, including lazy verification, cloning and
+closing. Native shared references are not atomic. The custom source lock
+only serializes seek, read and position restoration on that Python source;
+it does not serialize native handle operations or unrelated callbacks.
+Keep callback contexts and backing storage valid, and synchronize any
+concurrent callbacks supplied by the application.
+
 Native failures raise `LibmpqError` subclasses with `.code` and `.message`
 attributes. I/O and missing-file subclasses remain compatible with the
 corresponding Python built-in exception categories.

@@ -765,6 +765,7 @@ extern LIBMPQ_API int32_t libmpq__file_number_from_hash(
  * Return the stored size of one public file entry.
  * The value includes sector offset-table bytes when the file uses a packed
  * multi-sector representation, and excludes unrelated archive metadata.
+ * A NULL output returns LIBMPQ_ERROR_EXIST. Errors leave a valid output unchanged.
  */
 extern LIBMPQ_API int32_t libmpq__file_size_packed(
     mpq_archive_s *mpq_archive, uint32_t file_number, libmpq__off_t *packed_size
@@ -775,6 +776,7 @@ extern LIBMPQ_API int32_t libmpq__file_size_packed(
  * This is the size callers should expect from libmpq__file_read, independent
  * of how many sectors or compression stages are stored on disk. For a patch
  * member it is the patched target size, not the decoded PTCH payload size.
+ * A NULL output returns LIBMPQ_ERROR_EXIST. Errors leave a valid output unchanged.
  */
 extern LIBMPQ_API int32_t libmpq__file_size_unpacked(
     mpq_archive_s *mpq_archive, uint32_t file_number, libmpq__off_t *unpacked_size
@@ -784,6 +786,7 @@ extern LIBMPQ_API int32_t libmpq__file_size_unpacked(
  * Return the file payload offset relative to the beginning of the MPQ archive.
  * The value points to the stored file representation, which may begin with a
  * sector offset table for compressed multi-sector files.
+ * A NULL output returns LIBMPQ_ERROR_EXIST. Errors leave a valid output unchanged.
  */
 extern LIBMPQ_API int32_t
 libmpq__file_offset(mpq_archive_s *mpq_archive, uint32_t file_number, libmpq__off_t *offset);
@@ -990,6 +993,7 @@ extern LIBMPQ_API int32_t libmpq__block_size_packed(
  * Return the logical unpacked size of one sector in an archive member.
  * No explicit offset-table management is required;
  * block_number must be within the count returned by libmpq__file_blocks.
+ * A NULL output returns LIBMPQ_ERROR_EXIST. Errors leave a valid output unchanged.
  */
 extern LIBMPQ_API int32_t libmpq__block_size_unpacked(
     mpq_archive_s *mpq_archive, uint32_t file_number, uint32_t block_number,

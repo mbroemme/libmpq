@@ -43,7 +43,7 @@ trap 'rm -f -- "$response"' EXIT
 
 check_registry() {
 	local status registered
-	if ! status="$(curl --silent --max-redirs 0 --connect-timeout 10 --max-time 30 \
+	if ! status="$(curl -q --silent --max-redirs 0 --connect-timeout 10 --max-time 30 \
 		--output "$response" --write-out '%{http_code}' "$info_url")"; then
 		fail 'registry info API request failed'
 	fi
@@ -66,11 +66,12 @@ if check_registry; then
 fi
 
 [[ -n "${DUB_PACKAGE_SECRET:-}" ]] || fail 'DUB_PACKAGE_SECRET is required to refresh an absent version'
-# The upstream endpoint accepts a form field. Keep the secret out of the URL,
-# command arguments, response logs, and redirects.
-if ! status="$(printf '%s' "$DUB_PACKAGE_SECRET" | curl --silent --max-redirs 0 \
-	--connect-timeout 10 --max-time 30 --request POST --data-urlencode 'secret@-' \
-	--output "$response" --write-out '%{http_code}' "$update_url")"; then
+# Stream the JSON request through stdin to keep the secret out of the URL
+# and command arguments.
+if ! status="$(printf '%s' "$DUB_PACKAGE_SECRET" | jq -Rsc '{secret:.}' |
+	curl -q --silent --max-redirs 0 --connect-timeout 10 --max-time 30 \
+		--request POST --header 'Content-Type: application/json' --data-binary @- \
+		--output "$response" --write-out '%{http_code}' "$update_url")"; then
 	fail 'registry refresh request failed'
 fi
 [[ "$status" == 200 ]] || fail "registry refresh request returned HTTP ${status}"

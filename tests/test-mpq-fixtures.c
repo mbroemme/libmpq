@@ -968,23 +968,27 @@ test_patch_fixture_integrity(FILE *file, const char *path, uint64_t member_offse
     return 0;
 }
 
-/* Exercise public PTCH access against unchanged committed COPY fixtures. */
+/* Exercise public PTCH access against committed BSD0 fixtures. */
 static int
 test_patch_fixture(uint32_t version)
 {
-    static const uint8_t expected[2][86] = {
-        { 0x50, 0x54, 0x43, 0x48, 0x54, 0x00, 0x00, 0x00, 0x88, 0x01, 0x00, 0x00, 0x10, 0x00,
+    static const uint8_t expected[2][112] = {
+        { 0x50, 0x54, 0x43, 0x48, 0x80, 0x00, 0x00, 0x00, 0x88, 0x01, 0x00, 0x00, 0x10, 0x00,
           0x00, 0x00, 0x4d, 0x44, 0x35, 0x5f, 0x28, 0x00, 0x00, 0x00, 0xf5, 0xe5, 0x06, 0xc1,
           0x64, 0x65, 0x86, 0xcd, 0x58, 0x76, 0x06, 0xb0, 0x62, 0x04, 0xf1, 0xed, 0xbd, 0x91,
           0x30, 0x57, 0x4d, 0x91, 0x3d, 0x6c, 0xce, 0xc4, 0x7d, 0x34, 0x1a, 0x29, 0xd0, 0x62,
-          0x58, 0x46, 0x52, 0x4d, 0x1c, 0x00, 0x00, 0x00, 0x43, 0x4f, 0x50, 0x59, 0x50, 0x61,
-          0x74, 0x63, 0x68, 0x20, 0x6c, 0x61, 0x79, 0x65, 0x72, 0x20, 0x6f, 0x6e, 0x65, 0x0a },
-        { 0x50, 0x54, 0x43, 0x48, 0x56, 0x00, 0x00, 0x00, 0x88, 0x01, 0x00, 0x00, 0x12, 0x00, 0x00,
-          0x00, 0x4d, 0x44, 0x35, 0x5f, 0x28, 0x00, 0x00, 0x00, 0xf5, 0xe5, 0x06, 0xc1, 0x64, 0x65,
-          0x86, 0xcd, 0x58, 0x76, 0x06, 0xb0, 0x62, 0x04, 0xf1, 0xed, 0x78, 0xa9, 0x01, 0xdf, 0x03,
-          0x75, 0x8f, 0xa6, 0x2e, 0x8d, 0x04, 0x71, 0x96, 0x8d, 0x79, 0x34, 0x58, 0x46, 0x52, 0x4d,
-          0x1e, 0x00, 0x00, 0x00, 0x43, 0x4f, 0x50, 0x59, 0x56, 0x65, 0x72, 0x73, 0x69, 0x6f, 0x6e,
-          0x20, 0x74, 0x77, 0x6f, 0x20, 0x70, 0x61, 0x74, 0x63, 0x68, 0x0a }
+          0x58, 0x46, 0x52, 0x4d, 0x36, 0x00, 0x00, 0x00, 0x42, 0x53, 0x44, 0x30, 0x00, 0x00,
+          0x00, 0x00, 0x88, 0x42, 0x53, 0x44, 0x49, 0x46, 0x46, 0x34, 0x30, 0x0c, 0x06, 0x80,
+          0x10, 0x06, 0x80, 0x10, 0x06, 0x80, 0x10, 0x0a, 0x88, 0xfc, 0xf9, 0x0b, 0xf0, 0x48,
+          0xae, 0x07, 0xfa, 0x07, 0x00, 0x85, 0xff, 0xad, 0x06, 0xff, 0xf7, 0xea },
+        { 0x50, 0x54, 0x43, 0x48, 0x82, 0x00, 0x00, 0x00, 0x88, 0x01, 0x00, 0x00, 0x12, 0x00,
+          0x00, 0x00, 0x4d, 0x44, 0x35, 0x5f, 0x28, 0x00, 0x00, 0x00, 0xf5, 0xe5, 0x06, 0xc1,
+          0x64, 0x65, 0x86, 0xcd, 0x58, 0x76, 0x06, 0xb0, 0x62, 0x04, 0xf1, 0xed, 0x78, 0xa9,
+          0x01, 0xdf, 0x03, 0x75, 0x8f, 0xa6, 0x2e, 0x8d, 0x04, 0x71, 0x96, 0x8d, 0x79, 0x34,
+          0x58, 0x46, 0x52, 0x4d, 0x38, 0x00, 0x00, 0x00, 0x42, 0x53, 0x44, 0x30, 0x00, 0x00,
+          0x00, 0x00, 0x88, 0x42, 0x53, 0x44, 0x49, 0x46, 0x46, 0x34, 0x30, 0x0c, 0x06, 0x80,
+          0x12, 0x06, 0x80, 0x12, 0x06, 0x80, 0x12, 0x0a, 0x82, 0x02, 0xfd, 0x09, 0x00, 0x8d,
+          0x49, 0xfd, 0x09, 0xb9, 0x02, 0x12, 0xfc, 0xad, 0x07, 0xf2, 0x06, 0x43, 0x07, 0x98 }
     };
     char path[512];
     mpq_archive_s *archive = NULL;
@@ -994,8 +998,8 @@ test_patch_fixture(uint32_t version)
     libmpq__off_t target_size;
     libmpq__off_t member_offset;
     libmpq__off_t transferred = -1;
-    uint8_t payload[86];
-    size_t expected_size = version == 1 ? 84 : 86;
+    uint8_t payload[112];
+    size_t expected_size = version == 1 ? 110 : 112;
 
     TEST_CHECK(
         snprintf(path, sizeof(path), "%s/mpq-v%u-features-patch.mpq", FIXTURE_DIR, version) > 0
@@ -1077,7 +1081,7 @@ test_v3_patch_fixture(void)
     uint32_t number;
     uint32_t flags;
     TEST_CHECK(test_read_path(path, &wire, &wire_size) == 0);
-    TEST_CHECK(wire_size == 1611 && crc32(0, wire, (uInt)wire_size) == 0x7bea88dau);
+    TEST_CHECK(wire_size == 2652 && crc32(0, wire, (uInt)wire_size) == 0xfe4396f4u);
     TEST_CHECK(
         wire_size >= 68 && libmpq__load_le32(wire + 4) == 0x44 && libmpq__load_le16(wire + 12) == 2
     );
@@ -1125,14 +1129,10 @@ test_v3_patch_fixture(void)
                 0 &&
             transferred == size
         );
-        TEST_CHECK(
-            memcmp(payload, "PTCH", 4) == 0 &&
-            memcmp(payload + 64, i == 1 ? "BSD0" : "COPY", 4) == 0
-        );
+        TEST_CHECK(memcmp(payload, "PTCH", 4) == 0 && memcmp(payload + 64, "BSD0", 4) == 0);
         if (i == 0) {
             static const uint8_t expected[] = "Version three patch\n";
-            TEST_CHECK(size == 68 + sizeof(expected) - 1 && target == sizeof(expected) - 1);
-            TEST_CHECK(memcmp(payload + 68, expected, sizeof(expected) - 1) == 0);
+            TEST_CHECK(size > 68 && target == sizeof(expected) - 1);
             TEST_CHECK(libmpq__file_offset(archive, number, &overview_offset) == 0);
         }
         if (i == 2)
@@ -1395,6 +1395,71 @@ test_v4_fixture_update(void)
     return 0;
 }
 
+/* Check a prefixed archive and reject invalid high-block-table positions. */
+static int
+test_prefixed_v2_high_table(void)
+{
+    uint8_t prefixed[32769];
+    uint8_t *extracted = NULL;
+    mpq_archive_s *archive = NULL;
+    size_t fixture_size;
+    size_t extracted_size;
+    char path[160];
+    char hash[65];
+    uint32_t number;
+    uint64_t positions[4];
+    FILE *file;
+    long length = -1;
+    int io_status = 0;
+
+    file = fopen(FIXTURE_DIR "/mpq-v2-features.mpq", "rb");
+    TEST_CHECK(file != NULL);
+    if (fseek(file, 0, SEEK_END) != 0 || (length = ftell(file)) < 0 ||
+        (uint64_t)length > sizeof(prefixed) - 1 || fseek(file, 0, SEEK_SET) != 0)
+        io_status = -1;
+    if (io_status == 0 && fread(prefixed + 1, 1, (size_t)length, file) != (size_t)length)
+        io_status = -1;
+    if (fclose(file) != 0)
+        io_status = -1;
+    TEST_CHECK(io_status == 0);
+    fixture_size = (size_t)length;
+    TEST_CHECK(fixture_size >= LIBMPQ_HEADER_WIRE_SIZE + LIBMPQ_HEADER_EX_WIRE_SIZE);
+    prefixed[0] = 0;
+    positions[0] = libmpq__load_le64(prefixed + 1 + LIBMPQ_HEADER_WIRE_SIZE);
+    positions[1] = UINT64_MAX;
+    positions[2] = (uint64_t)fixture_size - 1;
+    positions[3] = LIBMPQ_HEADER_WIRE_SIZE + LIBMPQ_HEADER_EX_WIRE_SIZE - 1;
+    TEST_CHECK(test_temp_path(path, sizeof(path), "prefixed-v2-high-table") == 0);
+
+    for (size_t i = 0; i < sizeof(positions) / sizeof(positions[0]); ++i) {
+        size_t written;
+        int closed;
+
+        libmpq__store_le64(prefixed + 1 + LIBMPQ_HEADER_WIRE_SIZE, positions[i]);
+        file = fopen(path, "wb");
+        TEST_CHECK(file != NULL);
+        written = fwrite(prefixed, 1, fixture_size + 1, file);
+        closed = fclose(file);
+        TEST_CHECK(written == fixture_size + 1 && closed == 0);
+        if (i != 0) {
+            TEST_CHECK(libmpq__archive_open(&archive, path, 1) == LIBMPQ_ERROR_FORMAT);
+            TEST_CHECK(archive == NULL);
+            continue;
+        }
+        TEST_CHECK(libmpq__archive_open(&archive, path, 1) == 0);
+        TEST_CHECK(libmpq__file_number(archive, "overview.txt", &number) == 0);
+        TEST_CHECK(test_archive_read(archive, number, &extracted, &extracted_size) == 0);
+        TEST_CHECK(test_sha256(extracted, extracted_size, hash) == 0);
+        TEST_CHECK(strcmp(hash, fixture_file_hashes[1][0]) == 0);
+        free(extracted);
+        extracted = NULL;
+        TEST_CHECK(libmpq__archive_close(archive) == 0);
+        archive = NULL;
+    }
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
 /* Verify both deterministic fixture formats against the embedded manifest. */
 int
 main(int argc, char **argv)
@@ -1430,6 +1495,7 @@ main(int argc, char **argv)
         TEST_CHECK(test_patch_fixture((uint32_t)(i + 1)) == 0);
     }
     if (argc == 1) {
+        TEST_CHECK(test_prefixed_v2_high_table() == 0);
         TEST_CHECK(test_v4_fixture(FIXTURE_DIR "/mpq-v4-features.mpq", 0) == 0);
         TEST_CHECK(test_v4_fixture(FIXTURE_DIR "/mpq-v4-features.mpqe", 1) == 0);
         TEST_CHECK(test_v4_fixture_update() == 0);

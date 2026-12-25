@@ -2,7 +2,7 @@
 # Keep the release version synchronized with AC_INIT in configure.ac;
 # it is independent of the Libtool ABI version.
 cmake_minimum_required(VERSION 3.21)
-project(libmpq VERSION 0.9.1 LANGUAGES C)
+project(libmpq VERSION 0.9.2 LANGUAGES C)
 
 # Native Windows/MSVC frontend. Autotools is canonical for Unix and MinGW-w64.
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
@@ -222,12 +222,14 @@ if(BUILD_TESTING)
     add_library(mpq-fault-base STATIC $<TARGET_OBJECTS:mpq-core>)
     set_target_properties(mpq-fault-base PROPERTIES LINKER_LANGUAGE C)
 
-    # Recompile just the four modules that own the tested allocations.
+    # Recompile only modules that own the tested allocations.
     add_library(mpq-fault-alloc OBJECT
         src/mpq-writer.c
         src/mpq-file.c
         src/mpq-compression.c
         src/mpq-pkware.c
+        src/mpq-wave.c
+        src/mpq-patch-reader.c
     )
     target_include_directories(mpq-fault-alloc PRIVATE include src)
     target_link_libraries(mpq-fault-alloc PRIVATE ${codec_libraries})
@@ -247,7 +249,10 @@ if(BUILD_TESTING)
         $<TARGET_OBJECTS:mpq-fault-alloc>
     )
     target_include_directories(test-writer-alloc PRIVATE include src tests)
-    target_compile_definitions(test-writer-alloc PRIVATE VERSION="${PROJECT_VERSION}")
+    target_compile_definitions(test-writer-alloc PRIVATE
+        VERSION="${PROJECT_VERSION}"
+        FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+    )
     target_link_libraries(test-writer-alloc PRIVATE mpq-fault-base ${codec_libraries})
     target_link_libraries(test-writer-alloc PRIVATE bcrypt advapi32)
 

@@ -283,9 +283,10 @@ Use `libmpq__archive_add_data()` to add an in-memory source in one call, or
 
 SINGLE storage is independent of the archive sector size. A newly oversized
 unit buffers its complete declared input, is encoded/encrypted once, and remains
-one logical block without a sector-offset or sector-CRC table. The new path is
-limited to min(INT32_MAX, UINT32_MAX, SIZE_MAX) by current representation and
-one-block reader transfer types, with additional codec and output-extent checks.
+one logical block without a sector-offset or sector-CRC table. The writer
+currently limits this oversized single-unit path to `INT32_MAX`, subject to
+`UINT32_MAX`, `SIZE_MAX`, codec and output-extent checks. The reader validates
+existing single-unit members separately.
 Existing inputs fitting a configured sector retain their prior behavior.
 Encoding may require several times the input size in memory. There is no fixed
 MiB cap or library-managed memory budget. Applications handling untrusted sizes
@@ -297,8 +298,8 @@ KEY adjustments, generated listfile defaults and physical patch defaults remain.
 The ordinary `test-writer` regression exercises the production library and its
 normal private objects. A separate focused `test-writer-alloc` executable runs
 portable deterministic allocation faults without repeating the full writer
-matrix. Only four private replacement modules (writer, filename, compression
-and PKWARE) receive a test-owned forced header through compiler options;
+matrix. Only the private allocation-owner modules receive a test-owned forced
+header through compiler options;
 production sources and installed artifacts have no test dependencies or runtime
 allocation dispatch. The focused executable uses its own plain API wrapper and
 a private static archive of already-built production objects, with ordinary
@@ -651,6 +652,14 @@ including on error. Commit rechecks the destination's filesystem identity
 immediately before atomic replacement, but this is best effort and does not
 lock out a concurrent change between check and publication.
 
+Update destinations must reside in a trusted directory. Another actor able
+to replace temporary names in that directory can interfere with staging and
+publication. POSIX updates restore owner, group and mode before publication;
+Linux updates also retain the original POSIX access ACL or remove an
+inherited POSIX access ACL when the original has none. If required
+restoration fails, commit leaves the original archive in place. Other POSIX
+ACL models are not preserved. Windows retains its existing DACL copy.
+
 Add operations take no selector: `mpq_file_options_s.locale` and `.platform`
 define the identity to create for an absent filename. Replacement uses the
 ordinary or exact lookup to find an existing identity and keeps its tuple;
@@ -928,8 +937,8 @@ Replacement options control storage of the patch member inside the patch
 archive, not storage of the resulting file in the patched view.
 
 The private `mpq-patch-writer` module stages a same-directory temporary
-archive. It writes named replacements as PTCH BSD0 members when a
-deterministic binary delta is smaller than PTCH COPY, and uses COPY otherwise.
+archive. It writes named replacements as PTCH COPY members when content is
+unchanged and uses BSD0 for changed content.
 Deletions are delete markers. It publishes only on finish; abort discards the
 temporary output. Finish and abort consume the handle even when they report an
 error; the pointer must not be reused. Patch creation does not rename
@@ -1508,7 +1517,7 @@ matching JDK. The launcher compiles for Java 22 and exercises both default
 discovery and the explicit override, including positioned-source reads:
 
 ```sh
-bash scripts/test-java.sh sdk /path/to/sdk 0.9.1 x86_64
+bash scripts/test-java.sh sdk /path/to/sdk 0.9.2 x86_64
 ```
 
 Use `aarch64` for an ARM64 SDK. On Windows, run the launcher in Git Bash

@@ -290,6 +290,27 @@ stream_flush_sector(mpq_writer_s *writer)
     /* Reject an extra flush before touching the archive stream. */
     if (writer->sector_index >= writer->block_count)
         return LIBMPQ_ERROR_SIZE;
+    if (writer->sector_index != 0 &&
+        (requested & (LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO))) {
+        uint64_t start = (uint64_t)writer->sector_index * writer->data_capacity;
+        uint64_t end = start + writer->data_size;
+        uint64_t pcm_end = (uint64_t)writer->wave_data_offset + writer->wave_data_size;
+        uint32_t frame_size = (uint32_t)writer->wave_channels * 2u;
+        uint32_t mode = writer->wave_channels == 1 ? LIBMPQ_COMPRESSION_WAVE_MONO
+                                                   : LIBMPQ_COMPRESSION_WAVE_STEREO;
+
+        if (writer->wave_channels == 0 || (requested & mode) == 0 ||
+            start < writer->wave_data_offset || end > pcm_end ||
+            (start - writer->wave_data_offset) % frame_size != 0 ||
+            writer->data_size < frame_size || writer->data_size % frame_size != 0) {
+            requested &= ~(LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO);
+
+            if (!libmpq__compression_allowed(
+                    writer_codec_version(archive), requested, compression_policy(archive)
+                ))
+                requested = 0;
+        }
+    }
     if ((writer->options.flags & LIBMPQ_FILE_FLAG_COMPRESS) != 0)
         result = libmpq__compression_encode_sector(
             writer->data, writer->data_size, requested, writer_codec_version(archive),
@@ -334,6 +355,9 @@ stream_flush_sector(mpq_writer_s *writer)
         if (libmpq__wave_probe_pcm16_prefix(
                 writer->data, writer->data_size, (uint64_t)writer->expected, &wave
             ) == 0) {
+            writer->wave_channels = wave.channels;
+            writer->wave_data_offset = wave.data_offset;
+            writer->wave_data_size = wave.data_size;
             writer->options.compression_next &=
                 ~(LIBMPQ_COMPRESSION_WAVE_MONO | LIBMPQ_COMPRESSION_WAVE_STEREO);
             writer->options.compression_next |=
@@ -2219,6 +2243,7 @@ writer_file_begin(
 {
     mpq_file_options_s defaults = { 0, 0, 0, 0, 0 };
     mpq_writer_s *w;
+    uint64_t blocks = 1;
     if (a != NULL && a->write_error != 0)
         return a->write_error;
     if (a != NULL && a->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4 && a->write_finalized)
@@ -2251,6 +2276,16 @@ writer_file_begin(
     if ((options->flags & LIBMPQ_FILE_FLAG_DELETE_MARKER) != 0 &&
         (!a->write_patch_mode || options->flags != LIBMPQ_FILE_FLAG_DELETE_MARKER || size != 0))
         return LIBMPQ_ERROR_FORMAT;
+    if (a->write_sector_size == 0)
+        return LIBMPQ_ERROR_FORMAT;
+    if ((options->flags & LIBMPQ_FILE_FLAG_SINGLE) == 0) {
+        blocks =
+            (uint64_t)size / a->write_sector_size + ((uint64_t)size % a->write_sector_size != 0);
+        if (blocks > UINT32_MAX)
+            return LIBMPQ_ERROR_SIZE;
+        if (blocks == 0)
+            blocks = 1;
+    }
     if (libmpq__attributes_write_flags(a) != 0) {
         uint32_t reserved = 1u + ((a->write_flags & LIBMPQ_ARCHIVE_CREATE_LISTFILE) != 0);
         uint32_t hash1;
@@ -2336,7 +2371,7 @@ writer_file_begin(
     w->data_capacity = a->write_sector_size;
     if ((options->flags & LIBMPQ_FILE_FLAG_SINGLE) != 0 && (uint64_t)size > w->data_capacity) {
 
-        /* New one-block output must remain representable by the existing reader. */
+        /* Single-unit writes currently require a signed 32-bit member size. */
         if ((uint64_t)size > INT32_MAX || (uint64_t)size > UINT32_MAX ||
             (uint64_t)size > SIZE_MAX) {
             free(w);
@@ -2371,17 +2406,7 @@ writer_file_begin(
         w->options.compression_first = LIBMPQ_COMPRESSION_ZLIB;
     if (w->options.compression_next == 0)
         w->options.compression_next = w->options.compression_first;
-    if (a->write_sector_size == 0) {
-        free(w->name);
-        free(w->data);
-        free(w);
-        return LIBMPQ_ERROR_FORMAT;
-    }
-    w->block_count = (w->options.flags & LIBMPQ_FILE_FLAG_SINGLE)
-                         ? 1
-                         : (uint32_t)((size + a->write_sector_size - 1) / a->write_sector_size);
-    if (w->block_count == 0)
-        w->block_count = 1;
+    w->block_count = (uint32_t)blocks;
     w->payload_offset = (uint64_t)writer_output_tell(a);
     if (w->payload_offset > (uint64_t)INT64_MAX - prefix_size) {
         free(w->data);

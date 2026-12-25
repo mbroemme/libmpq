@@ -8,6 +8,7 @@
 """End-to-end tests for the public Python binding and native libmpq ABI."""
 
 import array
+import copy
 import ctypes
 import concurrent.futures
 import gc
@@ -53,8 +54,8 @@ STRONG_PRIVATE_KEY = STRONG_PUBLIC_KEY[:256] + bytes.fromhex(
 
 
 @pytest.mark.parametrize("version,wire", [
-    (1, "505443485400000088010000100000004d44355f28000000f5e506c1646586cd587606b06204f1edbd9130574d913d6ccec47d341a29d0625846524d1c000000434f50595061746368206c61796572206f6e650a"),
-    (2, "505443485600000088010000120000004d44355f28000000f5e506c1646586cd587606b06204f1ed78a901df03758fa62e8d0471968d79345846524d1e000000434f505956657273696f6e2074776f2070617463680a"),
+    (1, "505443488000000088010000100000004d44355f28000000f5e506c1646586cd587606b06204f1edbd9130574d913d6ccec47d341a29d0625846524d3600000042534430000000008842534449464634300c0680100680100680100a88fcf90bf048ae07fa070085ffad06fff7ea"),
+    (2, "505443488200000088010000120000004d44355f28000000f5e506c1646586cd587606b06204f1ed78a901df03758fa62e8d0471968d79345846524d3800000042534430000000008842534449464634300c0680120680120680120a8202fd09008d49fd09b90212fcad07f206430798"),
 ])
 def test_patch_payload_fixtures(version, wire):
     expected = bytes.fromhex(wire)
@@ -86,15 +87,15 @@ def test_patch_payload_integrity():
     wire[payload_start - 16] ^= 1  # Patch-info MD5, not PTCH contents.
     with mpq.Archive.open_io(io.BytesIO(wire), len(wire)) as archive:
         entry = archive["overview.txt"]
-        assert entry.patch_payload_size == 84
+        assert entry.patch_payload_size == 110
         with pytest.raises(mpq.LibmpqFormatError):
             entry.read_patch_payload()
-        destination = bytearray(b"!" * 84)
+        destination = bytearray(b"!" * 110)
         with pytest.raises(mpq.LibmpqFormatError) as caught:
             entry.read_patch_payload_into(destination)
         assert caught.value.code == mpq.ERROR_FORMAT
         assert not hasattr(caught.value, "transferred")
-        assert destination == b"!" * 84
+        assert destination == b"!" * 110
 
 
 @pytest.mark.parametrize("kind", ["file", "block", "patch_payload", "stream"])
@@ -543,7 +544,7 @@ def test_patch_creation_binding(tmp_path, version):
         entry = archive["path"]
         assert entry.flags & mpq.FILE_FLAG_ENCRYPTED
         payload = entry.read_patch_payload("path")
-        assert payload[:4] == b"PTCH" and payload[68:] == b"from path"
+        assert payload[:4] == b"PTCH" and payload[64:68] == b"BSD0"
         assert len(payload) == entry.patch_payload_size
         with pytest.raises(mpq.LibmpqError):
             entry.read_patch_payload("wrong-name")
@@ -998,6 +999,68 @@ def test_custom_io_source_is_released_after_last_derived_handle():
     stream.close()
     gc.collect()
     assert reference() is None
+
+
+@pytest.mark.parametrize("owner_type,attribute,release", [
+    (mpq.Archive, "_mpq", "libmpq__archive_close"),
+    (mpq.Writer, "_mpq", "libmpq__archive_close"),
+    (mpq.WriterFile, "_writer", "libmpq__writer_finish"),
+    (mpq.Update, "_update", "libmpq__update_abort"),
+    (mpq.Patch, "_patch", "libmpq__patch_abort"),
+    (mpq.MpqStream, "_stream", "libmpq__stream_close"),
+])
+def test_native_handle_owners_reject_copy(monkeypatch, owner_type, attribute, release):
+    calls = []
+
+    def close_native(handle):
+        calls.append(handle.value)
+        return 0
+
+    monkeypatch.setattr(mpq.libmpq, release, close_native)
+    owner = object.__new__(owner_type)
+    setattr(owner, attribute, ctypes.c_void_p(12345))
+    if owner_type in (mpq.Archive, mpq.Writer):
+        owner._opened = True
+    if owner_type is mpq.Archive:
+        owner._host_path = None
+        owner._source_state = None
+    elif owner_type is mpq.Writer:
+        owner._sink_state = None
+    elif owner_type is mpq.WriterFile:
+        owner._archive = type("OpenWriter", (), {"_opened": True})()
+    elif owner_type is mpq.MpqStream:
+        owner._source_state = None
+
+    try:
+        with pytest.raises(TypeError):
+            copy.copy(owner)
+        with pytest.raises(TypeError):
+            copy.deepcopy(owner)
+        assert calls == []
+    finally:
+        owner.close()
+    assert calls == [12345]
+
+
+@pytest.mark.parametrize("value", [
+    mpq.ArchiveCreateOptions.defaults(),
+    mpq.FileCreateOptions.raw(),
+    mpq.ArchiveMetadata(1, 2, 0, 1, 1),
+    mpq.FileMetadata(1, 2, 0, 1, False, False, False),
+    mpq.FileIdentity(1, mpq.IDENTITY_CLASSIC, 0, 0),
+    mpq.FileAttributes(0, 0, 0, bytes(16), False),
+    mpq.VerificationResult(0, 0, 0),
+])
+def test_nonowning_values_remain_copyable(value):
+    for duplicate in (copy.copy(value), copy.deepcopy(value)):
+        assert type(duplicate) is type(value)
+        assert duplicate is not value
+        if isinstance(value, ctypes.Structure):
+            fields = (name for name, _ in value._fields_)
+            assert all(getattr(duplicate, name) == getattr(value, name)
+                       for name in fields)
+        else:
+            assert duplicate == value
 
 
 def test_weak_signature(tmp_path):
@@ -1840,7 +1903,7 @@ def test_open_patch_stream_detached(tmp_path):
     base, first, last = archives
     with base, first, last:
         assert first[name].read_patch_payload()[64:68] == b"BSD0"
-        assert last[name].read_patch_payload()[64:68] == b"COPY"
+        assert last[name].read_patch_payload()[64:68] == b"BSD0"
         with pytest.raises(ValueError):
             base.open_patch_stream(name, [first], [])
         with pytest.raises(ValueError):

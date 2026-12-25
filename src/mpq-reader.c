@@ -490,6 +490,7 @@ classic_table_load(mpq_archive_s *archive, int block, size_t decoded, uint8_t **
                                     ((uint64_t)archive->mpq_header_ex.hash_table_offset_high << 32);
     uint64_t base = (uint64_t)archive->archive_offset;
     int32_t result = classic_table_size(archive, block, decoded, &stored);
+    int64_t decoded_result;
     *data = NULL;
     if (result != 0 || decoded == 0)
         return result;
@@ -536,19 +537,21 @@ classic_table_load(mpq_archive_s *archive, int block, size_t decoded, uint8_t **
         result = LIBMPQ_ERROR_MALLOC;
         goto done;
     }
-    result = libmpq__compression_decompress_table(
+    decoded_result = libmpq__compression_decompress_table(
         input, (uint32_t)stored, output, (uint32_t)decoded, archive->mpq_header.version
     );
-    if (result < 0 && result != LIBMPQ_ERROR_MALLOC)
+    if (decoded_result < 0 && decoded_result != LIBMPQ_ERROR_MALLOC)
         result = LIBMPQ_ERROR_UNPACK;
-    if (result >= 0) {
-        if ((size_t)result != decoded)
+    else if (decoded_result >= 0) {
+        if ((size_t)decoded_result != decoded)
             result = LIBMPQ_ERROR_UNPACK;
         else {
             *data = output;
             output = NULL;
             result = 0;
         }
+    } else {
+        result = LIBMPQ_ERROR_MALLOC;
     }
 done:
     free(output);
@@ -572,6 +575,7 @@ ext_table_load(
     size_t payload_size;
     int v4 = archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4;
     int32_t result;
+    int64_t decoded_result;
     *output = NULL;
     *output_size = 0;
     if (archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_4 &&
@@ -641,11 +645,11 @@ ext_table_load(
     }
     libmpq__crypto_decrypt_block(payload, (uint32_t)payload_size, key);
     if (payload_size < data_size) {
-        result = libmpq__compression_decompress_table(
+        decoded_result = libmpq__compression_decompress_table(
             payload, (uint32_t)payload_size, decoded + sizeof(envelope), data_size,
             archive->mpq_header.version
         );
-        if (result != (int32_t)data_size) {
+        if (decoded_result != data_size) {
             result = LIBMPQ_ERROR_FORMAT;
             goto done;
         }
@@ -1353,7 +1357,7 @@ libmpq__reader_packed_block_check(
 }
 
 /* Invoke the same codec selection for normal reads and retained sectors. */
-int32_t
+int64_t
 libmpq__reader_packed_block_decode(
     uint32_t flags, uint32_t version, uint8_t *packed, uint32_t size, uint8_t *out,
     uint32_t plain_size
@@ -1362,7 +1366,7 @@ libmpq__reader_packed_block_decode(
     uint32_t method = flags & (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE);
     if (method == (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE))
         return LIBMPQ_ERROR_UNPACK;
-    int32_t result = libmpq__compression_decompress_block(
+    int64_t result = libmpq__compression_decompress_block(
         packed, size, out, plain_size, method != 0 ? method : LIBMPQ_FLAG_COMPRESS_NONE, version
     );
     return result < 0 ? LIBMPQ_ERROR_UNPACK : result;
@@ -1389,6 +1393,133 @@ read_packed(mpq_archive_s *archive, uint32_t number, uint32_t block, uint8_t *bu
             return LIBMPQ_ERROR_DECRYPT;
     }
     return 0;
+}
+
+/* Keep the offset reference and the original block cipher seed for this reader. */
+int32_t
+libmpq__reader_packed_open(
+    mpq_packed_reader_s *reader, mpq_archive_s *archive, uint32_t number, uint32_t block,
+    const char *name, const uint32_t *seed
+)
+{
+    uint32_t length;
+    uint32_t block_seed;
+    uint32_t index;
+    int32_t status;
+
+    if (reader == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    memset(reader, 0, sizeof(*reader));
+    if (libmpq__reader_validate_file_number(archive, number) < 0 ||
+        libmpq__reader_validate_block_number(archive, number, block) < 0)
+        return LIBMPQ_ERROR_EXIST;
+    status = libmpq__reader_offsets_acquire_key(archive, number, name, seed);
+    if (status < 0)
+        return status;
+    status = reader_block_span(archive, number, block, &reader->offset, &length);
+    if (status < 0)
+        goto failed;
+    index = archive->mpq_map[number].entry_index;
+    if ((archive->mpq_entry[index].flags & LIBMPQ_FLAG_ENCRYPTED) != 0 && length >= 4) {
+        status = libmpq__reader_get_block_seed(archive, number, block, &block_seed);
+        if (status < 0)
+            goto failed;
+        reader->cipher[0] = block_seed;
+        reader->cipher[1] = 0xeeeeeeee;
+        reader->encrypted = 1;
+    }
+    reader->archive = archive;
+    reader->number = number;
+    reader->length = length;
+    return 0;
+failed:
+    (void)libmpq__reader_offsets_release(archive, number);
+    memset(reader, 0, sizeof(*reader));
+    return status;
+}
+
+/* Read an exact bounded source portion without advancing on a short read. */
+static int32_t
+packed_reader_fetch(mpq_packed_reader_s *reader, uint8_t *buffer, uint32_t size)
+{
+    int32_t status = libmpq__source_read_at(
+        reader->archive->source, reader->offset + reader->fetched, buffer, size
+    );
+    if (status < 0) {
+        reader->failed = 1;
+        return status;
+    }
+    reader->fetched += size;
+    return 0;
+}
+
+/* Return plain packed bytes while decrypting only complete MPQ words. */
+int32_t
+libmpq__reader_packed_read(
+    mpq_packed_reader_s *reader, uint8_t *buffer, size_t capacity, size_t *transferred
+)
+{
+    size_t written = 0;
+    int32_t status;
+
+    if (transferred != NULL)
+        *transferred = 0;
+    if (reader == NULL || reader->archive == NULL || reader->failed || transferred == NULL ||
+        (capacity != 0 && buffer == NULL))
+        return LIBMPQ_ERROR_EXIST;
+    while (written < capacity && reader->position < reader->length) {
+        uint32_t available = reader->length - reader->position;
+        size_t wanted = capacity - written;
+        if (wanted > available)
+            wanted = available;
+        if (reader->pending_position < reader->pending_length) {
+            size_t pending = reader->pending_length - reader->pending_position;
+            if (wanted > pending)
+                wanted = pending;
+            memcpy(buffer + written, reader->pending + reader->pending_position, wanted);
+            reader->pending_position += (uint8_t)wanted;
+        } else if (reader->encrypted && reader->length - reader->fetched >= 4 && wanted >= 4) {
+            uint32_t direct = (uint32_t)(wanted > 4096 ? 4096 : wanted) & ~3U;
+            status = packed_reader_fetch(reader, buffer + written, direct);
+            if (status < 0)
+                return status;
+            libmpq__crypto_decrypt_chunk(buffer + written, direct, reader->cipher);
+            wanted = direct;
+        } else if (reader->encrypted) {
+            uint32_t next = reader->length - reader->fetched;
+            if (next > 4)
+                next = 4;
+            status = packed_reader_fetch(reader, reader->pending, next);
+            if (status < 0)
+                return status;
+            if (next == 4)
+                libmpq__crypto_decrypt_chunk(reader->pending, next, reader->cipher);
+            reader->pending_length = (uint8_t)next;
+            reader->pending_position = 0;
+            continue;
+        } else {
+            uint32_t direct = (uint32_t)(wanted > 4096 ? 4096 : wanted);
+            status = packed_reader_fetch(reader, buffer + written, direct);
+            if (status < 0)
+                return status;
+            wanted = direct;
+        }
+        written += wanted;
+        reader->position += (uint32_t)wanted;
+    }
+    *transferred = written;
+    return 0;
+}
+
+int32_t
+libmpq__reader_packed_close(mpq_packed_reader_s *reader)
+{
+    int32_t status;
+    if (reader == NULL || reader->archive == NULL)
+        return LIBMPQ_ERROR_EXIST;
+    status = libmpq__reader_offsets_release(reader->archive, reader->number);
+    memset(reader, 0, sizeof(*reader));
+    return status;
 }
 
 /* Inspect the stored method without a sector-sized buffer or decompression. */
@@ -1506,11 +1637,10 @@ sector_checksums(mpq_archive_s *archive, uint32_t number, uint32_t **checksums)
     status = libmpq__source_read_at(archive->source, offset, packed, packed_size);
     if (status < 0)
         goto cleanup;
-    status = libmpq__compression_decompress_block(
-        packed, packed_size, (uint8_t *)table, size, LIBMPQ_FLAG_COMPRESS_MULTI,
-        archive->mpq_header.version
-    );
-    if (status < 0 || (uint64_t)status != size) {
+    if (libmpq__compression_decompress_block(
+            packed, packed_size, (uint8_t *)table, size, LIBMPQ_FLAG_COMPRESS_MULTI,
+            archive->mpq_header.version
+        ) != (int64_t)size) {
         status = LIBMPQ_ERROR_FORMAT;
         goto cleanup;
     }
@@ -1543,7 +1673,8 @@ libmpq__reader_block_read(
     int32_t result;
     if (lossy != NULL)
         *lossy = 0;
-    if (libmpq__reader_validate_block_number(archive, number, block) < 0)
+    if (libmpq__reader_validate_file_number(archive, number) < 0 ||
+        libmpq__reader_validate_block_number(archive, number, block) < 0)
         return LIBMPQ_ERROR_EXIST;
     result = libmpq__reader_offsets_acquire(archive, number, NULL);
     if (result < 0)
@@ -1567,6 +1698,7 @@ libmpq__reader_block_read_acquired(
     uint32_t in_size;
     libmpq__off_t unpacked_size;
     uint8_t *in_buf;
+    int64_t decoded = 0;
     int32_t result = reader_block_span(mpq_archive, file_number, block_number, &offset, &in_size);
 
     if (result != 0)
@@ -1593,7 +1725,7 @@ libmpq__reader_block_read_acquired(
         libmpq__reader_packed_block_check(
             flags, in_buf, in_size, (uint32_t)unpacked_size, checksum, mismatches, lossy
         );
-        result = libmpq__reader_packed_block_decode(
+        decoded = libmpq__reader_packed_block_decode(
             flags, mpq_archive->mpq_header.version, in_buf, in_size, out_buf,
             (uint32_t)unpacked_size
         );
@@ -1602,8 +1734,10 @@ libmpq__reader_block_read_acquired(
         free(in_buf);
     if (result < 0)
         return result;
+    if (decoded < 0)
+        return LIBMPQ_ERROR_UNPACK;
     if (transferred != NULL)
-        *transferred = result;
+        *transferred = decoded;
     return 0;
 }
 
@@ -2402,6 +2536,19 @@ libmpq__reader_archive_open_source(
             ) < 0) {
             result = LIBMPQ_ERROR_FORMAT;
             goto error;
+        }
+        if ((*mpq_archive)->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_2) {
+            uint64_t base = (uint64_t)archive_offset;
+            uint64_t position = (*mpq_archive)->mpq_header_ex.extended_offset;
+
+            /* The v2 size field can wrap; use the physical archive span. */
+            if (base > (*mpq_archive)->file_size ||
+                position < (*mpq_archive)->mpq_header.header_size ||
+                position > (*mpq_archive)->file_size - base ||
+                (uint64_t)table_bytes > (*mpq_archive)->file_size - base - position) {
+                result = LIBMPQ_ERROR_FORMAT;
+                goto error;
+            }
         }
         if (table_bytes != 0 && (table_data = malloc(table_bytes)) == NULL) {
             result = LIBMPQ_ERROR_MALLOC;

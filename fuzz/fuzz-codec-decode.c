@@ -37,8 +37,9 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     uint32_t output_size;
     uint8_t *output;
+    int64_t result;
 
-    if (size < LIBMPQ_FUZZ_CODEC_FRAME_SIZE) {
+    if (size < LIBMPQ_FUZZ_CODEC_FRAME_SIZE || size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE > UINT32_MAX) {
         return 0;
     }
 
@@ -47,46 +48,52 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         return 0;
     }
 
-    output = malloc(output_size);
+    output = malloc((size_t)output_size + 2U);
     if (output == NULL) {
         return 0;
     }
 
+    output[0] = 0xa5;
+    output[output_size + 1U] = 0xa5;
+
 #if LIBMPQ_FUZZ_CODEC == LIBMPQ_COMPRESSION_PKZIP
-    (void)libmpq__compression_decompress_pkzip(
+    result = libmpq__compression_decompress_pkzip(
         (uint8_t *)(data + LIBMPQ_FUZZ_CODEC_FRAME_SIZE),
-        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output, output_size
+        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output + 1, output_size
     );
 #elif LIBMPQ_FUZZ_CODEC == LIBMPQ_COMPRESSION_HUFFMAN
-    (void)libmpq__compression_decompress_huffman(
+    result = libmpq__compression_decompress_huffman(
         (uint8_t *)(data + LIBMPQ_FUZZ_CODEC_FRAME_SIZE),
-        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output, output_size
+        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output + 1, output_size
     );
 #elif LIBMPQ_FUZZ_CODEC == LIBMPQ_COMPRESSION_ZLIB
-    (void)libmpq__compression_decompress_zlib(
+    result = libmpq__compression_decompress_zlib(
         (uint8_t *)(data + LIBMPQ_FUZZ_CODEC_FRAME_SIZE),
-        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output, output_size
+        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output + 1, output_size
     );
 #elif LIBMPQ_FUZZ_CODEC == LIBMPQ_COMPRESSION_BZIP2
-    (void)libmpq__compression_decompress_bzip2(
+    result = libmpq__compression_decompress_bzip2(
         (uint8_t *)(data + LIBMPQ_FUZZ_CODEC_FRAME_SIZE),
-        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output, output_size
+        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output + 1, output_size
     );
 #elif LIBMPQ_FUZZ_CODEC == LIBMPQ_COMPRESSION_SPARSE
-    (void)libmpq__compression_decompress_sparse(
+    result = libmpq__compression_decompress_sparse(
         (uint8_t *)(data + LIBMPQ_FUZZ_CODEC_FRAME_SIZE),
-        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output, output_size
+        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output + 1, output_size
     );
 #elif LIBMPQ_FUZZ_CODEC == LIBMPQ_COMPRESSION_LZMA
-    (void)libmpq__compression_decompress_multi(
+    result = libmpq__compression_decompress_multi(
         (uint8_t *)(data + LIBMPQ_FUZZ_CODEC_FRAME_SIZE),
-        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output, output_size,
+        (uint32_t)(size - LIBMPQ_FUZZ_CODEC_FRAME_SIZE), output + 1, output_size,
         LIBMPQ_ARCHIVE_VERSION_2
     );
 #else
 #error "Unsupported focused codec"
 #endif
 
+    if (output[0] != 0xa5 || output[output_size + 1U] != 0xa5 ||
+        (result >= 0 && (uint64_t)result > output_size))
+        abort();
     free(output);
     return 0;
 }

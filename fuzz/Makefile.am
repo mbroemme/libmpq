@@ -10,9 +10,11 @@ noinst_PROGRAMS = \
 	fuzz-lzma-decode \
 	fuzz-mpqe-open \
 	fuzz-patch-apply \
+	fuzz-patch-chain \
 	fuzz-pkware-decode \
 	fuzz-sector-decode \
 	fuzz-sparse-decode \
+	fuzz-update-transaction \
 	fuzz-wave-decode \
 	fuzz-writer-roundtrip \
 	fuzz-zlib-decode
@@ -35,6 +37,12 @@ fuzz_patch_apply_SOURCES = fuzz-patch-apply.c
 fuzz_patch_apply_LDADD = $(top_builddir)/src/libmpq-fuzz-internal.la $(LIBS)
 fuzz_patch_apply_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 
+fuzz_patch_chain_SOURCES = fuzz-patch-chain.c
+fuzz_patch_chain_CPPFLAGS = $(AM_CPPFLAGS) \
+	-DLIBMPQ_FUZZ_FIXTURE_DIR='"$(abs_top_srcdir)/tests/fixtures"'
+fuzz_patch_chain_LDADD = $(top_builddir)/src/libmpq.la
+fuzz_patch_chain_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
+
 # Link the public archive-opening API target with the normal shared library.
 fuzz_archive_open_SOURCES = fuzz-archive-open.c
 fuzz_archive_open_LDADD = $(top_builddir)/src/libmpq.la
@@ -45,13 +53,17 @@ fuzz_mpqe_open_SOURCES = fuzz-mpqe-open.c fuzz-common.h
 fuzz_mpqe_open_LDADD = $(top_builddir)/src/libmpq.la
 fuzz_mpqe_open_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 
-# Link reader and writer API targets with the normal shared library.
+# Link read-only API targets with the normal shared library.
 fuzz_file_read_SOURCES = fuzz-file-read.c fuzz-common.h
 fuzz_file_read_LDADD = $(top_builddir)/src/libmpq.la
 fuzz_file_read_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
+# The writer target also validates its PCM extent through a private parser.
 fuzz_writer_roundtrip_SOURCES = fuzz-writer-roundtrip.c
-fuzz_writer_roundtrip_LDADD = $(top_builddir)/src/libmpq.la
+fuzz_writer_roundtrip_LDADD = $(top_builddir)/src/libmpq-fuzz-internal.la $(LIBS)
 fuzz_writer_roundtrip_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
+fuzz_update_transaction_SOURCES = fuzz-update-transaction.c
+fuzz_update_transaction_LDADD = $(top_builddir)/src/libmpq.la
+fuzz_update_transaction_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 fuzz_encrypted_archive_SOURCES = fuzz-encrypted-archive.c fuzz-common.h
 fuzz_encrypted_archive_LDADD = $(top_builddir)/src/libmpq.la
 fuzz_encrypted_archive_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
@@ -104,6 +116,8 @@ EXTRA_DIST = \
 	fuzz-file-read.c \
 	fuzz-mpqe-open.c \
 	fuzz-patch-apply.c \
+	fuzz-patch-chain.c \
 	fuzz-sector-decode.c \
+	fuzz-update-transaction.c \
 	fuzz-wave-decode.c \
 	fuzz-writer-roundtrip.c

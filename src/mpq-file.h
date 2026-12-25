@@ -61,9 +61,19 @@ int32_t libmpq__directory_remove(mpq_directory_s *directory, const char *name);
 int32_t libmpq__directory_replace(
     mpq_directory_s *directory, const char *temporary, const char *destination
 );
+
+#ifdef _WIN32
+
+/* Copy the original Windows DACL to the staged pathname. */
 int32_t libmpq__directory_copy_security(
     mpq_directory_s *directory, const char *source, const char *destination
 );
+#else
+
+/* Restore POSIX ownership, mode and Linux ACL on a borrowed stage stream. */
+int32_t
+libmpq__directory_copy_security(mpq_directory_s *directory, const char *source, FILE *replacement);
+#endif
 void libmpq__directory_close(mpq_directory_s *directory);
 
 #endif /* LIBMPQ_FILE_H */

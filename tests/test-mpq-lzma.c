@@ -19,8 +19,10 @@
 
 /* Exercise MPQ v2+ LZMA creation, readback, and version validation. */
 #include "mpq-compression.h"
+#include "mpq-endian.h"
 #include "test-mpq-helper.h"
 
+#include <lzma.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +38,264 @@ static const uint8_t stormlib_no_eopm_packed[] = {
 };
 static const uint8_t stormlib_no_eopm_expected[] =
     "StormLib-compatible no-EOPM LZMA regression vector.\n";
+
+typedef struct
+{
+    const uint8_t *input;
+    size_t input_size;
+    size_t input_position;
+    size_t input_chunk;
+    size_t fail_after;
+    size_t zero_after;
+    int invalid_count;
+    uint8_t *output;
+    size_t output_position;
+    size_t output_capacity;
+    int fail_output;
+} lzma_incremental_test_s;
+
+static int32_t
+lzma_incremental_read(void *context, uint8_t *buffer, size_t capacity, size_t *transferred)
+{
+    lzma_incremental_test_s *test = context;
+    size_t size = test->input_size - test->input_position;
+    *transferred = 0;
+    if (test->fail_after != 0 && test->input_position >= test->fail_after)
+        return LIBMPQ_ERROR_READ;
+    if (test->zero_after != 0 && test->input_position >= test->zero_after)
+        return 0;
+    if (test->invalid_count) {
+        *transferred = capacity + 1;
+        return 0;
+    }
+    if (size > capacity)
+        size = capacity;
+    if (size > test->input_chunk)
+        size = test->input_chunk;
+    memcpy(buffer, test->input + test->input_position, size);
+    test->input_position += size;
+    *transferred = size;
+    return 0;
+}
+
+static int32_t
+lzma_incremental_write(void *context, const uint8_t *buffer, size_t size)
+{
+    lzma_incremental_test_s *test = context;
+    if (test->fail_output)
+        return LIBMPQ_ERROR_WRITE;
+    if (size > test->output_capacity - test->output_position)
+        return LIBMPQ_ERROR_SIZE;
+    memcpy(test->output + test->output_position, buffer, size);
+    test->output_position += size;
+    return 0;
+}
+
+static int32_t
+lzma_incremental_decode(
+    lzma_incremental_test_s *test, uint32_t version, uint64_t input_size, uint64_t output_capacity,
+    size_t output_chunk, uint64_t *consumed, uint64_t *produced
+)
+{
+    test->input_position = 0;
+    test->output_position = 0;
+    return libmpq__compression_decode_incremental(
+        LIBMPQ_COMPRESSION_LZMA_METHOD, version, input_size, output_capacity, output_chunk, 0, 0,
+        lzma_incremental_read, test, lzma_incremental_write, test, consumed, produced
+    );
+}
+
+/* Preserve markerless output while checking bounds and failure cleanup. */
+static int
+test_incremental_lzma(void)
+{
+    static const size_t chunks[] = { 1, 3, 4096 };
+    uint8_t packed[sizeof(stormlib_no_eopm_packed)];
+    uint8_t output[sizeof(stormlib_no_eopm_expected) + 1];
+    lzma_incremental_test_s test = { 0 };
+    uint64_t consumed;
+    uint64_t produced;
+    int32_t status;
+    size_t i;
+
+    memcpy(packed, stormlib_no_eopm_packed, sizeof(packed));
+    test.input = packed + 1;
+    test.input_size = sizeof(packed) - 1;
+    test.output = output + 1;
+    test.output_capacity = sizeof(stormlib_no_eopm_expected) - 1;
+    for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); i++) {
+        test.input_chunk = chunks[i];
+        memset(output, 0xa5, sizeof(output));
+        status = lzma_incremental_decode(
+            &test, LIBMPQ_ARCHIVE_VERSION_2, test.input_size, test.output_capacity, chunks[i],
+            &consumed, &produced
+        );
+        TEST_CHECK(status == 0 && consumed == test.input_size);
+        TEST_CHECK(produced == test.output_capacity && test.output_position == produced);
+        TEST_CHECK(memcmp(output + 1, stormlib_no_eopm_expected, produced) == 0);
+        TEST_CHECK(output[0] == 0xa5 && output[produced + 1] == 0xa5);
+    }
+    test.input_position = 0;
+    test.output_position = 0;
+    TEST_CHECK(
+        libmpq__compression_decode_incremental(
+            LIBMPQ_COMPRESSION_LZMA_METHOD, LIBMPQ_ARCHIVE_VERSION_2, test.input_size,
+            test.output_capacity, 7, 1, 1, lzma_incremental_read, &test, lzma_incremental_write,
+            &test, &consumed, &produced
+        ) == 0
+    );
+    status = lzma_incremental_decode(
+        &test, LIBMPQ_ARCHIVE_VERSION_1, test.input_size, test.output_capacity, 7, &consumed,
+        &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_UNPACK);
+    status = lzma_incremental_decode(
+        &test, LIBMPQ_ARCHIVE_VERSION_2, test.input_size - 8, test.output_capacity, 7, &consumed,
+        &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_UNPACK && consumed == 0 && produced == 0);
+    status = lzma_incremental_decode(
+        &test, LIBMPQ_ARCHIVE_VERSION_2, test.input_size, test.output_capacity - 1, 7, &consumed,
+        &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_UNPACK && consumed == 0 && produced == 0);
+    test.input_chunk = 1;
+    test.fail_after = 1;
+    status = lzma_incremental_decode(
+        &test, LIBMPQ_ARCHIVE_VERSION_2, test.input_size, test.output_capacity, 7, &consumed,
+        &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_READ && consumed == 0 && produced == 0);
+    test.fail_after = 0;
+    test.zero_after = 1;
+    status = lzma_incremental_decode(
+        &test, LIBMPQ_ARCHIVE_VERSION_2, test.input_size, test.output_capacity, 7, &consumed,
+        &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_READ && consumed == 0 && produced == 0);
+    test.zero_after = 0;
+    test.invalid_count = 1;
+    status = lzma_incremental_decode(
+        &test, LIBMPQ_ARCHIVE_VERSION_2, test.input_size, test.output_capacity, 7, &consumed,
+        &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_READ && consumed == 0 && produced == 0);
+    test.invalid_count = 0;
+    test.fail_output = 1;
+    status = lzma_incremental_decode(
+        &test, LIBMPQ_ARCHIVE_VERSION_2, test.input_size, test.output_capacity, 7, &consumed,
+        &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_WRITE && consumed == 0 && produced == 0);
+    test.fail_output = 0;
+    packed[4] = 0xff;
+    packed[5] = 0xff;
+    packed[6] = 0xff;
+    status = lzma_incremental_decode(
+        &test, LIBMPQ_ARCHIVE_VERSION_2, test.input_size, UINT64_MAX, 7, &consumed, &produced
+    );
+    TEST_CHECK(status == LIBMPQ_ERROR_UNPACK && consumed == 0 && produced == 0);
+    return 0;
+}
+
+/* Decode raw LZMA1 streams with an end marker at several output sizes. */
+static int
+test_incremental_lzma_encoded(size_t plain_size)
+{
+    lzma_options_lzma options;
+    lzma_filter filters[2] = { { LZMA_FILTER_LZMA1, &options }, { LZMA_VLI_UNKNOWN, NULL } };
+    lzma_incremental_test_s test = { 0 };
+    uint8_t *plain = malloc(plain_size + 1);
+    uint8_t *packed = malloc(plain_size + 2048);
+    uint8_t *output = malloc(plain_size + 2);
+    uint8_t *complete = malloc(plain_size + 2);
+    size_t encoded = 0;
+    size_t packed_size;
+    uint64_t consumed;
+    uint64_t produced;
+    size_t i;
+    uint32_t random_state = 0x87654321U;
+    int test_failed = 1;
+
+    TEST_CHECK_CLEAN(plain != NULL && packed != NULL && output != NULL && complete != NULL);
+    for (i = 0; i < plain_size; i++) {
+        random_state ^= random_state << 13;
+        random_state ^= random_state >> 17;
+        random_state ^= random_state << 5;
+        plain[i] = plain_size == 16384 ? (uint8_t)(random_state >> 16) : (uint8_t)(i % 23);
+    }
+    memset(&options, 0, sizeof(options));
+    TEST_CHECK_CLEAN(lzma_lzma_preset(&options, 6) == 0);
+    options.dict_size = 1U << 20;
+    options.lc = 3;
+    options.lp = 0;
+    options.pb = 2;
+    packed[0] = LIBMPQ_LZMA_USE_FILTER;
+    TEST_CHECK_CLEAN(lzma_properties_encode(&filters[0], packed + 1) == LZMA_OK);
+    libmpq__store_le64(packed + 6, plain_size);
+    TEST_CHECK_CLEAN(
+        lzma_raw_buffer_encode(
+            filters, NULL, plain, plain_size, packed + LIBMPQ_LZMA_HEADER_SIZE, &encoded,
+            plain_size + 2048 - LIBMPQ_LZMA_HEADER_SIZE
+        ) == LZMA_OK
+    );
+    packed_size = LIBMPQ_LZMA_HEADER_SIZE + encoded;
+    TEST_CHECK_CLEAN(packed_size + 1 <= plain_size + 2048);
+    if (plain_size == 16384)
+        TEST_CHECK_CLEAN(packed_size > 4096);
+    test.input = packed;
+    test.input_size = packed_size;
+    test.input_chunk = 3;
+    test.output = output + 1;
+    test.output_capacity = plain_size;
+    memset(output, 0xa5, plain_size + 2);
+    TEST_CHECK_CLEAN(
+        lzma_incremental_decode(
+            &test, LIBMPQ_ARCHIVE_VERSION_2, packed_size, plain_size, 7, &consumed, &produced
+        ) == 0
+    );
+    TEST_CHECK_CLEAN(consumed == packed_size && produced == plain_size);
+    TEST_CHECK_CLEAN(memcmp(output + 1, plain, plain_size) == 0);
+    TEST_CHECK_CLEAN(output[0] == 0xa5 && output[plain_size + 1] == 0xa5);
+    if (plain_size != 0) {
+        memmove(packed + 1, packed, packed_size);
+        packed[0] = LIBMPQ_COMPRESSION_LZMA_METHOD;
+        TEST_CHECK_CLEAN(
+            libmpq__compression_decompress_multi(
+                packed, (uint32_t)packed_size + 1, complete + 1, (uint32_t)plain_size,
+                LIBMPQ_ARCHIVE_VERSION_2
+            ) == (int64_t)plain_size
+        );
+        TEST_CHECK_CLEAN(memcmp(output + 1, complete + 1, plain_size) == 0);
+        TEST_CHECK_CLEAN(
+            libmpq__compression_decompress_multi(
+                packed, (uint32_t)packed_size + 1, complete + 1, (uint32_t)plain_size + 1,
+                LIBMPQ_ARCHIVE_VERSION_2
+            ) == LIBMPQ_ERROR_UNPACK
+        );
+        memmove(packed, packed + 1, packed_size);
+    }
+    TEST_CHECK_CLEAN(
+        lzma_incremental_decode(
+            &test, LIBMPQ_ARCHIVE_VERSION_2, packed_size, UINT64_MAX, 4096, &consumed, &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    TEST_CHECK_CLEAN(consumed == 0 && produced == 0);
+    packed[packed_size] = 0xa5;
+    test.input_size = packed_size + 1;
+    TEST_CHECK_CLEAN(
+        lzma_incremental_decode(
+            &test, LIBMPQ_ARCHIVE_VERSION_2, packed_size + 1, plain_size, 7, &consumed, &produced
+        ) == LIBMPQ_ERROR_UNPACK
+    );
+    test_failed = 0;
+cleanup:
+    free(plain);
+    free(packed);
+    free(output);
+    free(complete);
+    return test_failed;
+}
 
 /* Locate the serialized LZMA method, framing prefix, and advisory size. */
 static size_t
@@ -438,6 +698,11 @@ main(void)
     TEST_CHECK(test_lzma_framing_validation(path) == 0);
     remove(path);
     TEST_CHECK(test_stormlib_no_eopm() == 0);
+    TEST_CHECK(test_incremental_lzma() == 0);
+    TEST_CHECK(test_incremental_lzma_encoded(0) == 0);
+    TEST_CHECK(test_incremental_lzma_encoded(31) == 0);
+    TEST_CHECK(test_incremental_lzma_encoded(65536) == 0);
+    TEST_CHECK(test_incremental_lzma_encoded(16384) == 0);
     TEST_CHECK(test_lzma_dictionary_boundary(path) == 0);
     remove(path);
     TEST_CHECK(test_v1_lzma_rejected() == 0);

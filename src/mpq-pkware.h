@@ -25,6 +25,7 @@
 #ifndef LIBMPQ_PKWARE_H
 #define LIBMPQ_PKWARE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /*
@@ -60,7 +61,7 @@
 /* The compressed stream contains invalid or truncated data. */
 #define LIBMPQ_PKZIP_CMP_BAD_DATA 3
 
-/* A decoder input/output callback stopped the expansion before completion. */
+/* Decoding stopped before completion, including output-capacity exhaustion. */
 #define LIBMPQ_PKZIP_CMP_ABORT 4
 
 /*
@@ -100,12 +101,20 @@ typedef struct
 /* Callback state that connects the PKWARE decoder to libmpq input and output buffers. */
 typedef struct
 {
-    uint8_t *in_buf;  /* Caller-provided compressed input buffer. */
-    uint32_t in_pos;  /* Current offset in input data buffer. */
-    int32_t in_bytes; /* Number of bytes in the input buffer. */
-    uint8_t *out_buf; /* Caller-provided output buffer. */
-    uint32_t out_pos; /* Current offset in the output buffer. */
-    int32_t max_out;  /* Maximum writable bytes in the output buffer. */
+    uint8_t *in_buf;   /* Caller-provided compressed input buffer. */
+    uint32_t in_pos;   /* Current offset in input data buffer. */
+    uint32_t in_bytes; /* Number of bytes in the input buffer. */
+    uint8_t *out_buf;  /* Caller-provided output buffer. */
+    uint32_t out_pos;  /* Current offset in the output buffer. */
+    uint32_t max_out;  /* Maximum writable bytes in the output buffer. */
+    int32_t (*reader)(void *, uint8_t *, size_t, size_t *);
+    int32_t (*writer)(void *, const uint8_t *, size_t);
+    void *context;
+    uint64_t input_delivered;
+    uint64_t input_consumed;
+    uint64_t total_out;
+    uint64_t max_output;
+    int32_t callback_error;
 } pkzip_data_s;
 
 /*
@@ -114,6 +123,13 @@ typedef struct
  * the result is a PKWARE status constant, not a byte count.
  */
 uint32_t libmpq__pkzip_decompress(uint8_t *work_buf, void *param);
+
+/* Decode through bounded callbacks while retaining the existing work buffer. */
+int32_t libmpq__pkzip_decompress_stream(
+    uint8_t *work_buf, int32_t (*reader)(void *, uint8_t *, size_t, size_t *),
+    int32_t (*writer)(void *, const uint8_t *, size_t), void *context, uint64_t capacity,
+    uint64_t *consumed, uint64_t *produced
+);
 
 /*
  * Encode binary input as a newly allocated DCL stream using literals and

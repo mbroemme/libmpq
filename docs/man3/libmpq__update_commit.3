@@ -29,6 +29,10 @@ filesystem file. Immediately before publication, libmpq performs a best-effort
 identity recheck. This is not a lock or a conditional replacement primitive.
 The handle is consumed on both success and failure; do not use it again. A
 no-op transaction preserves the complete original container byte-for-byte.
+The destination directory must be trusted against replacement of temporary
+names. POSIX publication restores the original owner, group, and mode, and
+Linux also restores its POSIX access ACL. If restoration fails, the original
+archive is not replaced. Other POSIX ACL models are not preserved.
 .SH EXAMPLE
 .nf
 /* *owned is the caller's live update handle. Publish staged changes. */

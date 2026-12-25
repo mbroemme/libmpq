@@ -284,6 +284,21 @@ patch_transform_parse(
     return 0;
 }
 
+/* Bound the BSD0 transform before either backend allocates or stages it. */
+static int32_t
+patch_bsd0_geometry(const patch_transform_s *transform)
+{
+    if (transform->decoded < LIBMPQ_PATCH_BSDIFF_HEADER_SIZE ||
+        (uint64_t)transform->decoded >
+            LIBMPQ_PATCH_BSDIFF_HEADER_SIZE + UINT64_C(13) * transform->after)
+        return LIBMPQ_ERROR_FORMAT;
+    if (transform->decoded != transform->encoded &&
+        (transform->encoded < 4 ||
+         (uint64_t)transform->decoded > UINT64_C(128) * (transform->encoded - 4)))
+        return LIBMPQ_ERROR_FORMAT;
+    return 0;
+}
+
 /* Apply and verify a PTCH payload, optionally borrowing COPY output. */
 static int32_t
 patch_apply_internal(
@@ -321,8 +336,9 @@ patch_apply_internal(
             return LIBMPQ_ERROR_FORMAT;
         decoded = (uint8_t *)encoded;
     } else if (memcmp(patch + 64, "BSD0", 4) == 0) {
-        if (decoded_size < LIBMPQ_PATCH_BSDIFF_HEADER_SIZE)
-            return LIBMPQ_ERROR_FORMAT;
+        status = patch_bsd0_geometry(&transform);
+        if (status != 0)
+            return status;
         if (decoded_size != encoded_size) {
             decoded = malloc(decoded_size == 0 ? 1 : decoded_size);
             if (decoded == NULL)
@@ -452,6 +468,15 @@ patch_read_adjusted(
     uint8_t *bytes = NULL;
     int32_t status;
 
+    status = libmpq__reader_validate_file_number(archive, number);
+    if (status != 0)
+        return status;
+    uint32_t index = archive->mpq_map[number].entry_index;
+    status = libmpq__reader_validate_payload_range(
+        archive, index, 0, archive->mpq_entry[index].packed_size
+    );
+    if (status != 0)
+        return status;
     status = libmpq__reader_offsets_acquire_key(archive, number, name, seed);
     if (status != 0)
         return status;
@@ -498,6 +523,11 @@ patch_read_named(mpq_archive_s *archive, const char *name, uint8_t **data, size_
     return patch_read_adjusted(archive, name, number, NULL, data, size);
 }
 
+static int32_t patch_read_verified(
+    mpq_archive_s *archive, const char *name, uint32_t number, const uint32_t *seed,
+    const mpq_patch_info_s *info, uint64_t result_size, uint8_t **data, size_t *size
+);
+
 static int32_t
 patch_member_info(mpq_archive_s *archive, uint32_t number, mpq_patch_info_s *info)
 {
@@ -516,6 +546,9 @@ patch_member_info(mpq_archive_s *archive, uint32_t number, mpq_patch_info_s *inf
         return LIBMPQ_ERROR_EXIST;
     if (block->packed_size < LIBMPQ_PATCH_INFO_SIZE)
         return LIBMPQ_ERROR_FORMAT;
+    status = libmpq__reader_validate_payload_range(archive, physical, 0, block->packed_size);
+    if (status != 0)
+        return status;
     offset = (uint64_t)archive->archive_offset + block->offset;
     status = libmpq__source_read_at(archive->source, offset, fixed, sizeof(fixed));
     if (status != 0)
@@ -549,6 +582,9 @@ patch_body_view(
     uint32_t index = archive->mpq_map[number].entry_index;
     mpq_entry_s *block = &archive->mpq_entry[index];
     if (info->length > block->packed_size || info->length > UINT64_MAX - block->offset)
+        return LIBMPQ_ERROR_FORMAT;
+    if ((block->flags & (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE)) == 0 &&
+        info->data_size != block->packed_size - info->length)
         return LIBMPQ_ERROR_FORMAT;
     uint64_t shifted = block->offset + info->length;
     if (shifted > UINT32_MAX && archive->mpq_header.version == LIBMPQ_ARCHIVE_VERSION_1)
@@ -584,6 +620,8 @@ patch_read_incremental(
     uint8_t *body = NULL;
     mpq_patch_info_s info;
     size_t body_size = 0;
+    uint64_t result_size;
+    uint32_t flags;
     uint32_t key = 0;
     const uint32_t *seed = NULL;
     int32_t status;
@@ -601,17 +639,41 @@ patch_read_incremental(
     status = libmpq__reader_validate_file_number(clone, number);
     if (status != 0)
         goto done;
+    {
+        uint32_t index = clone->mpq_map[number].entry_index;
+        flags = clone->mpq_entry[index].flags;
+        result_size = clone->mpq_entry[index].unpacked_size;
+        uint32_t checked;
+        uint32_t unavailable;
+        uint32_t mismatches;
+        status = libmpq__verify_file_ex(
+            clone, number, NULL, LIBMPQ_VERIFY_RAW_MD5, &checked, &unavailable, &mismatches, malloc
+        );
+        if (status == 0 && mismatches != 0)
+            status = LIBMPQ_ERROR_FORMAT;
+        if (status != 0)
+            goto done;
+    }
     status = patch_body_view(clone, number, name, &info, &key, &seed);
     if (status != 0)
         goto done;
-    status = patch_read_adjusted(clone, name, number, seed, &body, &body_size);
+    if ((flags & (LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS)) ==
+            (LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS) ||
+        (flags & (LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_IMPLODE)) ==
+            (LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_IMPLODE))
+        status =
+            patch_read_verified(clone, name, number, seed, &info, result_size, &body, &body_size);
+    else
+        status = patch_read_adjusted(clone, name, number, seed, &body, &body_size);
     if (status != 0)
         goto done;
     if (body_size != info.data_size) {
         status = LIBMPQ_ERROR_FORMAT;
         goto done;
     }
-    status = patch_check_md5(body, body_size, info.md5);
+    if ((flags & LIBMPQ_FILE_FLAG_SINGLE) == 0 ||
+        (flags & (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE)) == 0)
+        status = patch_check_md5(body, body_size, info.md5);
     if (status == 0) {
         *data = body;
         *size = body_size;
@@ -3620,6 +3682,180 @@ patch_spool_read(patch_spool_s *spool, uint64_t offset, uint8_t *data, size_t si
 
 typedef struct
 {
+    patch_spool_s *spool;
+    uint64_t result_size;
+    uint32_t body_size;
+    uint8_t header[LIBMPQ_PATCH_HEADER_SIZE];
+    size_t header_size;
+} patch_verified_output_s;
+
+/* Check the common envelope before staging bytes beyond its fixed header. */
+static int32_t
+patch_verified_write(void *context, const uint8_t *data, size_t size)
+{
+    patch_verified_output_s *output = context;
+    patch_transform_s transform;
+    size_t prefix = sizeof(output->header) - output->header_size;
+    int32_t status;
+
+    if (size > output->body_size - output->spool->size)
+        return LIBMPQ_ERROR_FORMAT;
+    if (prefix > size)
+        prefix = size;
+    if (prefix != 0) {
+        memcpy(output->header + output->header_size, data, prefix);
+        output->header_size += prefix;
+    }
+    if (output->header_size == sizeof(output->header) &&
+        output->spool->size < sizeof(output->header)) {
+        status = patch_transform_parse(
+            output->header, output->body_size, libmpq__load_le32(output->header + 8), &transform
+        );
+        if (status != 0 || transform.after != output->result_size)
+            return LIBMPQ_ERROR_FORMAT;
+        if (memcmp(output->header + 64, "COPY", 4) == 0) {
+            if (transform.encoded != transform.decoded || transform.decoded != transform.after)
+                return LIBMPQ_ERROR_FORMAT;
+        } else if (memcmp(output->header + 64, "BSD0", 4) == 0) {
+            status = patch_bsd0_geometry(&transform);
+            if (status != 0)
+                return status;
+        } else {
+            return LIBMPQ_ERROR_FORMAT;
+        }
+    }
+    status = patch_spool_write(output->spool, data, size);
+    if (status == 0)
+        libmpq__md5_update(&output->spool->md5, data, size);
+    return status;
+}
+
+static int32_t
+patch_verified_read(void *context, uint8_t *data, size_t capacity, size_t *transferred)
+{
+    return libmpq__reader_packed_read(context, data, capacity, transferred);
+}
+
+/* Decode a physically validated single unit into bounded private storage. */
+static int32_t
+patch_verified_body(
+    mpq_archive_s *archive, const char *name, uint32_t number, const uint32_t *seed,
+    const mpq_patch_info_s *info, uint64_t result_size, patch_spool_s *spool
+)
+{
+    mpq_packed_reader_s reader = { 0 };
+    patch_verified_output_s output = { .spool = spool,
+                                       .result_size = result_size,
+                                       .body_size = info->data_size };
+    uint8_t buffer[4096];
+    uint8_t digest[16];
+    uint64_t consumed = 0;
+    uint64_t produced = 0;
+    uint32_t index = archive->mpq_map[number].entry_index;
+    const mpq_entry_s *entry = &archive->mpq_entry[index];
+    uint32_t flags = entry->flags;
+    uint64_t packed = entry->packed_size;
+    int32_t status;
+
+    if ((flags & (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE)) ==
+        (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE))
+        return LIBMPQ_ERROR_UNPACK;
+    status = libmpq__reader_validate_payload_range(archive, index, 0, packed);
+    if (status != 0)
+        return status;
+    status = libmpq__reader_packed_open(&reader, archive, number, 0, name, seed);
+    if (status != 0)
+        return status;
+    if (packed >= info->data_size) {
+        uint64_t remaining = info->data_size;
+        while (status == 0 && remaining != 0) {
+            size_t take = remaining < sizeof(buffer) ? (size_t)remaining : sizeof(buffer);
+            size_t transferred = 0;
+            status = patch_verified_read(&reader, buffer, take, &transferred);
+            if (status == 0 && transferred != take)
+                status = LIBMPQ_ERROR_READ;
+            if (status == 0)
+                status = patch_verified_write(&output, buffer, transferred);
+            remaining -= status == 0 ? transferred : 0;
+        }
+        produced = spool->size;
+    } else if ((flags & LIBMPQ_FILE_FLAG_COMPRESS) != 0) {
+        status = libmpq__compression_decode_incremental_multi(
+            archive->mpq_header.version, packed, info->data_size, sizeof(buffer), 0, 1,
+            patch_verified_read, &reader, patch_verified_write, &output, &consumed, &produced
+        );
+    } else {
+        status = libmpq__compression_decode_incremental(
+            LIBMPQ_COMPRESSION_PKZIP, archive->mpq_header.version, packed, info->data_size,
+            sizeof(buffer), 0, 1, patch_verified_read, &reader, patch_verified_write, &output,
+            &consumed, &produced
+        );
+    }
+    {
+        int32_t close_status = libmpq__reader_packed_close(&reader);
+
+        if (status == 0)
+            status = close_status;
+    }
+    if (status != 0)
+        return status;
+    if (produced != info->data_size || spool->size != produced ||
+        output.header_size != sizeof(output.header))
+        return LIBMPQ_ERROR_FORMAT;
+    libmpq__md5_final(&spool->md5, digest);
+    if (memcmp(digest, info->md5, sizeof(digest)) != 0)
+        return LIBMPQ_ERROR_FORMAT;
+    if (fflush(spool->file) != 0)
+        return LIBMPQ_ERROR_WRITE;
+    return 0;
+}
+
+/* Materialize only after the decoded extent and body digest are verified. */
+static int32_t
+patch_read_verified(
+    mpq_archive_s *archive, const char *name, uint32_t number, const uint32_t *seed,
+    const mpq_patch_info_s *info, uint64_t result_size, uint8_t **data, size_t *size
+)
+{
+    patch_spool_s spool = { 0 };
+    mpq_directory_s *directory = NULL;
+    char *anchor = libmpq__file_temporary_anchor();
+    char *unused_name = NULL;
+    uint8_t *body = NULL;
+    int32_t status;
+
+    if (anchor == NULL)
+        return LIBMPQ_ERROR_MALLOC;
+    status = libmpq__directory_open(anchor, &directory, &unused_name);
+    free(anchor);
+    free(unused_name);
+    if (status != 0)
+        return status;
+    status = patch_spool_open(directory, &spool);
+    if (status == 0)
+        status = patch_verified_body(archive, name, number, seed, info, result_size, &spool);
+    if (status == 0 && spool.size > SIZE_MAX)
+        status = LIBMPQ_ERROR_SIZE;
+    if (status == 0) {
+        body = malloc(spool.size == 0 ? 1 : (size_t)spool.size);
+        if (body == NULL)
+            status = LIBMPQ_ERROR_MALLOC;
+    }
+    if (status == 0)
+        status = patch_spool_read(&spool, 0, body, (size_t)spool.size);
+    status = patch_spool_close(directory, &spool, status);
+    libmpq__directory_close(directory);
+    if (status == 0) {
+        *data = body;
+        *size = (size_t)info->data_size;
+    } else {
+        free(body);
+    }
+    return status;
+}
+
+typedef struct
+{
     mpq_archive_s *archive;
     uint32_t number;
     uint32_t blocks;
@@ -3630,6 +3866,8 @@ typedef struct
     size_t size;
     size_t position;
     uint64_t remaining;
+    patch_spool_s *verified;
+    uint64_t verified_position;
     mpq_md5_s body_md5;
     uint8_t hash_body;
     uint8_t single;
@@ -3692,6 +3930,15 @@ patch_payload_read(patch_payload_s *payload, uint8_t *data, size_t size)
 {
     if (size > payload->remaining)
         return LIBMPQ_ERROR_FORMAT;
+    if (payload->verified != NULL) {
+        int32_t status =
+            patch_spool_read(payload->verified, payload->verified_position, data, size);
+        if (status == 0) {
+            payload->verified_position += size;
+            payload->remaining -= size;
+        }
+        return status;
+    }
     while (size != 0) {
         if (payload->position == payload->size) {
             int32_t status = patch_payload_fill(payload);
@@ -3863,8 +4110,10 @@ patch_spool_delta(
     uint8_t digest[16];
     if (lower->file == NULL)
         return LIBMPQ_ERROR_FORMAT;
-    libmpq__md5_init(&payload->body_md5);
-    payload->hash_body = 1;
+    if (payload->verified == NULL) {
+        libmpq__md5_init(&payload->body_md5);
+        payload->hash_body = 1;
+    }
     int32_t status = patch_payload_read(payload, header, sizeof(header));
     if (status != 0)
         return status;
@@ -3880,22 +4129,22 @@ patch_spool_delta(
             return LIBMPQ_ERROR_FORMAT;
         status = patch_transfer(payload, next, transform.encoded, 1);
     } else {
-        if (memcmp(header + 64, "BSD0", 4) != 0 ||
-            transform.decoded < LIBMPQ_PATCH_BSDIFF_HEADER_SIZE ||
-            transform.decoded > LIBMPQ_PATCH_BSDIFF_HEADER_SIZE + UINT64_C(13) * transform.after)
+        if (memcmp(header + 64, "BSD0", 4) != 0)
             return LIBMPQ_ERROR_FORMAT;
-        if (transform.decoded != transform.encoded &&
-            (transform.encoded < 4 || transform.decoded > UINT64_C(128) * (transform.encoded - 4)))
-            return LIBMPQ_ERROR_FORMAT;
+        status = patch_bsd0_geometry(&transform);
+        if (status != 0)
+            return status;
         status = patch_spool_open(directory, &decoded);
         if (status == 0)
             status = transform.decoded == transform.encoded
                          ? patch_transfer(payload, &decoded, transform.encoded, 0)
                          : patch_spool_rle(payload, &decoded, transform.decoded);
     }
-    libmpq__md5_final(&payload->body_md5, digest);
+    if (payload->verified == NULL)
+        libmpq__md5_final(&payload->body_md5, digest);
     if (status == 0 &&
-        (payload->remaining != 0 || memcmp(digest, op->patch_info.md5, sizeof(digest)) != 0))
+        (payload->remaining != 0 ||
+         (payload->verified == NULL && memcmp(digest, op->patch_info.md5, sizeof(digest)) != 0)))
         status = LIBMPQ_ERROR_FORMAT;
     if (status == 0 && !copy) {
         if (fflush(decoded.file) != 0)
@@ -3923,6 +4172,7 @@ patch_spool_operation(
 )
 {
     patch_payload_s payload = { .number = op->number, .covered = 1 };
+    patch_spool_s verified = { 0 };
     mpq_file_attributes_s attributes;
     int32_t status = libmpq__archive_clone(&payload.archive, input);
     if (status != 0)
@@ -3946,8 +4196,11 @@ patch_spool_operation(
         status = LIBMPQ_ERROR_FORMAT;
         goto done;
     }
+    uint8_t bounded_delta =
+        delta && payload.single &&
+        (op->flags & (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE)) != 0;
     if (op->packed_size - prefix > UINT32_MAX || payload.remaining > UINT32_MAX ||
-        (payload.single &&
+        (payload.single && !bounded_delta &&
          (payload.remaining > INT32_MAX || op->packed_size - prefix > INT32_MAX)) ||
         (delta && op->unpacked_size > UINT32_MAX)) {
         status = LIBMPQ_ERROR_SIZE;
@@ -3980,12 +4233,25 @@ patch_spool_operation(
     }
     if (status != 0)
         goto done;
-    status = libmpq__reader_offsets_acquire_key(archive, op->number, op->physical_name, seed);
-    if (status != 0)
-        goto done;
-    status = libmpq__file_blocks(archive, op->number, &payload.blocks);
-    if (status == 0)
-        status = libmpq__reader_sector_checksums(archive, op->number, &payload.checksums);
+    if (bounded_delta) {
+        status = patch_spool_open(directory, &verified);
+        if (status == 0)
+            status = patch_verified_body(
+                archive, op->physical_name, op->number, seed, &op->patch_info, op->unpacked_size,
+                &verified
+            );
+        if (status == 0) {
+            payload.verified = &verified;
+            payload.blocks = 1;
+            payload.next = 1;
+        }
+    } else {
+        status = libmpq__reader_offsets_acquire_key(archive, op->number, op->physical_name, seed);
+        if (status == 0)
+            status = libmpq__file_blocks(archive, op->number, &payload.blocks);
+        if (status == 0)
+            status = libmpq__reader_sector_checksums(archive, op->number, &payload.checksums);
+    }
     if (status == 0)
         status = patch_spool_open(directory, next);
     if (status == 0)
@@ -3999,6 +4265,7 @@ patch_spool_operation(
 done:
     free(payload.data);
     free(payload.checksums);
+    status = patch_spool_close(directory, &verified, status);
     {
         int32_t cleanup = libmpq__archive_close(payload.archive);
         return status != 0 ? status : cleanup;

@@ -270,6 +270,10 @@ huffman_encode_symbol(struct huffman_output_stream_s *os, struct huffman_tree_it
     return huffman_write_bits(os, bits, count);
 }
 
+static int huffman_item_reference_valid(
+    const struct huffman_tree_s *ht, const struct huffman_tree_item_s *item
+);
+
 /*
  * Replace the NYT node with an escape branch and the newly seen literal.
  * Newly introduced bytes are encoded through the escape symbol before they
@@ -278,10 +282,10 @@ huffman_encode_symbol(struct huffman_output_stream_s *os, struct huffman_tree_it
 static int32_t
 huffman_insert_literal(struct huffman_tree_s *ht, uint32_t value)
 {
-    struct huffman_tree_item_s *escape = ht->last;
+    struct huffman_tree_item_s *escape = ht->list_head.prev;
     struct huffman_tree_item_s *old;
     struct huffman_tree_item_s *literal;
-    if (escape == NULL || PTR_INT(escape) <= 0)
+    if (escape == &ht->list_head || !huffman_item_reference_valid(ht, escape))
         return LIBMPQ_ERROR_FORMAT;
     old = libmpq__huffman_acquire_item(ht);
     literal = libmpq__huffman_acquire_item(ht);
@@ -302,142 +306,33 @@ huffman_insert_literal(struct huffman_tree_s *ht, uint32_t value)
     return 0;
 }
 
-/*
- * Insert a Huffman tree item before another item in the adaptive list.
- * The list uses encoded relative links inherited from the StormLib layout,
- * so each insertion preserves both ordinary and sentinel-linked neighbors.
- */
-void
-libmpq__huffman_insert_item(
-    struct huffman_tree_s *ht, struct huffman_tree_item_s *item, uint32_t where,
-    struct huffman_tree_item_s *item2
-)
+/* Keep ordinary nodes in a circular list anchored by a dedicated sentinel. */
+static void
+huffman_list_remove(struct huffman_tree_item_s *item)
 {
-    struct huffman_tree_item_s *next = item->next;
-
-    /* Previous item relative to the insertion point. */
-    struct huffman_tree_item_s *prev = item->prev;
-
-    struct huffman_tree_item_s *prev2;
-
-    /* Relative previous-link offset from the original pointer encoding. */
-    intptr_t next2;
-
-    if (next != 0) {
-
-        /* Resolve encoded previous-item references from the original tree layout. */
-        if (PTR_INT(prev) < 0) {
-            prev = PTR_NOT(prev);
-        } else {
-            prev += (item - next->prev);
-        }
-
-        prev->next = next;
-        next->prev = prev;
-
-        item->next = 0;
-        item->prev = 0;
-    }
-
-    if (item2 == NULL) {
-        item2 = PTR_PTR(&ht->first);
-    }
-
-    switch (where) {
-    case SWITCH_ITEMS:
-
-        /* Reinsert item before item2->next while preserving the encoded first-link slot. */
-        item->next = item2->next;
-        item->prev = item2->next->prev;
-        item2->next->prev = item;
-
-        item2->next = item;
-        return;
-    case INSERT_ITEM:
-
-        item->next = item2;
-        item->prev = item2->prev;
-        next2 = PTR_INT(ht->insertion_scratch);
-        prev2 = item2->prev;
-
-        if (PTR_INT(prev2) < 0) {
-            prev2 = PTR_NOT(prev);
-            prev2->next = item;
-
-            item2->prev = item;
-            return;
-        }
-
-        if (next2 < 0) {
-            next2 = item2 - item2->next->prev;
-        }
-
-        prev2 += next2;
-        prev2->next = item;
-        item2->prev = item;
-        return;
-    default:
-        return;
+    if (item->next != NULL) {
+        item->prev->next = item->next;
+        item->next->prev = item->prev;
+        item->next = NULL;
+        item->prev = NULL;
     }
 }
 
-/*
- * Remove a Huffman item from the adaptive linked list.
- * Sentinel references and relative previous pointers are resolved before the
- * item is detached, leaving it available for later tree-item reuse.
- */
-void
-libmpq__huffman_remove_item(struct huffman_tree_s *ht, struct huffman_tree_item_s *hi)
+static void
+huffman_list_insert_after(struct huffman_tree_item_s *position, struct huffman_tree_item_s *item)
 {
-
-    /* Previous-link scratch value used while unlinking the item. */
-    struct huffman_tree_item_s *temp;
-
-    if (hi->next != NULL) {
-        temp = hi->prev;
-
-        if (PTR_INT(temp) <= 0) {
-            temp = PTR_NOT(temp);
-
-            if (temp == PTR_PTR(&ht->current_sentinel)) {
-                ht->current_sentinel = hi->next;
-            } else if (temp == PTR_PTR(&ht->first)) {
-                ht->first = hi->next;
-            }
-        } else {
-            temp += (hi - hi->next->prev);
-
-            temp->next = hi->next;
-        }
-
-        hi->next->prev = hi->prev;
-        hi->next = hi->prev = NULL;
-    }
+    item->next = position->next;
+    item->prev = position;
+    position->next->prev = item;
+    position->next = item;
 }
 
-/*
- * Resolve the previous Huffman tree item, including encoded relative pointers.
- * A negative link is a direct encoded reference, while a non-negative value
- * is interpreted relative to the neighboring item and supplied offset.
- */
-struct huffman_tree_item_s *
-libmpq__huffman_previous_item(struct huffman_tree_item_s *hi, intptr_t value)
+/* Detach an ordinary item while retaining its fixed-pool storage. */
+void
+libmpq__huffman_remove_item(struct huffman_tree_s *ht, struct huffman_tree_item_s *item)
 {
-
-    /* Negative pointer values encode direct references in the original layout. */
-    if (PTR_INT(hi->prev) < 0) {
-        return PTR_NOT(hi->prev);
-    }
-
-    if (value < 0) {
-        value = hi - hi->next->prev;
-    }
-
-    if (hi->prev == NULL) {
-        return NULL;
-    }
-
-    return hi->prev + value;
+    (void)ht;
+    huffman_list_remove(item);
 }
 
 /*
@@ -446,9 +341,33 @@ libmpq__huffman_previous_item(struct huffman_tree_item_s *hi, intptr_t value)
  * lookahead, so a valid stream tail cannot read beyond its input buffer.
  */
 static int
+huffman_fetch(struct huffman_input_stream_s *is)
+{
+    size_t transferred = 0;
+    int32_t status;
+
+    if (is->in_buf < is->in_end || is->reader == NULL || is->exhausted)
+        return is->in_buf < is->in_end;
+    status = is->reader(is->reader_context, &is->input_byte, 1, &transferred);
+    if (status != 0 || transferred > 1) {
+        is->callback_error = status < 0 ? status : LIBMPQ_ERROR_READ;
+        is->failed = 1;
+        return 0;
+    }
+    if (transferred == 0) {
+        is->exhausted = 1;
+        return 0;
+    }
+    is->in_buf = &is->input_byte;
+    is->in_end = is->in_buf + 1;
+    is->consumed++;
+    return 1;
+}
+
+static int
 huffman_refill(struct huffman_input_stream_s *is, uint32_t required_bits)
 {
-    while (is->bits < required_bits && is->in_buf < is->in_end) {
+    while (is->bits < required_bits && huffman_fetch(is)) {
         is->bit_buf |= (uint32_t)*is->in_buf++ << is->bits;
         is->bits += 8;
     }
@@ -518,444 +437,195 @@ libmpq__huffman_read_byte(struct huffman_input_stream_s *is)
     return one_byte;
 }
 
-/*
- * Allocate or recycle a Huffman tree item and move it to the front list.
- * Reuse keeps the fixed tree pool bounded while preserving the linked-list
- * ordering required by adaptive weight updates.
- */
+/* Validate a branch node by identity without comparing pointer addresses. */
 static int
 huffman_item_reference_valid(
     const struct huffman_tree_s *ht, const struct huffman_tree_item_s *item
 )
 {
-    uintptr_t address = (uintptr_t)item;
-    uintptr_t first = (uintptr_t)&ht->node_pool[0];
-    uintptr_t end = (uintptr_t)&ht->node_pool[sizeof(ht->node_pool) / sizeof(ht->node_pool[0])];
-
-    if (item == PTR_PTR(&ht->current_sentinel) || item == PTR_PTR(&ht->first)) {
-        return 1;
+    size_t i;
+    for (i = 0; i < ht->items && i < sizeof(ht->node_pool) / sizeof(ht->node_pool[0]); i++) {
+        if (item == &ht->node_pool[i])
+            return 1;
     }
-
-    return address >= first && address < end && (address - first) % sizeof(ht->node_pool[0]) == 0;
+    return 0;
 }
 
-/* Acquire a bounded item from the adaptive tree's fixed node pool. */
+/* Acquire a bounded item from the fixed pool and append it to the list. */
 struct huffman_tree_item_s *
 libmpq__huffman_acquire_item(struct huffman_tree_s *ht)
 {
-    struct huffman_tree_item_s *p_item1 = ht->next_reusable_item;
-    struct huffman_tree_item_s *p_item2;
-
-    /* Temporary item and pointer-array state used by the original tree update routine. */
-    struct huffman_tree_item_s *p_next;
-    struct huffman_tree_item_s *p_prev;
-
-    if (PTR_INT(p_item1) > 0 && !huffman_item_reference_valid(ht, p_item1)) {
+    struct huffman_tree_item_s *item;
+    if (ht->items >= sizeof(ht->node_pool) / sizeof(ht->node_pool[0]))
         return NULL;
-    }
-
-    if (PTR_INT(p_item1) <= 0 || (p_item2 = p_item1) == NULL) {
-        if (ht->items < sizeof(ht->node_pool) / sizeof(ht->node_pool[0])) {
-            p_item2 = &ht->node_pool[ht->items++];
-            p_item1 = p_item2;
-        } else {
-            return NULL;
-        }
-    } else {
-        p_item1 = p_item2;
-    }
-
-    p_next = p_item1->next;
-
-    if (p_next != NULL) {
-        p_prev = p_item1->prev;
-
-        if (PTR_INT(p_prev) <= 0) {
-            p_prev = PTR_NOT(p_prev);
-        } else {
-            p_prev += (p_item1 - p_item1->next->prev);
-        }
-
-        p_prev->next = p_next;
-        p_next->prev = p_prev;
-        p_item1->next = NULL;
-        p_item1->prev = NULL;
-    }
-
-    p_item1->next = PTR_PTR(&ht->first);
-    p_item1->prev = ht->last;
-
-    p_prev = ht->last;
-
-    if (PTR_INT(p_prev) <= 0) {
-        p_prev = PTR_NOT(p_prev);
-        p_prev->next = p_item1;
-        p_prev->prev = p_item2;
-        p_item2->parent = NULL;
-        p_item2->child = NULL;
-    } else {
-        if (PTR_INT(ht->insertion_scratch) < 0) {
-            p_prev += PTR_PTR(&ht->first) - ht->first->prev;
-        } else {
-            p_prev += PTR_INT(ht->insertion_scratch);
-        }
-
-        p_prev->next = p_item1;
-        ht->last = p_item2;
-        p_item2->parent = NULL;
-        p_item2->child = NULL;
-    }
-
-    return p_item2;
+    item = &ht->node_pool[ht->items++];
+    item->next = NULL;
+    item->prev = NULL;
+    item->parent = NULL;
+    item->child = NULL;
+    huffman_list_insert_after(ht->list_head.prev, item);
+    return item;
 }
 
-/*
- * Increase adaptive Huffman weights and reorder items to keep the tree sorted.
- * Every ancestor is updated, and nodes are moved when their new weight would
- * violate the monotonic ordering used by the encoder and decoder.
- */
-void
-libmpq__huffman_update_weights(struct huffman_tree_s *ht, struct huffman_tree_item_s *p_item)
+/* Find the first item of equal or greater weight toward the list head. */
+static struct huffman_tree_item_s *
+huffman_find_higher_item(
+    struct huffman_tree_s *ht, struct huffman_tree_item_s *item, uint32_t weight
+)
 {
-    struct huffman_tree_item_s *p_item1;
-    struct huffman_tree_item_s *p_item2 = NULL;
-    struct huffman_tree_item_s *p_item3;
-    struct huffman_tree_item_s *p_prev;
+    while (item != &ht->list_head) {
+        if (item->byte_value >= weight)
+            return item;
+        item = item->prev;
+    }
+    return &ht->list_head;
+}
 
-    /* Walk toward the root, increasing weights and moving nodes forward as needed. */
-    for (; p_item != NULL; p_item = p_item->parent) {
-        p_item->byte_value++;
+/* Increase weights while preserving sibling adjacency and tie ordering. */
+void
+libmpq__huffman_update_weights(struct huffman_tree_s *ht, struct huffman_tree_item_s *item)
+{
+    for (; item != NULL; item = item->parent) {
+        struct huffman_tree_item_s *higher;
+        struct huffman_tree_item_s *other;
+        struct huffman_tree_item_s *parent;
+        struct huffman_tree_item_s *lower;
 
-        for (p_item1 = p_item;; p_item1 = p_prev) {
-            p_prev = p_item1->prev;
-
-            if (PTR_INT(p_prev) <= 0) {
-                p_prev = NULL;
-                break;
-            }
-
-            if (p_prev->byte_value >= p_item->byte_value) {
-                break;
-            }
-        }
-
-        if (p_item1 == p_item) {
+        item->byte_value++;
+        higher = huffman_find_higher_item(ht, item->prev, item->byte_value);
+        other = higher->next;
+        if (other == item)
             continue;
-        }
 
-        if (p_item1->next != NULL) {
-            p_item2 = libmpq__huffman_previous_item(p_item1, -1);
-            p_item2->next = p_item1->next;
-            p_item1->next->prev = p_item1->prev;
-            p_item1->next = NULL;
-            p_item1->prev = NULL;
-        }
+        huffman_list_remove(other);
+        huffman_list_insert_after(item, other);
+        huffman_list_remove(item);
+        huffman_list_insert_after(higher, item);
 
-        p_item2 = p_item->next;
-        p_item1->next = p_item2;
-        p_item1->prev = p_item2->prev;
-        p_item2->prev = p_item1;
-        p_item->next = p_item1;
-
-        if (p_item1 != NULL) {
-            p_item2 = libmpq__huffman_previous_item(p_item, -1);
-            p_item2->next = p_item->next;
-            p_item->next->prev = p_item->prev;
-            p_item->next = NULL;
-            p_item->prev = NULL;
-        }
-
-        if (p_prev == NULL) {
-            p_prev = PTR_PTR(&ht->first);
-        }
-
-        p_item2 = p_prev->next;
-        p_item->next = p_item2;
-        p_item->prev = p_item2->prev;
-        p_item2->prev = p_item;
-        p_prev->next = p_item;
-        p_item3 = p_item1->parent->child;
-        p_item2 = p_item->parent;
-
-        if (p_item2->child == p_item) {
-            p_item2->child = p_item1;
-        }
-
-        if (p_item3 == p_item1) {
-            p_item1->parent->child = p_item;
-        }
-
-        p_item2 = p_item->parent;
-        p_item->parent = p_item1->parent;
-        p_item1->parent = p_item2;
-
+        lower = other->parent->child;
+        parent = item->parent;
+        if (parent->child == item)
+            parent->child = other;
+        if (lower == other)
+            other->parent->child = item;
+        item->parent = other->parent;
+        other->parent = parent;
         ht->tree_update_generation++;
     }
 }
 
-/*
- * Initialize the adaptive Huffman tree with fresh sentinels and lookup cache state.
- * This resets the fixed node pool, encoded-link sentinels, reusable-item cursor,
- * and decoder cache so no adaptive state leaks between MPQ blocks.
- */
+/* Initialize the circular list and fixed node pool for one Huffman stream. */
 void
 libmpq__huffman_tree_init(struct huffman_tree_s *ht, uint32_t cmp)
 {
-
-    /* Tree item cursor and remaining item count. */
-    uint32_t count;
-    struct huffman_tree_item_s *hi;
-
-    for (hi = ht->node_pool, count = 0x203; count != 0; hi++, count--) {
-        hi->next = hi->prev = NULL;
+    uint32_t i;
+    for (i = 0; i < sizeof(ht->node_pool) / sizeof(ht->node_pool[0]); i++) {
+        ht->node_pool[i].next = NULL;
+        ht->node_pool[i].prev = NULL;
     }
-
-    /* Recreate the sentinel links used by the adaptive tree list. */
-    ht->encoded_sentinel = NULL;
-    ht->current_sentinel = PTR_PTR(&ht->current_sentinel);
-    ht->next_reusable_item = PTR_NOT(ht->current_sentinel);
-    ht->insertion_scratch = NULL;
-    ht->first = PTR_PTR(&ht->first);
-    ht->last = PTR_NOT(ht->first);
+    ht->list_head.next = &ht->list_head;
+    ht->list_head.prev = &ht->list_head;
+    ht->list_head.parent = NULL;
+    ht->list_head.child = NULL;
     ht->tree_update_generation = 1;
     ht->items = 0;
-
-    /* Decompression starts with an empty seven-bit quick-decode cache. */
     if (cmp == LIBMPQ_HUFF_DECOMPRESS) {
-        for (count = 0;
-             count < sizeof(ht->quick_decode_cache) / sizeof(struct huffman_decompress_s);
-             count++) {
-            ht->quick_decode_cache[count].tree_update_generation = 0;
-        }
+        for (i = 0; i < sizeof(ht->quick_decode_cache) / sizeof(ht->quick_decode_cache[0]); i++)
+            ht->quick_decode_cache[i].tree_update_generation = 0;
     }
 }
 
-/*
- * Build the adaptive Huffman tree using the first byte already loaded from the stream.
- * The compression type selects the initial weight table, after which symbols
- * and internal nodes are inserted in the canonical adaptive-list order.
- */
-void
+/* Build the weighted list and pair adjacent children into the adaptive tree. */
+int32_t
 libmpq__huffman_tree_build(struct huffman_tree_s *ht, uint32_t cmp_type)
 {
-
-    /* Greatest weight found while inserting initial symbols. */
-    uint32_t max_byte;
-
-    /* Compression-specific initial weight table. */
-    const uint8_t *byte_array;
-
-    /* Tracks whether the translated control flow found a matching insertion point. */
-    uint32_t found;
-
-    struct huffman_tree_item_s **p_item;
-    struct huffman_tree_item_s *child1;
-
-    /* Loop index used while rebuilding quick-decode tables. */
+    const uint8_t *weights;
+    struct huffman_tree_item_s *item;
+    struct huffman_tree_item_s *lower;
+    struct huffman_tree_item_s *higher;
+    uint32_t max_weight = 0;
     uint32_t i;
 
-    /* Move pending last-list items back into the main linked list. */
-    while (PTR_INT(ht->last) > 0) {
-        struct huffman_tree_item_s *temp;
-        if (ht->last->next != NULL) {
-            libmpq__huffman_remove_item(ht, ht->last);
-        }
-
-        ht->next_reusable_item = PTR_PTR(&ht->current_sentinel);
-        ht->last->prev = ht->next_reusable_item;
-        temp = libmpq__huffman_previous_item(
-            PTR_PTR(&ht->current_sentinel), PTR_INT(&ht->encoded_sentinel)
-        );
-        temp->next = ht->last;
-        ht->current_sentinel = ht->last;
-    }
-
-    /* Clear symbol lookup pointers before rebuilding the adaptive population. */
+    if (cmp_type >= HUFFMAN_INITIAL_WEIGHT_TYPES)
+        return LIBMPQ_ERROR_FORMAT;
+    weights = huffman_initial_weights + cmp_type * 258;
     memset(ht->symbol_nodes, 0, sizeof(ht->symbol_nodes));
 
-    max_byte = 0;
-
-    p_item = (struct huffman_tree_item_s **)&ht->symbol_nodes;
-
-    cmp_type &= 0xFF;
-
-    /* Each compression type has 258 initial symbol weights. */
-    byte_array = huffman_initial_weights + cmp_type * 258;
-
-    /* Insert weighted literal symbols in the order required by the wire format. */
-    for (i = 0; i < 0x100; i++, p_item++) {
-
-        /* Reuse a pending tree item or allocate the next item from the static pool. */
-        struct huffman_tree_item_s *item = ht->next_reusable_item;
-        struct huffman_tree_item_s *p_item3;
-        uint8_t one_byte = byte_array[i];
-
-        if (byte_array[i] == 0) {
+    for (i = 0; i < 0x100; i++) {
+        if (weights[i] == 0)
             continue;
-        }
-
-        if (PTR_INT(item) <= 0) {
-            item = &ht->node_pool[ht->items++];
-        }
-
-        libmpq__huffman_insert_item(ht, item, SWITCH_ITEMS, NULL);
-
-        item->parent = NULL;
-        item->child = NULL;
-
-        *p_item = item;
+        item = libmpq__huffman_acquire_item(ht);
+        if (item == NULL)
+            return LIBMPQ_ERROR_FORMAT;
+        huffman_list_remove(item);
+        huffman_list_insert_after(&ht->list_head, item);
         item->dcmp_byte = i;
-        item->byte_value = one_byte;
-
-        if (one_byte >= max_byte) {
-            max_byte = one_byte;
-            continue;
-        }
-
-        /* Reinsert before the first node with a high enough adaptive weight. */
-        found = 0;
-
-        if (PTR_INT((p_item3 = ht->last)) > 0) {
-            if (p_item3 != NULL) {
-                do {
-                    if (p_item3->byte_value >= one_byte) {
-                        found = 1;
-                        break;
-                    }
-
-                    p_item3 = p_item3->prev;
-                } while (PTR_INT(p_item3) > 0);
-            }
-        }
-
-        if (found == 0) {
-            p_item3 = NULL;
-        }
-
-        if (item->next != NULL) {
+        item->byte_value = weights[i];
+        ht->symbol_nodes[i] = item;
+        if (item->byte_value < max_weight) {
+            higher = huffman_find_higher_item(ht, ht->list_head.prev, item->byte_value);
             libmpq__huffman_remove_item(ht, item);
+            huffman_list_insert_after(higher, item);
+        } else {
+            max_weight = item->byte_value;
         }
-
-        if (p_item3 == NULL) {
-            p_item3 = PTR_PTR(&ht->first);
-        }
-
-        item->next = p_item3->next;
-        item->prev = p_item3->next->prev;
-        p_item3->next->prev = item;
-        p_item3->next = item;
     }
 
-    /* Add the escape and end-of-stream control symbols after literal symbols. */
     for (; i < 0x102; i++) {
-        struct huffman_tree_item_s **p_item2 = &ht->symbol_nodes[i];
-        struct huffman_tree_item_s *item2 = ht->next_reusable_item;
-
-        if (PTR_INT(item2) <= 0) {
-            item2 = &ht->node_pool[ht->items++];
-        }
-
-        libmpq__huffman_insert_item(ht, item2, INSERT_ITEM, NULL);
-
-        item2->dcmp_byte = i;
-        item2->byte_value = 1;
-        item2->parent = NULL;
-        item2->child = NULL;
-        *p_item2++ = item2;
+        item = libmpq__huffman_acquire_item(ht);
+        if (item == NULL)
+            return LIBMPQ_ERROR_FORMAT;
+        item->dcmp_byte = i;
+        item->byte_value = 1;
+        ht->symbol_nodes[i] = item;
     }
 
-    /* Pair the lowest-weight nodes into parents until the tree has one root. */
-    if (PTR_INT((child1 = ht->last)) > 0) {
-        struct huffman_tree_item_s *child2;
-        struct huffman_tree_item_s *item;
-
-        while (PTR_INT((child2 = child1->prev)) > 0) {
-            if (PTR_INT((item = ht->next_reusable_item)) <= 0) {
-                item = &ht->node_pool[ht->items++];
-            }
-
-            libmpq__huffman_insert_item(ht, item, SWITCH_ITEMS, NULL);
-
-            item->parent = NULL;
-            item->child = NULL;
-
-            item->byte_value = child1->byte_value + child2->byte_value;
-
-            item->child = child1;
-            child1->parent = item;
-            child2->parent = item;
-
-            if (item->byte_value >= max_byte) {
-                max_byte = item->byte_value;
-            } else {
-                struct huffman_tree_item_s *p_item2 = child2->prev;
-                found = 0;
-
-                if (PTR_INT(p_item2) > 0) {
-                    do {
-                        if (p_item2->byte_value >= item->byte_value) {
-                            found = 1;
-                            break;
-                        }
-
-                        p_item2 = p_item2->prev;
-                    } while (PTR_INT(p_item2) > 0);
-                }
-
-                if (found == 0) {
-                    p_item2 = NULL;
-                }
-
-                if (item->next != 0) {
-
-                    /* Previous item resolved before unlinking this child. */
-                    struct huffman_tree_item_s *temp4 = libmpq__huffman_previous_item(item, -1);
-
-                    /* Relink the previous item to skip the removed child. */
-                    temp4->next = item->next;
-
-                    /* Preserve the encoded previous reference on the next item. */
-                    item->next->prev = item->prev;
-                    item->next = NULL;
-                    item->prev = NULL;
-                }
-
-                if (p_item2 == NULL) {
-                    p_item2 = PTR_PTR(&ht->first);
-                }
-
-                item->next = p_item2->next;
-                item->prev = p_item2->next->prev;
-
-                /* Insert the item before the next sibling. */
-                p_item2->next->prev = item;
-                p_item2->next = item;
-            }
-
-            if (PTR_INT((child1 = child2->prev)) <= 0) {
-                break;
-            }
+    lower = ht->list_head.prev;
+    while (lower != &ht->list_head) {
+        higher = lower->prev;
+        if (higher == &ht->list_head)
+            break;
+        item = libmpq__huffman_acquire_item(ht);
+        if (item == NULL)
+            return LIBMPQ_ERROR_FORMAT;
+        huffman_list_remove(item);
+        huffman_list_insert_after(&ht->list_head, item);
+        item->byte_value = lower->byte_value + higher->byte_value;
+        item->child = lower;
+        lower->parent = item;
+        higher->parent = item;
+        if (item->byte_value < max_weight) {
+            struct huffman_tree_item_s *position =
+                huffman_find_higher_item(ht, ht->list_head.prev, item->byte_value);
+            libmpq__huffman_remove_item(ht, item);
+            huffman_list_insert_after(position, item);
+        } else {
+            max_weight = item->byte_value;
         }
+        lower = higher->prev;
     }
 
     ht->tree_update_generation = 1;
+    return 0;
 }
 
 /*
  * Decode the Huffman bitstream into the output buffer.
  * It combines cached prefix traversal with adaptive tree walking, handles
- * literal-introduction and end markers, and stops at the requested output size.
+ * literal-introduction and end markers, and requires an end marker before
+ * accepting a complete stream.
  */
-int32_t
-libmpq__huffman_decode(
+static int64_t
+huffman_decode_core(
     struct huffman_tree_s *ht, struct huffman_input_stream_s *is, uint8_t *out_buf,
-    uint32_t out_length
+    uint64_t out_length, libmpq_compression_write_fn writer, void *writer_context
 )
 {
 
     /* Output cursor, decoded symbol and adaptive tree traversal state. */
     uint32_t dcmp_byte = 0;
     uint8_t *out_pos = out_buf;
+    uint64_t produced = 0;
     uint32_t bit_count;
     struct huffman_decompress_s *qd;
     struct huffman_tree_item_s *p_item1;
@@ -972,9 +642,10 @@ libmpq__huffman_decode(
 
     /* Select whether the quick-decode table can satisfy the current bit prefix. */
     uint32_t has_qd;
+    uint32_t has_prefix;
 
-    /* Nothing can be written when the caller requested a zero-length output. */
-    if (out_length == 0) {
+    /* Preserve the buffer decoder's zero-capacity result. */
+    if (out_length == 0 && writer == NULL) {
         return 0;
     }
 
@@ -987,20 +658,25 @@ libmpq__huffman_decode(
         return LIBMPQ_ERROR_UNPACK;
     }
 
-    libmpq__huffman_tree_build(ht, n8bits);
+    if (libmpq__huffman_tree_build(ht, n8bits) < 0)
+        return LIBMPQ_ERROR_UNPACK;
 
     /* Compression type 0 uses 8-bit literal handling. */
     ht->compression_type_zero = (n8bits == 0) ? 1 : 0;
 
     for (;;) {
-        n7bits = libmpq__huffman_peek_seven_bits(is);
-        if (is->failed) {
-            return LIBMPQ_ERROR_UNPACK;
-        }
+
+        /* A short tail can still contain a complete symbol. */
+        if (is->bits < 7)
+            huffman_fetch(is);
+        if (is->callback_error < 0)
+            return is->callback_error;
+        has_prefix = is->bits >= 7 || is->in_buf < is->in_end;
+        n7bits = has_prefix ? libmpq__huffman_peek_seven_bits(is) : 0;
 
         /* Quick-decode entries cache symbols for seven-bit prefixes after tree updates. */
-        qd = &ht->quick_decode_cache[n7bits];
-        has_qd = (qd->tree_update_generation >= ht->tree_update_generation) ? 1 : 0;
+        qd = has_prefix ? &ht->quick_decode_cache[n7bits] : NULL;
+        has_qd = has_prefix && qd->tree_update_generation >= ht->tree_update_generation;
 
         /* Prefer a cache entry, falling back to tree traversal after updates. */
         if (has_qd) {
@@ -1018,15 +694,15 @@ libmpq__huffman_decode(
             }
         } else {
             found = 1;
-            p_item1 = ht->first->next->prev;
-            if (PTR_INT(p_item1) <= 0) {
+            p_item1 = ht->list_head.next;
+            if (p_item1 == &ht->list_head) {
                 p_item1 = NULL;
             }
         }
 
         if (found == 1) {
             if (p_item1 == NULL) {
-                return 0;
+                return writer != NULL ? LIBMPQ_ERROR_UNPACK : 0;
             }
 
             bit_count = 0;
@@ -1037,14 +713,14 @@ libmpq__huffman_decode(
                 p_item1 = p_item1->child;
 
                 if (p_item1 == NULL) {
-                    return 0;
+                    return writer != NULL ? LIBMPQ_ERROR_UNPACK : 0;
                 }
 
                 if (libmpq__huffman_read_bit(is)) {
                     p_item1 = p_item1->prev;
 
                     if (p_item1 == NULL) {
-                        return 0;
+                        return writer != NULL ? LIBMPQ_ERROR_UNPACK : 0;
                     }
                 }
                 if (is->failed) {
@@ -1057,7 +733,7 @@ libmpq__huffman_decode(
                 }
             } while (p_item1->child != NULL);
 
-            if (has_qd == 0) {
+            if (has_prefix && has_qd == 0) {
                 if (bit_count > 7) {
                     qd->tree_update_generation = ht->tree_update_generation;
                     qd->bits = bit_count;
@@ -1066,8 +742,8 @@ libmpq__huffman_decode(
                     uint32_t index = n7bits & (0xFFFFFFFF >> (32 - bit_count));
                     uint32_t add = (1 << bit_count);
 
-                    for (qd = &ht->quick_decode_cache[index]; index <= 0x7F;
-                         index += add, qd += add) {
+                    for (; index <= 0x7F; index += add) {
+                        qd = &ht->quick_decode_cache[index];
                         qd->tree_update_generation = ht->tree_update_generation;
                         qd->bits = bit_count;
                         qd->value.dcmp_byte = p_item1->dcmp_byte;
@@ -1076,6 +752,11 @@ libmpq__huffman_decode(
             }
 
             dcmp_byte = p_item1->dcmp_byte;
+        }
+
+        /* A full output buffer permits only the end marker. */
+        if (out_length == 0 && dcmp_byte != 0x100) {
+            return LIBMPQ_ERROR_UNPACK;
         }
 
         /*
@@ -1087,9 +768,11 @@ libmpq__huffman_decode(
             if (is->failed) {
                 return LIBMPQ_ERROR_UNPACK;
             }
-            p_item1 = (PTR_INT(ht->last) <= 0) ? NULL : ht->last;
-            if (p_item1 == NULL) {
-                return 0;
+            p_item1 = ht->list_head.prev;
+            if (p_item1 == &ht->list_head)
+                p_item1 = NULL;
+            if (p_item1 == NULL || !huffman_item_reference_valid(ht, p_item1)) {
+                return writer != NULL ? LIBMPQ_ERROR_UNPACK : 0;
             }
             p_item2 = libmpq__huffman_acquire_item(ht);
             if (p_item2 == NULL) {
@@ -1123,17 +806,85 @@ libmpq__huffman_decode(
             break;
         }
 
-        *out_pos++ = (uint8_t)dcmp_byte;
-        if (--out_length == 0) {
-            break;
+        if (produced == INT64_MAX)
+            return LIBMPQ_ERROR_SIZE;
+
+        if (writer != NULL) {
+            uint8_t value = (uint8_t)dcmp_byte;
+            int32_t status = writer(writer_context, &value, 1);
+            if (status != 0)
+                return status < 0 ? status : LIBMPQ_ERROR_WRITE;
+        } else {
+            *out_pos++ = (uint8_t)dcmp_byte;
         }
+        produced++;
+        out_length--;
 
         if (ht->compression_type_zero) {
             libmpq__huffman_update_weights(ht, ht->symbol_nodes[dcmp_byte]);
         }
     }
 
-    return (out_pos - out_buf);
+    return (int64_t)produced;
+}
+
+int64_t
+libmpq__huffman_decode(
+    struct huffman_tree_s *ht, struct huffman_input_stream_s *is, uint8_t *out_buf,
+    uint32_t out_length
+)
+{
+    return huffman_decode_core(ht, is, out_buf, out_length, NULL, NULL);
+}
+
+/* Initialize the existing tree and bit decoder for callback input. */
+int32_t
+libmpq__huffman_decode_stream(
+    libmpq_compression_read_fn reader, libmpq_compression_write_fn writer, void *context,
+    uint64_t capacity, uint64_t *consumed, uint64_t *produced
+)
+{
+    struct huffman_tree_s *tree = malloc(sizeof(*tree));
+    struct huffman_input_stream_s *input = calloc(1, sizeof(*input));
+    uint8_t prefix[4];
+    size_t i;
+    int64_t result;
+
+    if (tree == NULL || input == NULL) {
+        free(tree);
+        free(input);
+        return LIBMPQ_ERROR_MALLOC;
+    }
+    memset(tree, 0, sizeof(*tree));
+    input->reader = reader;
+    input->reader_context = context;
+    input->in_buf = &input->input_byte;
+    input->in_end = input->in_buf;
+    for (i = 0; i < sizeof(prefix); i++) {
+        if (!huffman_fetch(input)) {
+            int32_t status =
+                input->callback_error < 0 ? input->callback_error : LIBMPQ_ERROR_FORMAT;
+            free(input);
+            free(tree);
+            return status;
+        }
+        prefix[i] = *input->in_buf++;
+    }
+    input->bit_buf = (uint32_t)prefix[0] | (uint32_t)prefix[1] << 8 | (uint32_t)prefix[2] << 16 |
+                     (uint32_t)prefix[3] << 24;
+    input->bits = 32;
+    libmpq__huffman_tree_init(tree, LIBMPQ_HUFF_DECOMPRESS);
+    result = huffman_decode_core(tree, input, NULL, capacity, writer, context);
+    if (input->callback_error < 0)
+        result = input->callback_error;
+    if (result >= 0) {
+        uint64_t logical = input->consumed - input->bits / 8u;
+        *consumed = logical < sizeof(prefix) ? sizeof(prefix) : logical;
+        *produced = (uint64_t)result;
+    }
+    free(input);
+    free(tree);
+    return result < 0 ? (int32_t)result : 0;
 }
 
 /*
@@ -1157,7 +908,8 @@ libmpq__huffman_encode(
     os->bits = 0;
     os->out_buf[0] = 0;
     libmpq__huffman_tree_init(ht, LIBMPQ_HUFF_COMPRESS);
-    libmpq__huffman_tree_build(ht, 0);
+    if (libmpq__huffman_tree_build(ht, 0) < 0)
+        return LIBMPQ_ERROR_FORMAT;
     ht->compression_type_zero = 1;
 
     /* Encode each input byte while keeping the tree synchronized with decoding. */

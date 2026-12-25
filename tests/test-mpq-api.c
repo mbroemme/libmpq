@@ -122,6 +122,23 @@ test_custom_io(const char *path)
     TEST_CHECK(transferred == 10 && memcmp(output, "public API", 10) == 0);
     TEST_CHECK(libmpq__block_read(archive, number, 0, output, 10, &transferred) == 0);
     TEST_CHECK(transferred == 10 && memcmp(output, "public API", 10) == 0);
+    memset(output, 0xa5, sizeof(output));
+    transferred = 73;
+    TEST_CHECK(
+        libmpq__block_read(archive, files, 0, output, sizeof(output), &transferred) ==
+        LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(
+        libmpq__block_read(archive, UINT32_MAX, 0, output, sizeof(output), &transferred) ==
+        LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(
+        libmpq__block_read(archive, number, 1, output, sizeof(output), &transferred) ==
+        LIBMPQ_ERROR_EXIST
+    );
+    TEST_CHECK(transferred == 73);
+    for (size_t i = 0; i < sizeof(output); ++i)
+        TEST_CHECK(output[i] == 0xa5);
     TEST_CHECK(libmpq__stream_open(archive, number, &stream) == 0);
     TEST_CHECK(libmpq__stream_open_name(archive, "payload", &second_stream) == 0);
     TEST_CHECK(libmpq__stream_open_name_identity(archive, "payload", 0, 0, &identity_stream) == 0);
@@ -605,10 +622,13 @@ main(void)
     );
     TEST_CHECK(libmpq__file_size_unpacked(archive, number, &unpacked) == 0 && unpacked == 10);
     TEST_CHECK(libmpq__file_size_packed(archive, number, &packed) == 0 && packed == unpacked);
+    TEST_CHECK(libmpq__file_size_unpacked(archive, number, NULL) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__file_size_packed(archive, number, NULL) == LIBMPQ_ERROR_EXIST);
     TEST_CHECK(libmpq__file_blocks(archive, number, &blocks) == 0 && blocks == 1);
     TEST_CHECK(libmpq__file_flags(archive, number, &flag) == 0);
     TEST_CHECK(flag == UINT32_C(0x80000000));
     TEST_CHECK(libmpq__file_offset(archive, number, &offset) == 0 && offset > 0);
+    TEST_CHECK(libmpq__file_offset(archive, number, NULL) == LIBMPQ_ERROR_EXIST);
     TEST_CHECK(libmpq__file_read(archive, number, output, sizeof(output), &transferred) == 0);
     TEST_CHECK(transferred == sizeof(payload) - 1 && memcmp(output, payload, transferred) == 0);
     TEST_CHECK(libmpq__file_read(archive, number, output, 1, NULL) == LIBMPQ_ERROR_SIZE);
@@ -627,9 +647,13 @@ main(void)
     TEST_CHECK(
         libmpq__file_number_from_hash(archive, hash1, hash2, hash3, &number) == LIBMPQ_ERROR_EXIST
     );
+    packed = 123;
+    unpacked = 456;
+    offset = 789;
     TEST_CHECK(libmpq__file_size_packed(archive, files, &packed) == LIBMPQ_ERROR_EXIST);
     TEST_CHECK(libmpq__file_size_unpacked(archive, files, &unpacked) == LIBMPQ_ERROR_EXIST);
     TEST_CHECK(libmpq__file_offset(archive, files, &offset) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(packed == 123 && unpacked == 456 && offset == 789);
     TEST_CHECK(libmpq__file_blocks(archive, files, &blocks) == LIBMPQ_ERROR_EXIST);
     flag = UINT32_MAX;
     TEST_CHECK(libmpq__file_flags(archive, files, &flag) == LIBMPQ_ERROR_EXIST && flag == 0);
@@ -677,8 +701,11 @@ main(void)
     TEST_CHECK(libmpq__stream_close(stream) == 0);
     stream = NULL;
     TEST_CHECK(libmpq__block_size_unpacked(archive, number, 0, &unpacked) == 0 && unpacked == 4096);
+    TEST_CHECK(libmpq__block_size_unpacked(archive, number, 0, NULL) == LIBMPQ_ERROR_EXIST);
+    unpacked = 123;
     TEST_CHECK(
-        libmpq__block_size_unpacked(archive, number, blocks, &unpacked) == LIBMPQ_ERROR_EXIST
+        libmpq__block_size_unpacked(archive, number, blocks, &unpacked) == LIBMPQ_ERROR_EXIST &&
+        unpacked == 123
     );
     TEST_CHECK(libmpq__block_read(archive, number, 0, output, 1, NULL) == LIBMPQ_ERROR_SIZE);
     TEST_CHECK(

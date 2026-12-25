@@ -142,6 +142,7 @@ int
 main(void)
 {
     uint8_t raw[16] = { 0 };
+    uint8_t edge[9] = { 0 };
 
     /* Wire sizes are fixed even when native structures have alignment padding. */
     TEST_CHECK(LIBMPQ_HEADER_WIRE_SIZE == 32u);
@@ -159,6 +160,13 @@ main(void)
     );
     TEST_CHECK(libmpq__load_le16(NULL) == 0 && libmpq__load_le32(NULL) == 0);
     TEST_CHECK(libmpq__load_le64(NULL) == 0);
+    TEST_CHECK(libmpq__load_le16(edge + 1) == 0);
+    TEST_CHECK(libmpq__load_le32(edge + 1) == 0);
+    TEST_CHECK(libmpq__load_le64(edge + 1) == 0);
+    memset(edge + 1, 0xff, 8);
+    TEST_CHECK(libmpq__load_le16(edge + 1) == UINT16_MAX);
+    TEST_CHECK(libmpq__load_le32(edge + 1) == UINT32_MAX);
+    TEST_CHECK(libmpq__load_le64(edge + 1) == UINT64_MAX);
     TEST_CHECK(libmpq__load_be32((const uint8_t[]){ 0x12, 0x34, 0x56, 0x78 }) == 0x12345678);
     libmpq__store_le16(raw, 0x5678);
     libmpq__store_le32(raw + 2, 0x12345678);

@@ -23,8 +23,15 @@
 
 #include <string.h>
 
+/* Decode the output span represented by one SPARSE control byte. */
+static uint32_t
+sparse_token_count(uint8_t token)
+{
+    return (uint32_t)(token & 0x7fU) + ((token & 0x80U) ? 1U : 3U);
+}
+
 /* SPARSE lengths are big-endian, unlike MPQ header and table fields. */
-int32_t
+int64_t
 libmpq__sparse_compress(
     const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
@@ -32,10 +39,8 @@ libmpq__sparse_compress(
     uint32_t input = 0;
     uint32_t output = 4;
 
-    if (in_buf == NULL || out_buf == NULL || in_size == 0 || in_size > INT32_MAX || out_size < 4)
+    if (in_buf == NULL || out_buf == NULL || in_size == 0 || out_size < 4)
         return LIBMPQ_ERROR_UNPACK;
-    if (out_size > INT32_MAX)
-        out_size = INT32_MAX;
     libmpq__store_be32(out_buf, in_size);
     while (input < in_size) {
         uint32_t count = 0;
@@ -66,11 +71,11 @@ libmpq__sparse_compress(
             output += count;
         }
     }
-    return (int32_t)output;
+    return output;
 }
 
 /* Accept clipped terminal runs, but never accept missing output or input bytes. */
-int32_t
+int64_t
 libmpq__sparse_decompress(
     const uint8_t *in_buf, uint32_t in_size, uint8_t *out_buf, uint32_t out_size
 )
@@ -82,11 +87,11 @@ libmpq__sparse_decompress(
     if (in_buf == NULL || out_buf == NULL || in_size < 5)
         return LIBMPQ_ERROR_UNPACK;
     length = libmpq__load_be32(in_buf);
-    if (length == 0 || length > out_size || length > INT32_MAX)
+    if (length == 0 || length > out_size)
         return LIBMPQ_ERROR_UNPACK;
     while (input < in_size && output < length) {
         uint8_t token = in_buf[input++];
-        uint32_t count = (uint32_t)(token & 0x7fU) + ((token & 0x80U) ? 1U : 3U);
+        uint32_t count = sparse_token_count(token);
 
         /*
          * Accept the short terminal literal form emitted by Storm-style compressors,
@@ -107,5 +112,77 @@ libmpq__sparse_decompress(
     }
     if (input != in_size || output != length)
         return LIBMPQ_ERROR_UNPACK;
-    return (int32_t)output;
+    return output;
+}
+
+/* Read an exact token fragment from the bounded callback source. */
+static int32_t
+sparse_read_stream(libmpq_compression_read_fn reader, void *context, uint8_t *buffer, size_t size)
+{
+    size_t read = 0;
+    while (read < size) {
+        size_t transferred = 0;
+        int32_t status = reader(context, buffer + read, size - read, &transferred);
+        if (status != 0)
+            return status < 0 ? status : LIBMPQ_ERROR_READ;
+        if (transferred == 0 || transferred > size - read)
+            return LIBMPQ_ERROR_READ;
+        read += transferred;
+    }
+    return 0;
+}
+
+/* Expand the existing SPARSE token format without a full input buffer. */
+int32_t
+libmpq__sparse_decompress_stream(
+    libmpq_compression_read_fn reader, libmpq_compression_write_fn writer, void *context,
+    uint64_t input_size, uint64_t capacity, uint64_t *produced
+)
+{
+    uint8_t header[4];
+    uint8_t literals[128];
+    uint8_t zeros[130] = { 0 };
+    uint64_t input = 4;
+    uint32_t output = 0;
+    uint32_t length;
+    int32_t status;
+
+    if (input_size < 5)
+        return LIBMPQ_ERROR_UNPACK;
+    status = sparse_read_stream(reader, context, header, sizeof(header));
+    if (status < 0)
+        return status;
+    length = libmpq__load_be32(header);
+    if (length == 0 || length > capacity)
+        return LIBMPQ_ERROR_UNPACK;
+    while (input < input_size && output < length) {
+        uint8_t token;
+        uint32_t count;
+
+        status = sparse_read_stream(reader, context, &token, 1);
+        if (status < 0)
+            return status;
+        input++;
+        count = sparse_token_count(token);
+        if (count > length - output)
+            count = length - output;
+        if (token & 0x80U) {
+            if (count > input_size - input)
+                return LIBMPQ_ERROR_UNPACK;
+            status = sparse_read_stream(reader, context, literals, count);
+            if (status < 0)
+                return status;
+            input += count;
+            status = writer(context, literals, count);
+        } else {
+            status = writer(context, zeros, count);
+        }
+        if (status != 0)
+            return status < 0 ? status : LIBMPQ_ERROR_WRITE;
+        output += count;
+    }
+    if (input != input_size || output != length)
+        return LIBMPQ_ERROR_UNPACK;
+    *produced = output;
+    return 0;
 }

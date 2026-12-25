@@ -63,7 +63,7 @@ patch_bsd0_rle(const uint8_t *raw, size_t size, uint8_t *output)
     return used;
 }
 
-/* Successful BSD0 output always uses the reader's RLE wrapper. */
+/* Store raw BSD0 when its RLE wrapper does not reduce the encoded size. */
 static int32_t
 patch_bsd0_pack(uint8_t *raw, size_t raw_size, uint8_t **encoded, size_t *encoded_size)
 {
@@ -82,6 +82,12 @@ patch_bsd0_pack(uint8_t *raw, size_t raw_size, uint8_t **encoded, size_t *encode
         return LIBMPQ_ERROR_MALLOC;
     }
     rle_size = patch_bsd0_rle(raw, raw_size, rle);
+    if (rle_size >= raw_size) {
+        free(rle);
+        *encoded = raw;
+        *encoded_size = raw_size;
+        return 0;
+    }
     free(raw);
     *encoded = rle;
     *encoded_size = rle_size;
@@ -98,14 +104,17 @@ patch_bsd0_aligned(
     size_t overlap = before_size < after_size ? before_size : after_size;
     uint8_t *raw;
 
-    *raw_size = LIBMPQ_BSD0_HEADER_SIZE + LIBMPQ_BSD0_CONTROL_SIZE + after_size;
+    *raw_size =
+        LIBMPQ_BSD0_HEADER_SIZE + (after_size == 0 ? 0 : LIBMPQ_BSD0_CONTROL_SIZE + after_size);
     raw = calloc(1, *raw_size);
     if (raw == NULL)
         return NULL;
     memcpy(raw, "BSDIFF40", 8);
-    libmpq__store_le64(raw + 8, LIBMPQ_BSD0_CONTROL_SIZE);
+    libmpq__store_le64(raw + 8, after_size == 0 ? 0 : LIBMPQ_BSD0_CONTROL_SIZE);
     libmpq__store_le64(raw + 16, overlap);
     libmpq__store_le64(raw + 24, after_size);
+    if (after_size == 0)
+        return raw;
     libmpq__store_le32(raw + 32, (uint32_t)overlap);
     libmpq__store_le32(raw + 36, (uint32_t)(after_size - overlap));
     for (size_t i = 0; i < overlap; i++)
@@ -199,8 +208,7 @@ libmpq__patch_bsd0_encode(
     if ((before == NULL && before_size != 0) || (after == NULL && after_size != 0))
         return LIBMPQ_ERROR_EXIST;
     if (before_size > UINT32_MAX || after_size > UINT32_MAX ||
-        after_size > SIZE_MAX - LIBMPQ_BSD0_HEADER_SIZE - 3 * LIBMPQ_BSD0_CONTROL_SIZE ||
-        after_size == 0)
+        after_size > SIZE_MAX - LIBMPQ_BSD0_HEADER_SIZE - 3 * LIBMPQ_BSD0_CONTROL_SIZE)
         return LIBMPQ_ERROR_SIZE;
     if (splice == 0) {
         raw = patch_bsd0_aligned(before, before_size, after, after_size, &raw_size);
@@ -422,7 +430,7 @@ patch_writer_build_payload(
     return 0;
 }
 
-/* Select BSD0 only when its complete candidate is smaller and decodes correctly. */
+/* Use COPY for identical content and BSD0 for changed content. */
 static int32_t
 patch_writer_payload(
     const uint8_t *before, size_t before_size, const uint8_t *after, size_t after_size,
@@ -439,7 +447,7 @@ patch_writer_payload(
     uint8_t *best = NULL;
     uint8_t *verified = NULL;
     size_t candidate_size = 0;
-    size_t best_size;
+    size_t best_size = SIZE_MAX;
     int32_t result;
 
     *payload = NULL;
@@ -448,77 +456,75 @@ patch_writer_payload(
         after_size > UINT32_MAX - LIBMPQ_PATCH_INFO_SIZE - LIBMPQ_PATCH_COPY_HEADER_SIZE ||
         after_size > SIZE_MAX - LIBMPQ_PATCH_INFO_SIZE - LIBMPQ_PATCH_COPY_HEADER_SIZE)
         return LIBMPQ_ERROR_SIZE;
-    best_size = LIBMPQ_PATCH_INFO_SIZE + LIBMPQ_PATCH_COPY_HEADER_SIZE + after_size;
     libmpq__md5_init(&md5);
     libmpq__md5_update(&md5, before, before_size);
     libmpq__md5_final(&md5, before_md5);
     libmpq__md5_init(&md5);
     libmpq__md5_update(&md5, after, after_size);
     libmpq__md5_final(&md5, after_md5);
-    if (after_size != 0) {
-        for (uint8_t splice = 0; splice < 2; splice++) {
-            result = libmpq__patch_bsd0_encode(
-                before, before_size, after, after_size, splice, &transform, &transform_size,
-                &patch_stream_size
-            );
-            if (result != 0) {
-                free(best);
-                return result;
-            }
-            if (transform == NULL)
-                continue;
-            if (patch_stream_size > UINT32_MAX - LIBMPQ_PATCH_COPY_HEADER_SIZE ||
-                transform_size > UINT32_MAX - LIBMPQ_PATCH_COPY_HEADER_SIZE ||
-                transform_size >
-                    SIZE_MAX - LIBMPQ_PATCH_INFO_SIZE - LIBMPQ_PATCH_COPY_HEADER_SIZE) {
-                free(transform);
-                transform = NULL;
-                continue;
-            }
-
-            /* Equal or larger candidates cannot win; only contenders need validation. */
-            if (LIBMPQ_PATCH_INFO_SIZE + LIBMPQ_PATCH_COPY_HEADER_SIZE + transform_size >=
-                best_size) {
-                free(transform);
-                transform = NULL;
-                continue;
-            }
-            result = patch_writer_build_payload(
-                before_size, after_size, transform, transform_size, patch_stream_size, 1,
-                before_md5, after_md5, &candidate, &candidate_size
-            );
+    if (before_size == after_size && (after_size == 0 || memcmp(before, after, after_size) == 0))
+        return patch_writer_build_payload(
+            before_size, after_size, after, after_size, after_size, 0, before_md5, after_md5,
+            payload, payload_size
+        );
+    for (uint8_t splice = 0; splice < 2; splice++) {
+        result = libmpq__patch_bsd0_encode(
+            before, before_size, after, after_size, splice, &transform, &transform_size,
+            &patch_stream_size
+        );
+        if (result != 0) {
+            free(best);
+            return result;
+        }
+        if (transform == NULL)
+            continue;
+        if (patch_stream_size > UINT32_MAX - LIBMPQ_PATCH_COPY_HEADER_SIZE ||
+            transform_size > UINT32_MAX - LIBMPQ_PATCH_COPY_HEADER_SIZE ||
+            transform_size > SIZE_MAX - LIBMPQ_PATCH_INFO_SIZE - LIBMPQ_PATCH_COPY_HEADER_SIZE) {
             free(transform);
             transform = NULL;
-            if (result != 0) {
-                free(best);
-                return result;
-            }
-            result = libmpq__patch_apply(
-                before, before_size, candidate + LIBMPQ_PATCH_INFO_SIZE,
-                candidate_size - LIBMPQ_PATCH_INFO_SIZE, &verified, &verified_size
-            );
-            if (result == 0 && verified_size == after_size && verified != NULL &&
-                memcmp(verified, after, after_size) == 0 && candidate_size < best_size) {
-                free(best);
-                best = candidate;
-                best_size = candidate_size;
-                candidate = NULL;
-            }
-            free(verified);
-            verified = NULL;
-            free(candidate);
+            continue;
+        }
+
+        /* Only the smallest verified BSD0 candidate is retained. */
+        if (LIBMPQ_PATCH_INFO_SIZE + LIBMPQ_PATCH_COPY_HEADER_SIZE + transform_size >= best_size) {
+            free(transform);
+            transform = NULL;
+            continue;
+        }
+        result = patch_writer_build_payload(
+            before_size, after_size, transform, transform_size, patch_stream_size, 1, before_md5,
+            after_md5, &candidate, &candidate_size
+        );
+        free(transform);
+        transform = NULL;
+        if (result != 0) {
+            free(best);
+            return result;
+        }
+        result = libmpq__patch_apply(
+            before, before_size, candidate + LIBMPQ_PATCH_INFO_SIZE,
+            candidate_size - LIBMPQ_PATCH_INFO_SIZE, &verified, &verified_size
+        );
+        if (result == 0 && verified_size == after_size && verified != NULL &&
+            (after_size == 0 || memcmp(verified, after, after_size) == 0) &&
+            candidate_size < best_size) {
+            free(best);
+            best = candidate;
+            best_size = candidate_size;
             candidate = NULL;
         }
+        free(verified);
+        verified = NULL;
+        free(candidate);
+        candidate = NULL;
     }
     if (best != NULL) {
         *payload = best;
         *payload_size = best_size;
         return 0;
     }
-    return patch_writer_build_payload(
-        before_size, after_size, after, after_size, after_size, 0, before_md5, after_md5, payload,
-        payload_size
-    );
+    return LIBMPQ_ERROR_SIZE;
 }
 
 /* Refuse to publish a patch over its own base archive. */
@@ -905,7 +911,7 @@ libmpq__patch_writer_add_path(
     return patch_add_result(state, before, result);
 }
 
-/* Stage a named replacement, falling back to COPY unless BSD0 is smaller. */
+/* Stage a named replacement as BSD0, or COPY when content is unchanged. */
 int32_t
 libmpq__patch_writer_replace(
     mpq_patch_writer_s *state, const char *name, const uint8_t *data, libmpq__off_t size,

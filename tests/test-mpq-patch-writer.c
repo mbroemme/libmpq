@@ -221,7 +221,7 @@ test_patch_block_size(const char *path)
              ((uint64_t)archive->mpq_block_ex[block].offset_high << 32);
     TEST_CHECK(libmpq__source_read_at(archive->source, offset, prefix, sizeof(prefix)) == 0);
     TEST_CHECK(libmpq__patch_info_parse(prefix, sizeof(prefix), &info) == 0);
-    TEST_CHECK(info.data_size == 68 + sizeof(new_data) - 1);
+    TEST_CHECK(info.data_size >= 68);
     TEST_CHECK(info.data_size != archive->mpq_block[block].unpacked_size);
     TEST_CHECK(libmpq__archive_close(archive) == 0);
     return 0;
@@ -517,7 +517,10 @@ test_delta_selection(uint8_t kind, uint32_t version)
     uint32_t flags;
     size_t decoded_size = 0;
     size_t stored_size;
-    size_t after_size = kind ? sizeof(after) : sizeof(before);
+    size_t after_size = kind == 5                ? 0
+                        : kind == 4              ? sizeof(before) - 1
+                        : kind == 0 || kind == 6 ? sizeof(before)
+                                                 : sizeof(after);
 
     for (size_t i = 0; i < sizeof(before); i++) {
         before[i] = (uint8_t)((i * 97u + i / 11u) & 0xffu);
@@ -537,6 +540,8 @@ test_delta_selection(uint8_t kind, uint32_t version)
         after[2143] ^= 0x14u;
         after[2144] = before[2143] ^ 0x3fu;
         memcpy(after + 2145, before + 2144, sizeof(before) - 2144);
+    } else if (kind == 4) {
+        after[19] ^= 0x37u;
     }
     TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "patch-delta-base") == 0);
     TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "patch-delta-output") == 0);
@@ -544,7 +549,9 @@ test_delta_selection(uint8_t kind, uint32_t version)
     TEST_CHECK(libmpq__archive_add_data(base, name, before, sizeof(before), &storage) == 0);
     TEST_CHECK(libmpq__archive_close(base) == 0);
     TEST_CHECK(libmpq__patch_writer_begin(&writer, base_path, patch_path) == 0);
-    TEST_CHECK(libmpq__patch_writer_replace(writer, name, after, after_size, NULL) == 0);
+    TEST_CHECK(
+        libmpq__patch_replace_data(writer, name, kind == 5 ? NULL : after, after_size, NULL) == 0
+    );
     TEST_CHECK(libmpq__patch_writer_finish(writer) == 0);
     TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
     TEST_CHECK(libmpq__file_number(patch, name, &number) == 0);
@@ -583,10 +590,20 @@ test_delta_selection(uint8_t kind, uint32_t version)
     libmpq__md5_final(&md5, digest);
     TEST_CHECK(memcmp(info.md5, digest, sizeof(digest)) == 0);
     TEST_CHECK(libmpq__load_le32(stored + info.length + 60) == info.data_size - 68 + 12);
-    if (kind) {
+    if (kind == 6) {
+        TEST_CHECK(memcmp(stored + info.length + 64, "COPY", 4) == 0);
+        TEST_CHECK(info.data_size == 68 + after_size);
+        TEST_CHECK(memcmp(stored + info.length + 68, after, after_size) == 0);
+    } else {
         TEST_CHECK(memcmp(stored + info.length + 64, "BSD0", 4) == 0);
-        TEST_CHECK(info.data_size < 68 + after_size);
-        TEST_CHECK(libmpq__load_le32(stored + info.length + 4) > info.data_size);
+        if (kind != 0 && kind != 5)
+            TEST_CHECK(info.data_size < 68 + after_size);
+        if (kind == 0)
+            TEST_CHECK(libmpq__load_le32(stored + info.length + 4) == info.data_size);
+        else
+            TEST_CHECK(libmpq__load_le32(stored + info.length + 4) > info.data_size);
+        if (kind == 5)
+            TEST_CHECK(libmpq__load_le32(stored + info.length + 4) == 68 + 32);
 
         /* Decode the stored PTCH bytes directly, without materializing a patch view. */
         TEST_CHECK(
@@ -599,16 +616,13 @@ test_delta_selection(uint8_t kind, uint32_t version)
         TEST_CHECK(decoded != NULL);
         TEST_CHECK(memcmp(decoded, after, after_size) == 0);
         free(decoded);
-    } else {
-        TEST_CHECK(memcmp(stored + info.length + 64, "COPY", 4) == 0);
-        TEST_CHECK(info.data_size == 68 + after_size);
     }
     free(stored);
     TEST_CHECK(libmpq__archive_close(patch) == 0);
     TEST_CHECK(libmpq__patch_view_open(&view, base_path, layers, 1) == 0);
     TEST_CHECK(check_file(libmpq__patch_view_archive(view), name, after, after_size) == 0);
     TEST_CHECK(libmpq__patch_view_close(view) == 0);
-    if (version == LIBMPQ_ARCHIVE_VERSION_3) {
+    if (version == LIBMPQ_ARCHIVE_VERSION_3 && after_size >= 6073) {
         char stage_path[1024];
         char next_path[1024];
         uint8_t final[sizeof(after)];
@@ -687,6 +701,41 @@ test_delta_selection(uint8_t kind, uint32_t version)
         TEST_CHECK(remove(next_path) == 0);
         TEST_CHECK(remove(stage_path) == 0);
     }
+    TEST_CHECK(remove(patch_path) == 0);
+    TEST_CHECK(remove(base_path) == 0);
+    return 0;
+}
+
+/* A changed member with no original bytes still uses BSD0. */
+static int
+test_empty_original_replacement(void)
+{
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096,
+                                             LIBMPQ_ARCHIVE_CREATE_LISTFILE, 0 };
+    char base_path[1024];
+    char patch_path[1024];
+    const char *layers[] = { patch_path };
+    mpq_archive_s *base = NULL;
+    mpq_patch_writer_s *writer = NULL;
+    mpq_patch_view_s *view = NULL;
+    static const uint8_t expected[] = "New content from an empty member";
+
+    TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "patch-empty-base") == 0);
+    TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "patch-empty-output") == 0);
+    TEST_CHECK(libmpq__archive_create(&base, base_path, &options) == 0);
+    TEST_CHECK(libmpq__archive_add_data(base, "empty.txt", NULL, 0, NULL) == 0);
+    TEST_CHECK(libmpq__archive_close(base) == 0);
+    TEST_CHECK(libmpq__patch_writer_begin(&writer, base_path, patch_path) == 0);
+    TEST_CHECK(
+        libmpq__patch_writer_replace(writer, "empty.txt", expected, sizeof(expected) - 1, NULL) == 0
+    );
+    TEST_CHECK(libmpq__patch_writer_finish(writer) == 0);
+    TEST_CHECK(libmpq__patch_view_open(&view, base_path, layers, 1) == 0);
+    TEST_CHECK(
+        check_file(libmpq__patch_view_archive(view), "empty.txt", expected, sizeof(expected) - 1) ==
+        0
+    );
+    TEST_CHECK(libmpq__patch_view_close(view) == 0);
     TEST_CHECK(remove(patch_path) == 0);
     TEST_CHECK(remove(base_path) == 0);
     return 0;
@@ -1842,7 +1891,7 @@ test_extended_patch_source(
     char patch_path[1024];
     uint8_t header[LIBMPQ_HEADER_V3_WIRE_SIZE];
     uint8_t prefix[LIBMPQ_PATCH_INFO_SIZE];
-    uint8_t payload[68 + sizeof(new_data) - 1];
+    uint8_t payload[256];
     uint8_t digest[LIBMPQ_MD5_SIZE];
     uint32_t number;
     uint32_t classic_number;
@@ -2065,14 +2114,13 @@ test_extended_patch_source(
     TEST_CHECK((actual_flags & LIBMPQ_FILE_FLAG_PATCH_FILE) != 0);
     TEST_CHECK((actual_flags & flags) == flags);
     TEST_CHECK(libmpq__patch_payload_size(archive, number, &size) == 0);
-    TEST_CHECK(size == sizeof(payload));
+    TEST_CHECK(size >= 68 && (uint64_t)size <= sizeof(payload));
     TEST_CHECK(
         libmpq__patch_payload_read(archive, number, name, payload, sizeof(payload), &transferred) ==
         0
     );
     TEST_CHECK(transferred == size && memcmp(payload, "PTCH", 4) == 0);
-    TEST_CHECK(memcmp(payload + 64, "COPY", 4) == 0);
-    TEST_CHECK(memcmp(payload + 68, new_data, sizeof(new_data) - 1) == 0);
+    TEST_CHECK(memcmp(payload + 64, "BSD0", 4) == 0);
     libmpq__md5_init(&md5);
     libmpq__md5_update(&md5, old_data, sizeof(old_data) - 1);
     libmpq__md5_final(&md5, digest);
@@ -2083,9 +2131,9 @@ test_extended_patch_source(
         ) == 0
     );
     TEST_CHECK(libmpq__patch_info_parse(prefix, sizeof(prefix), &info) == 0);
-    TEST_CHECK(info.data_size == sizeof(payload));
+    TEST_CHECK(info.data_size == size);
     libmpq__md5_init(&md5);
-    libmpq__md5_update(&md5, payload, sizeof(payload));
+    libmpq__md5_update(&md5, payload, (size_t)size);
     libmpq__md5_final(&md5, digest);
     TEST_CHECK(memcmp(info.md5, digest, sizeof(digest)) == 0);
     TEST_CHECK(libmpq__file_attributes(archive, number, &attributes) == 0);
@@ -2139,7 +2187,8 @@ test_extended_patch_source(
             TEST_CHECK(libmpq__archive_open(&archive, patch_path, 0) == 0);
             TEST_CHECK(libmpq__file_number(archive, name, &number) == 0);
             TEST_CHECK(
-                libmpq__patch_payload_size(archive, number, &size) == 0 && size == sizeof(payload)
+                libmpq__patch_payload_size(archive, number, &size) == 0 && size >= 68 &&
+                (uint64_t)size <= sizeof(payload)
             );
             TEST_CHECK(
                 libmpq__patch_payload_read(
@@ -2882,6 +2931,10 @@ main(void)
     TEST_CHECK(test_delta_selection(2, LIBMPQ_ARCHIVE_VERSION_1) == 0);
     TEST_CHECK(test_splice_candidate() == 0);
     TEST_CHECK(test_delta_selection(0, LIBMPQ_ARCHIVE_VERSION_1) == 0);
+    TEST_CHECK(test_delta_selection(4, LIBMPQ_ARCHIVE_VERSION_1) == 0);
+    TEST_CHECK(test_delta_selection(5, LIBMPQ_ARCHIVE_VERSION_1) == 0);
+    TEST_CHECK(test_delta_selection(6, LIBMPQ_ARCHIVE_VERSION_1) == 0);
+    TEST_CHECK(test_empty_original_replacement() == 0);
     TEST_CHECK(test_delta_selection(1, LIBMPQ_ARCHIVE_VERSION_3) == 0);
     TEST_CHECK(test_delta_selection(0, LIBMPQ_ARCHIVE_VERSION_3) == 0);
     TEST_CHECK(test_public_patch_data() == 0);

@@ -992,7 +992,7 @@ libmpq__file_size_packed(
     mpq_archive_s *mpq_archive, uint32_t file_number, libmpq__off_t *packed_size
 )
 {
-    if (libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
+    if (packed_size == NULL || libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
         return LIBMPQ_ERROR_EXIST;
     }
 
@@ -1012,7 +1012,8 @@ libmpq__file_size_unpacked(
     mpq_archive_s *mpq_archive, uint32_t file_number, libmpq__off_t *unpacked_size
 )
 {
-    if (libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
+    if (unpacked_size == NULL ||
+        libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
         return LIBMPQ_ERROR_EXIST;
     }
 
@@ -1030,7 +1031,7 @@ libmpq__file_size_unpacked(
 int32_t
 libmpq__file_offset(mpq_archive_s *mpq_archive, uint32_t file_number, libmpq__off_t *offset)
 {
-    if (libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
+    if (offset == NULL || libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
         return LIBMPQ_ERROR_EXIST;
     }
 
@@ -1362,7 +1363,8 @@ libmpq__block_size_unpacked(
     libmpq__off_t *unpacked_size
 )
 {
-    if (libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
+    if (unpacked_size == NULL ||
+        libmpq__reader_validate_file_number(mpq_archive, file_number) < 0) {
         return LIBMPQ_ERROR_EXIST;
     }
 

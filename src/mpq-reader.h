@@ -98,7 +98,7 @@ void libmpq__reader_packed_block_check(
     uint32_t flags, const uint8_t *packed, uint32_t size, uint32_t plain_size,
     const uint32_t *checksum, uint32_t *mismatches, int *lossy
 );
-int32_t libmpq__reader_packed_block_decode(
+int64_t libmpq__reader_packed_block_decode(
     uint32_t flags, uint32_t version, uint8_t *packed, uint32_t size, uint8_t *out,
     uint32_t plain_size
 );
@@ -112,6 +112,51 @@ libmpq__reader_sector_checksums(mpq_archive_s *archive, uint32_t file_number, ui
 int32_t libmpq__reader_validate_payload_range(
     const mpq_archive_s *archive, uint32_t index, uint64_t offset, uint64_t size
 );
+
+/* A packed reader borrows the archive and owns one cached offset reference. */
+typedef struct
+{
+    mpq_archive_s *archive;
+    uint32_t number;
+    uint64_t offset;
+    uint32_t length;
+    uint32_t position;
+    uint32_t fetched;
+    uint32_t cipher[2];
+    uint8_t pending[4];
+    uint8_t pending_position;
+    uint8_t pending_length;
+    uint8_t encrypted;
+    uint8_t failed;
+} mpq_packed_reader_s;
+
+/*
+ * Open a validated packed block without requiring a prior offset reference.
+ * A name derives the member key; a supplied seed takes precedence when the
+ * cached offset reference has no known key. An already known cached key is
+ * retained. A supplied seed must describe the original member before any
+ * patch-body adjustment. The name and seed are borrowed only during open.
+ * The archive must outlive the reader. A successful open requires close. A
+ * failed open releases its reference and leaves the reader inactive.
+ */
+int32_t libmpq__reader_packed_open(
+    mpq_packed_reader_s *reader, mpq_archive_s *archive, uint32_t number, uint32_t block,
+    const char *name, const uint32_t *seed
+);
+
+/*
+ * Read at most capacity decrypted packed bytes. End of input returns zero
+ * transferred bytes. Further reads after a source failure return EXIST.
+ * After a read failure, close the reader and discard the caller buffer,
+ * which may contain partial output even when transferred is zero. The
+ * consuming layer performs raw MD5 and sector checksum checks.
+ */
+int32_t libmpq__reader_packed_read(
+    mpq_packed_reader_s *reader, uint8_t *buffer, size_t capacity, size_t *transferred
+);
+
+/* Release the owned offset reference and clear the reader after open. */
+int32_t libmpq__reader_packed_close(mpq_packed_reader_s *reader);
 
 /* Discovery provenance is revalidated from source bytes, not inherited from clones. */
 typedef struct
@@ -155,10 +200,17 @@ void libmpq__reader_decode_uint32_table(uint32_t *table, const uint8_t *raw, uin
 /* Validate that file_number addresses a populated file entry in the archive. */
 int32_t libmpq__reader_validate_file_number(mpq_archive_s *mpq_archive, uint32_t file_number);
 
-/* Return the number of sectors required by a file, or zero for an invalid file. */
+/*
+ * Require a validated file number in an opened archive with a nonzero block size.
+ * Return one for single-unit files, the sector count otherwise, or zero when
+ * the sector count is empty or cannot be represented.
+ */
 uint32_t libmpq__reader_count_file_blocks(mpq_archive_s *mpq_archive, uint32_t file_number);
 
-/* Validate both a file number and one of its sector indexes. */
+/*
+ * Require a validated file number in an opened archive; the caller checks it.
+ * Return LIBMPQ_ERROR_EXIST for a block outside its sector count, zero otherwise.
+ */
 int32_t libmpq__reader_validate_block_number(
     mpq_archive_s *mpq_archive, uint32_t file_number, uint32_t block_number
 );

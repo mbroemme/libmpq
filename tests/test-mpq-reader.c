@@ -26,6 +26,7 @@
 #include "mpq-file.h"
 #include "mpq-md5.h"
 #include "mpq-reader.h"
+#include "mpq-source.h"
 #include "test-mpq-helper.h"
 
 #include <bzlib.h>
@@ -42,9 +43,39 @@ typedef struct
     uint64_t shift;
     uint64_t base;
     uint64_t fail_at;
+    uint64_t short_at;
     uint64_t het_offset;
     uint64_t bet_offset;
 } reader_v3_source_s;
+
+typedef struct
+{
+    uint8_t *image;
+    size_t image_size;
+    uint64_t advertised_size;
+    size_t max_read;
+    uint32_t reads;
+} reader_large_source_s;
+
+static int32_t
+reader_large_read_at(void *context, libmpq__off_t offset, uint8_t *output, size_t size)
+{
+    reader_large_source_s *source = context;
+    if (offset < 0 || (uint64_t)offset > source->advertised_size ||
+        size > source->advertised_size - (uint64_t)offset)
+        return LIBMPQ_ERROR_READ;
+    if (size > source->max_read)
+        source->max_read = size;
+    source->reads++;
+    memset(output, 0, size);
+    if ((uint64_t)offset < source->image_size) {
+        size_t backed = source->image_size - (size_t)offset;
+        if (backed > size)
+            backed = size;
+        memcpy(output, source->image + (size_t)offset, backed);
+    }
+    return 0;
+}
 
 static int32_t
 reader_v3_read_at(void *context, libmpq__off_t offset, uint8_t *output, size_t size)
@@ -61,6 +92,8 @@ reader_v3_read_at(void *context, libmpq__off_t offset, uint8_t *output, size_t s
     start = (uint64_t)offset;
     if (source->fail_at != 0 && start <= source->fail_at && source->fail_at - start < size)
         return LIBMPQ_ERROR_READ;
+    if (source->short_at != 0 && start <= source->short_at && source->short_at - start < size)
+        return 1;
     memset(output, 0, size);
     for (i = 0; i < 2; i++) {
         uint64_t left = start > positions[i] ? start : positions[i];
@@ -792,6 +825,287 @@ test_v3_bet_read(
         archive->bet_entry_indices[0] = index;
     }
     TEST_CHECK(libmpq__archive_close(archive) == 0);
+    return 0;
+}
+
+/* Compare bounded packed reads with the established complete-buffer path. */
+static int test_packed_reader_member(mpq_archive_s *archive, const char *name, uint32_t block);
+
+static int
+test_packed_reader(int encrypted, uint64_t shift)
+{
+    static const size_t chunks[] = { 1, 2, 3, 5, 7, 64, 4097 };
+    reader_v3_source_s source;
+    mpq_archive_s *archive = NULL;
+    uint32_t number;
+    uint32_t seed;
+    libmpq__off_t packed_size;
+    uint8_t expected[10000];
+    uint8_t actual[10001];
+    uint32_t stored_size;
+    size_t i;
+
+    TEST_CHECK(reader_v3_fixture(&source, 0, 0, 0, 0, encrypted, 0, shift, 0) == 0);
+    TEST_CHECK(
+        libmpq__archive_open_io(
+            &archive, &source, reader_v3_read_at, (libmpq__off_t)(shift + source.size),
+            shift ? -1 : 0, NULL
+        ) == 0
+    );
+    TEST_CHECK(libmpq__file_number(archive, "payload.bin", &number) == 0);
+    TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, "payload.bin") == 0);
+    TEST_CHECK(libmpq__reader_block_size_packed(archive, number, 0, &packed_size) == 0);
+    TEST_CHECK(packed_size >= 0 && packed_size <= (libmpq__off_t)sizeof(expected));
+    TEST_CHECK(
+        libmpq__reader_block_stored_acquired(
+            archive, number, 0, expected, sizeof(expected), &stored_size
+        ) == 0 &&
+        stored_size == (uint32_t)packed_size
+    );
+    if ((encrypted & 1) != 0 && stored_size >= 4) {
+        TEST_CHECK(libmpq__reader_get_block_seed(archive, number, 0, &seed) == 0);
+        TEST_CHECK(libmpq__crypto_decrypt_block(expected, stored_size, seed) == 0);
+    }
+    TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+    if (encrypted == 3) {
+        mpq_packed_reader_s reader;
+        TEST_CHECK(archive->mpq_file[number] == NULL);
+        TEST_CHECK(
+            libmpq__reader_packed_open(&reader, archive, number, 0, NULL, NULL) ==
+            LIBMPQ_ERROR_DECRYPT
+        );
+        TEST_CHECK(reader.archive == NULL && archive->mpq_file[number] == NULL);
+    }
+    for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); ++i) {
+        mpq_packed_reader_s reader;
+        size_t total = 0;
+        size_t got;
+        TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, "payload.bin") == 0);
+        TEST_CHECK(
+            libmpq__reader_packed_open(&reader, archive, number, 0, "payload.bin", NULL) == 0
+        );
+        memset(actual, 0xa5, sizeof(actual));
+        while (total < stored_size) {
+            TEST_CHECK(libmpq__reader_packed_read(&reader, actual + total, chunks[i], &got) == 0);
+            TEST_CHECK(got != 0 && total + got <= stored_size);
+            total += got;
+        }
+        TEST_CHECK(libmpq__reader_packed_read(&reader, actual, 1, &got) == 0 && got == 0);
+        TEST_CHECK(memcmp(actual, expected, stored_size) == 0);
+        TEST_CHECK(actual[stored_size] == 0xa5);
+        TEST_CHECK(libmpq__reader_packed_close(&reader) == 0);
+        TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+    }
+    {
+        mpq_packed_reader_s reader;
+        size_t got = 1;
+        source.fail_at = shift + 68 + 5;
+        TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, "payload.bin") == 0);
+        TEST_CHECK(
+            libmpq__reader_packed_open(&reader, archive, number, 0, "payload.bin", NULL) == 0
+        );
+        TEST_CHECK(libmpq__reader_packed_read(&reader, actual, 1, &got) == 0 && got == 1);
+        TEST_CHECK(
+            libmpq__reader_packed_read(&reader, actual, 8, &got) == LIBMPQ_ERROR_READ && got == 0
+        );
+        TEST_CHECK(
+            libmpq__reader_packed_read(&reader, actual, 1, &got) == LIBMPQ_ERROR_EXIST && got == 0
+        );
+        TEST_CHECK(libmpq__reader_packed_close(&reader) == 0);
+        TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+        source.fail_at = 0;
+    }
+    {
+        mpq_packed_reader_s reader;
+        size_t got = 1;
+        source.short_at = shift + 68 + 5;
+        TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, "payload.bin") == 0);
+        TEST_CHECK(
+            libmpq__reader_packed_open(&reader, archive, number, 0, "payload.bin", NULL) == 0
+        );
+        TEST_CHECK(libmpq__reader_packed_read(&reader, actual, 1, &got) == 0 && got == 1);
+        TEST_CHECK(
+            libmpq__reader_packed_read(&reader, actual, 8, &got) == LIBMPQ_ERROR_READ && got == 0
+        );
+        TEST_CHECK(
+            libmpq__reader_packed_read(&reader, actual, 1, &got) == LIBMPQ_ERROR_EXIST && got == 0
+        );
+        TEST_CHECK(libmpq__reader_packed_close(&reader) == 0);
+        TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+        source.short_at = 0;
+    }
+    {
+        mpq_packed_reader_s reader;
+        uint64_t saved = archive->file_size;
+        TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, "payload.bin") == 0);
+        uint32_t references = archive->mpq_file[number]->open_count;
+        archive->file_size = shift + 68 + stored_size - 1;
+        TEST_CHECK(
+            libmpq__reader_packed_open(&reader, archive, number, 0, "payload.bin", NULL) ==
+            LIBMPQ_ERROR_READ
+        );
+        TEST_CHECK(reader.archive == NULL);
+        TEST_CHECK(archive->mpq_file[number]->open_count == references);
+        archive->file_size = saved;
+        TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+        TEST_CHECK(archive->mpq_file[number] == NULL);
+        archive->file_size = shift + 68 + stored_size - 1;
+        TEST_CHECK(
+            libmpq__reader_packed_open(&reader, archive, number, 0, "payload.bin", NULL) ==
+            LIBMPQ_ERROR_READ
+        );
+        TEST_CHECK(reader.archive == NULL && archive->mpq_file[number] == NULL);
+        archive->file_size = saved;
+    }
+    if (encrypted == 1)
+        TEST_CHECK(test_packed_reader_member(archive, "payload.bin", 1) == 0);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    return 0;
+}
+
+static int
+test_packed_reader_member(mpq_archive_s *archive, const char *name, uint32_t block)
+{
+    mpq_packed_reader_s reader;
+    libmpq__off_t packed_size;
+    uint8_t expected[16384];
+    uint8_t actual[16385];
+    uint32_t number;
+    uint32_t size;
+    uint32_t seed;
+    uint32_t index;
+    size_t total = 0;
+    size_t got;
+    uint32_t checksum = 0;
+
+    TEST_CHECK(libmpq__file_number(archive, name, &number) == 0);
+    TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, name) == 0);
+    TEST_CHECK(libmpq__reader_block_size_packed(archive, number, block, &packed_size) == 0);
+    TEST_CHECK(packed_size >= 0 && packed_size <= (libmpq__off_t)sizeof(expected));
+    TEST_CHECK(
+        libmpq__reader_block_stored_acquired(
+            archive, number, block, expected, sizeof(expected), &size
+        ) == 0 &&
+        size == (uint32_t)packed_size
+    );
+    index = archive->mpq_map[number].entry_index;
+    if ((archive->mpq_entry[index].flags & LIBMPQ_FLAG_ENCRYPTED) != 0 && size >= 4) {
+        TEST_CHECK(libmpq__reader_get_block_seed(archive, number, block, &seed) == 0);
+        TEST_CHECK(libmpq__crypto_decrypt_block(expected, size, seed) == 0);
+    }
+    TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+    TEST_CHECK(archive->mpq_file[number] == NULL);
+    TEST_CHECK(libmpq__reader_packed_open(&reader, archive, number, block, name, NULL) == 0);
+    TEST_CHECK(archive->mpq_file[number]->open_count == 1);
+    memset(actual, 0xa5, sizeof(actual));
+    while (total < size) {
+        TEST_CHECK(libmpq__reader_packed_read(&reader, actual + total, 7, &got) == 0);
+        TEST_CHECK(got != 0 && total + got <= size);
+        checksum = adler32(checksum, actual + total, (uInt)got);
+        total += got;
+    }
+    TEST_CHECK(libmpq__reader_packed_read(&reader, actual, 1, &got) == 0 && got == 0);
+    TEST_CHECK(memcmp(actual, expected, size) == 0 && actual[size] == 0xa5);
+    TEST_CHECK(checksum == adler32(0, expected, size));
+    TEST_CHECK(libmpq__reader_packed_close(&reader) == 0);
+    TEST_CHECK(archive->mpq_file[number] == NULL);
+    return 0;
+}
+
+static int
+test_packed_reader_empty(void)
+{
+    static const uint8_t tail[] = "hello world";
+    const mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096, 0, 0 };
+    const mpq_file_options_s member = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
+    const mpq_file_options_s keyed = {
+        LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY, 0, 0, 0, 0
+    };
+    char path[512];
+    mpq_archive_s *archive = NULL;
+
+    TEST_CHECK(test_temp_path(path, sizeof(path), "packed-empty") == 0);
+    TEST_CHECK(libmpq__archive_create(&archive, path, &options) == 0);
+    TEST_CHECK(libmpq__archive_add_data(archive, "empty.bin", NULL, 0, &member) == 0);
+    TEST_CHECK(libmpq__archive_add_data(archive, "tail.bin", tail, sizeof(tail) - 1, &keyed) == 0);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(test_packed_reader_member(archive, "empty.bin", 0) == 0);
+    TEST_CHECK(test_packed_reader_member(archive, "tail.bin", 0) == 0);
+    {
+        mpq_packed_reader_s reader;
+        uint32_t number;
+        uint32_t index;
+        uint32_t seed;
+        uint64_t original_size;
+        uint8_t actual[sizeof(tail) - 1];
+        size_t got;
+
+        TEST_CHECK(libmpq__file_number(archive, "tail.bin", &number) == 0);
+        TEST_CHECK(libmpq__reader_offsets_acquire(archive, number, "tail.bin") == 0);
+        TEST_CHECK(libmpq__reader_get_block_seed(archive, number, 0, &seed) == 0);
+        TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
+        TEST_CHECK(archive->mpq_file[number] == NULL);
+        index = archive->mpq_map[number].entry_index;
+        original_size = archive->mpq_entry[index].unpacked_size;
+        archive->mpq_entry[index].unpacked_size = original_size + 1;
+        TEST_CHECK(libmpq__reader_packed_open(&reader, archive, number, 0, NULL, &seed) == 0);
+        TEST_CHECK(libmpq__reader_packed_read(&reader, actual, sizeof(actual), &got) == 0);
+        TEST_CHECK(got == sizeof(actual) && memcmp(actual, tail, sizeof(actual)) == 0);
+        TEST_CHECK(libmpq__reader_packed_close(&reader) == 0);
+        TEST_CHECK(archive->mpq_file[number] == NULL);
+        archive->mpq_entry[index].unpacked_size = original_size;
+    }
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
+static int
+test_packed_reader_large(void)
+{
+    static const uint32_t packed_size = 32U * 1024U * 1024U;
+    reader_large_source_s source = { 0 };
+    mpq_archive_s *archive = NULL;
+    mpq_packed_reader_s reader;
+    mpq_entry_s *entry;
+    char path[512];
+    uint8_t output[8192];
+    uint32_t number;
+    size_t transferred;
+
+    TEST_CHECK(snprintf(path, sizeof(path), "%s/mpq-v1-features.mpq", FIXTURE_DIR) > 0);
+    TEST_CHECK(test_read_path(path, &source.image, &source.image_size) == 0);
+    source.advertised_size = (uint64_t)source.image_size + 2U * packed_size;
+    TEST_CHECK(
+        libmpq__archive_open_io(
+            &archive, &source, reader_large_read_at, (libmpq__off_t)source.advertised_size, 0, NULL
+        ) == 0
+    );
+    TEST_CHECK(libmpq__file_number(archive, "overview.txt", &number) == 0);
+    entry = &archive->mpq_entry[archive->mpq_map[number].entry_index];
+    TEST_CHECK((entry->flags & LIBMPQ_FLAG_COMPRESSED) == 0);
+    entry->flags |= LIBMPQ_FILE_FLAG_SINGLE;
+    entry->packed_size = packed_size;
+    entry->unpacked_size = packed_size;
+    source.max_read = 0;
+    source.reads = 0;
+    TEST_CHECK(libmpq__reader_packed_open(&reader, archive, number, 0, NULL, NULL) == 0);
+    TEST_CHECK(reader.length == packed_size && sizeof(reader) < 256);
+    TEST_CHECK(libmpq__reader_packed_read(&reader, output, sizeof(output), &transferred) == 0);
+    TEST_CHECK(transferred == sizeof(output));
+    TEST_CHECK(entry->offset < source.image_size);
+    size_t backed = source.image_size - (size_t)entry->offset;
+    if (backed > sizeof(output))
+        backed = sizeof(output);
+    TEST_CHECK(memcmp(output, source.image + (size_t)entry->offset, backed) == 0);
+    for (size_t i = backed; i < sizeof(output); i++)
+        TEST_CHECK(output[i] == 0);
+    TEST_CHECK(source.reads >= 2 && source.max_read <= 4096);
+    TEST_CHECK(libmpq__reader_packed_close(&reader) == 0);
+    TEST_CHECK(archive->mpq_file[number] == NULL);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    free(source.image);
     return 0;
 }
 
@@ -2928,6 +3242,7 @@ test_v4_raw_md5(uint32_t chunk_size, int compressed, int encrypted, int single, 
         ) == 0
     );
     TEST_CHECK(libmpq__file_number(archive, "folder/payload.bin", &number) == 0);
+    TEST_CHECK(test_packed_reader_member(archive, "folder/payload.bin", 0) == 0);
     entry = &archive->mpq_entry[archive->mpq_map[number].entry_index];
     saved = *entry;
     digest_offset = entry->offset + entry->packed_size;
@@ -3671,6 +3986,8 @@ test_v4_mpqe_read_only(int raw, int embedded)
         TEST_CHECK((checked | unavailable) == LIBMPQ_VERIFY_METADATA_ALL && mismatches == 0);
     }
     TEST_CHECK(libmpq__file_number(archive, "folder/payload.bin", &number) == 0);
+    TEST_CHECK(libmpq__source_is_mpqe(archive->source));
+    TEST_CHECK(test_packed_reader_member(archive, "folder/payload.bin", 0) == 0);
     {
         uint32_t checked;
         uint32_t unavailable;
@@ -4133,10 +4450,88 @@ test_zero_sector_members(void)
     return 0;
 }
 
+/* Small members remain readable with the largest accepted sector shifts. */
+static int
+test_large_sector_header(void)
+{
+    static const unsigned shifts[] = { 21, 22, 23 };
+    uint8_t *image = NULL;
+    size_t image_size = 0;
+    char source_path[512];
+    char path[128];
+    int64_t (*decode)(uint32_t, uint32_t, uint8_t *, uint32_t, uint8_t *, uint32_t) =
+        libmpq__reader_packed_block_decode;
+    uint8_t raw_input = 0x53;
+    uint8_t raw_output = 0xa5;
+    size_t i;
+
+    TEST_CHECK(decode(0, LIBMPQ_ARCHIVE_VERSION_1, &raw_input, 1, &raw_output, 1) == 1);
+    TEST_CHECK(raw_input == 0x53);
+    TEST_CHECK(raw_output == 0x53);
+    TEST_CHECK(
+        snprintf(source_path, sizeof(source_path), "%s/mpq-v1-features.mpq", FIXTURE_DIR) > 0
+    );
+    TEST_CHECK(test_read_path(source_path, &image, &image_size) == 0 && image_size >= 32);
+    TEST_CHECK(test_temp_path(path, sizeof(path), "large-sector-header") == 0);
+    for (i = 0; i < sizeof(shifts) / sizeof(shifts[0]); i++) {
+        mpq_archive_s *archive = NULL;
+        FILE *file;
+        uint32_t number;
+        uint32_t blocks;
+        libmpq__off_t size;
+        libmpq__off_t transferred = 0;
+        uint8_t output[392];
+        char hash[65];
+
+        libmpq__store_le16(image + 14, (uint16_t)shifts[i]);
+        file = fopen(path, "wb");
+        TEST_CHECK(file != NULL);
+        TEST_CHECK(fwrite(image, 1, image_size, file) == image_size);
+        TEST_CHECK(fclose(file) == 0);
+        if (shifts[i] == 23) {
+            TEST_CHECK(libmpq__archive_open(&archive, path, 0) == LIBMPQ_ERROR_FORMAT);
+            TEST_CHECK(archive == NULL);
+            continue;
+        }
+        TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+        TEST_CHECK(archive->block_size == (512u << shifts[i]));
+        TEST_CHECK(libmpq__file_number(archive, "overview.txt", &number) == 0);
+        TEST_CHECK(libmpq__file_blocks(archive, number, &blocks) == 0 && blocks == 1);
+        TEST_CHECK(libmpq__file_size_unpacked(archive, number, &size) == 0 && size == 392);
+        TEST_CHECK(libmpq__file_read(archive, number, output, sizeof(output), &transferred) == 0);
+        TEST_CHECK(transferred == 392);
+        TEST_CHECK(test_sha256(output, sizeof(output), hash) == 0);
+        TEST_CHECK(
+            strcmp(hash, "722f1acc2acd306abaed0466ffbbfd568e09f5e7da8d63eba86f19c1c2adde73") == 0
+        );
+        TEST_CHECK(libmpq__archive_close(archive) == 0);
+    }
+    free(image);
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
 /* Validate fixture metadata and extraction through the reader-facing API. */
 int
 main(void)
 {
+    TEST_CHECK(test_packed_reader_empty() == 0);
+    TEST_CHECK(test_packed_reader_large() == 0);
+    for (unsigned version = 1; version <= 4; ++version) {
+        char fixture[512];
+        mpq_archive_s *sample = NULL;
+        TEST_CHECK(
+            snprintf(fixture, sizeof(fixture), "%s/mpq-v%u-features.mpq", FIXTURE_DIR, version) > 0
+        );
+        TEST_CHECK(libmpq__archive_open(&sample, fixture, 0) == 0);
+        TEST_CHECK(test_packed_reader_member(sample, "overview.txt", 0) == 0);
+        TEST_CHECK(libmpq__archive_close(sample) == 0);
+    }
+    TEST_CHECK(test_packed_reader(0, 0) == 0);
+    TEST_CHECK(test_packed_reader(1, 0) == 0);
+    TEST_CHECK(test_packed_reader(3, 0) == 0);
+    TEST_CHECK(test_packed_reader(3, 512) == 0);
+    TEST_CHECK(test_large_sector_header() == 0);
     TEST_CHECK(test_zero_sector_members() == 0);
     TEST_CHECK(test_compressed_classic_mixed() == 0);
     TEST_CHECK(test_compressed_classic() == 0);

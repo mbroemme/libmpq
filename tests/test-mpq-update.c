@@ -36,6 +36,7 @@
 #include "mpq-update.h"
 #include "mpq-writer.h"
 #include "test-mpq-helper.h"
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +44,9 @@
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/xattr.h>
+#endif
 #endif
 
 static const uint8_t auth_code[] = "LIBMPQ-MPQE-TEST-AUTH-CODE-00001";
@@ -1307,14 +1311,186 @@ static int
 test_permissions(const char *path)
 {
     mpq_update_s *update = NULL;
+    struct stat original;
     struct stat status;
 
     TEST_CHECK(write_bytes(path, (const uint8_t *)"permissions", 11) == 0);
     TEST_CHECK(chmod(path, 0640) == 0);
+    {
+        int count = getgroups(0, NULL);
+
+        TEST_CHECK(count >= 0);
+        if (count != 0) {
+            gid_t *groups = malloc((size_t)count * sizeof(*groups));
+
+            TEST_CHECK(groups != NULL);
+            if (getgroups(count, groups) != count) {
+                free(groups);
+                test_failure(__FILE__, __LINE__, "getgroups(count, groups) == count");
+                return 1;
+            }
+            for (int i = 0; i < count; ++i) {
+                if (groups[i] != getgid()) {
+                    if (chown(path, (uid_t)-1, groups[i]) == 0)
+                        break;
+                }
+            }
+            free(groups);
+        }
+    }
+    TEST_CHECK(stat(path, &original) == 0);
     TEST_CHECK(libmpq__update_transaction_begin(&update, path) == 0);
     TEST_CHECK(libmpq__update_transaction_commit(update) == 0);
     TEST_CHECK(stat(path, &status) == 0);
     TEST_CHECK((status.st_mode & 0777) == 0640);
+    TEST_CHECK(status.st_uid == original.st_uid && status.st_gid == original.st_gid);
+    return 0;
+}
+
+static int
+test_security_restore_failure(void)
+{
+    static const uint8_t bytes[] = "unchanged original";
+    mpq_update_s *update = NULL;
+    char *temporary;
+    uint8_t *actual;
+    size_t size;
+    struct stat before;
+    struct stat after;
+    const char *path = "update-security-failure.bin";
+
+    TEST_CHECK(write_bytes(path, bytes, sizeof(bytes) - 1U) == 0);
+    TEST_CHECK(stat(path, &before) == 0);
+    TEST_CHECK(libmpq__update_transaction_begin(&update, path) == 0);
+    temporary = libmpq__string_duplicate(libmpq__update_path(update));
+    TEST_CHECK(temporary != NULL);
+    TEST_CHECK(unlink(temporary) == 0);
+    TEST_CHECK(libmpq__update_transaction_commit(update) != 0);
+    TEST_CHECK(stat(path, &after) == 0 && after.st_ino == before.st_ino);
+    TEST_CHECK(read_bytes(path, &actual, &size) == 0);
+    TEST_CHECK(size == sizeof(bytes) - 1U && memcmp(actual, bytes, size) == 0);
+    TEST_CHECK(access(temporary, F_OK) != 0);
+    free(actual);
+    free(temporary);
+    return 0;
+}
+#endif
+
+#ifdef __linux__
+static int
+mapped_acl_user(uint32_t *id)
+{
+    FILE *map = fopen("/proc/self/uid_map", "r");
+    unsigned long long inside;
+    unsigned long long outside;
+    unsigned long long length;
+
+    if (map == NULL)
+        return 0;
+    while (fscanf(map, "%llu %llu %llu", &inside, &outside, &length) == 3) {
+        unsigned long long candidate = inside;
+
+        if (length == 0 || inside >= UINT32_MAX)
+            continue;
+        if (candidate == (unsigned long long)getuid())
+            ++candidate;
+        if (candidate - inside < length && candidate < UINT32_MAX) {
+            *id = (uint32_t)candidate;
+            fclose(map);
+            return 1;
+        }
+    }
+    fclose(map);
+    return 0;
+}
+
+static int
+run_acl_update(int mpqe, const char *filename)
+{
+    mpq_update_s *update = NULL;
+    int32_t result =
+        mpqe ? libmpq__update_begin_mpqe(&update, filename, auth_code, sizeof(auth_code) - 1U)
+             : libmpq__update_begin(&update, filename);
+
+    TEST_CHECK(result == 0);
+    if (mpqe)
+        TEST_CHECK(
+            libmpq__update_replace_data(update, "plain", (const uint8_t *)"changed", 7, NULL) == 0
+        );
+    TEST_CHECK(libmpq__update_commit(update) == 0);
+    return 0;
+}
+
+static int
+test_access_acl(int mpqe, int inherited)
+{
+    uint8_t named_access_acl[] = { 2, 0, 0,   0,   1,   0,   6,  0, 255, 255, 255, 255, 2,   0,  4,
+                                   0, 0, 0,   0,   0,   4,   0,  4, 0,   255, 255, 255, 255, 16, 0,
+                                   4, 0, 255, 255, 255, 255, 32, 0, 0,   0,   255, 255, 255, 255 };
+    const char *directory = inherited ? "update-inherited-acl" : "update-explicit-acl";
+    const char *path = mpqe ? "archive.mpqe" : "archive.mpq";
+    char filename[128];
+    uint8_t before_acl[sizeof(named_access_acl)];
+    uint8_t after_acl[sizeof(named_access_acl)];
+    struct stat before;
+    struct stat after;
+    ssize_t acl_size;
+    uint32_t named_uid;
+    int supported = 1;
+
+    if (!mapped_acl_user(&named_uid)) {
+        fprintf(stderr, "Skipping ACL test: no alternate mapped user ID\n");
+        return 0;
+    }
+    for (unsigned i = 0; i < 4; ++i)
+        named_access_acl[16 + i] = (uint8_t)(named_uid >> (8 * i));
+    TEST_CHECK(snprintf(filename, sizeof(filename), "%s/%s", directory, path) > 0);
+    TEST_CHECK(mkdir(directory, 0700) == 0);
+    if (inherited &&
+        setxattr(
+            directory, "system.posix_acl_default", named_access_acl, sizeof(named_access_acl), 0
+        ) != 0) {
+        TEST_CHECK(errno == ENOTSUP || errno == EOPNOTSUPP);
+        supported = 0;
+    }
+    if (mpqe)
+        TEST_CHECK(create_mpqe_edit_archive(filename) == 0);
+    else
+        TEST_CHECK(copy_file(FIXTURE_DIR "/mpq-v1-features.mpq", filename) == 0);
+    if (inherited && supported)
+        TEST_CHECK(removexattr(filename, "system.posix_acl_access") == 0);
+    else if (!inherited &&
+             setxattr(
+                 filename, "system.posix_acl_access", named_access_acl, sizeof(named_access_acl), 0
+             ) != 0) {
+        TEST_CHECK(errno == ENOTSUP || errno == EOPNOTSUPP);
+        supported = 0;
+    }
+    TEST_CHECK(chmod(filename, 0640) == 0);
+    TEST_CHECK(stat(filename, &before) == 0);
+    if (supported) {
+        acl_size = getxattr(filename, "system.posix_acl_access", before_acl, sizeof(before_acl));
+        if (inherited)
+            TEST_CHECK(acl_size < 0 && errno == ENODATA);
+        else
+            TEST_CHECK(acl_size == (ssize_t)sizeof(before_acl));
+    }
+    TEST_CHECK(run_acl_update(mpqe, filename) == 0);
+    TEST_CHECK(stat(filename, &after) == 0);
+    TEST_CHECK(after.st_uid == before.st_uid && after.st_gid == before.st_gid);
+    TEST_CHECK((after.st_mode & 07777) == (before.st_mode & 07777));
+    if (supported) {
+        acl_size = getxattr(filename, "system.posix_acl_access", after_acl, sizeof(after_acl));
+        if (inherited)
+            TEST_CHECK(acl_size < 0 && errno == ENODATA);
+        else
+            TEST_CHECK(
+                acl_size == (ssize_t)sizeof(after_acl) &&
+                memcmp(before_acl, after_acl, sizeof(before_acl)) == 0
+            );
+    }
+    TEST_CHECK(unlink(filename) == 0);
+    TEST_CHECK(rmdir(directory) == 0);
     return 0;
 }
 #endif
@@ -1360,6 +1536,7 @@ test_public_mpqe_updates(void)
     uint32_t i;
 #ifndef _WIN32
     struct stat mode_status;
+    struct stat original_status;
 #endif
 
     UPDATE_CHECK(write_bytes("update-mpqe-input.bin", replacement, sizeof(replacement) - 1u) == 0);
@@ -1369,6 +1546,8 @@ test_public_mpqe_updates(void)
 #ifndef _WIN32
         if (i == 0)
             UPDATE_CHECK(chmod(paths[i], 0640) == 0);
+        if (i == 0)
+            UPDATE_CHECK(stat(paths[i], &original_status) == 0);
 #endif
         UPDATE_CHECK(
             libmpq__update_begin_mpqe(
@@ -1406,6 +1585,10 @@ test_public_mpqe_updates(void)
         if (i == 0) {
             UPDATE_CHECK(stat(paths[i], &mode_status) == 0);
             UPDATE_CHECK((mode_status.st_mode & 0777) == 0640);
+            UPDATE_CHECK(
+                mode_status.st_uid == original_status.st_uid &&
+                mode_status.st_gid == original_status.st_gid
+            );
         }
 #endif
         UPDATE_CHECK(
@@ -9815,6 +9998,13 @@ main(void)
     TEST_CHECK(test_identity_mismatch("update-identity.bin") == 0);
     TEST_CHECK(test_symlink_destination() == 0);
     TEST_CHECK(test_permissions("update-permissions.bin") == 0);
+    TEST_CHECK(test_security_restore_failure() == 0);
+#ifdef __linux__
+    TEST_CHECK(test_access_acl(0, 0) == 0);
+    TEST_CHECK(test_access_acl(0, 1) == 0);
+    TEST_CHECK(test_access_acl(1, 0) == 0);
+    TEST_CHECK(test_access_acl(1, 1) == 0);
+#endif
 #endif
     for (unsigned layout = 0; layout < 4; ++layout)
         for (int mpqe = 0; mpqe < 2; ++mpqe) {

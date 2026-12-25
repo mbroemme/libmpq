@@ -27,7 +27,8 @@ libmpq__file_offset \- return a file's offset in an MPQ archive.
 .fi
 .SH DESCRIPTION
 .PP
-Call \fBlibmpq__file_offset\fP() to get a file's absolute byte offset in the archive.
+Call \fBlibmpq__file_offset\fP() to get a file's byte offset relative
+to the beginning of the MPQ archive.
 .LP
 The first argument is an archive handle opened by
 \fBlibmpq__archive_open\fP(). The function stores the offset for
@@ -53,7 +54,7 @@ On success, a zero is returned and on error one of the following constants.
 .SH ERRORS
 .TP
 .B LIBMPQ_ERROR_EXIST
-File does not exist in archive.
+The archive or output pointer is NULL, or the file does not exist.
 .SH SEE ALSO
 .BR libmpq (3),
 .BR libmpq__archive_offset (3)

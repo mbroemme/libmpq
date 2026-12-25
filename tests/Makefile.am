@@ -87,6 +87,7 @@ CLEANFILES = \
 	update-public.mpq \
 	update-publish.bin \
 	update-reference.mpq \
+	update-security-failure.bin \
 	update-shared-attributes.mpq \
 	update-shared-encrypted.mpq \
 	update-shared-list.mpq \
@@ -289,13 +290,15 @@ test_wave_SOURCES = \
 test_writer_SOURCES = test-mpq-writer.c $(COMMON_SOURCES)
 test_writer_LDADD = $(test_attributes_LDADD)
 
-# Compile only the four allocation owners with the forced helper header.
+# Compile allocation owners with the forced helper header.
 check_LTLIBRARIES = libmpq-fault-alloc.la
 libmpq_fault_alloc_la_SOURCES = \
 	../src/mpq-writer.c \
 	../src/mpq-file.c \
 	../src/mpq-compression.c \
-	../src/mpq-pkware.c
+	../src/mpq-pkware.c \
+	../src/mpq-wave.c \
+	../src/mpq-patch-reader.c
 libmpq_fault_alloc_la_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
 	-I$(top_builddir) \
@@ -309,7 +312,8 @@ test_writer_alloc_SOURCES = \
 	test-mpq-writer-alloc.c \
 	../src/mpq-api.c \
 	$(COMMON_SOURCES)
-test_writer_alloc_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_builddir)
+test_writer_alloc_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_builddir) \
+	-DFIXTURE_DIR='"$(top_srcdir)/tests/fixtures"'
 test_writer_alloc_LDADD = \
 	libmpq-fault-alloc.la \
 	$(top_builddir)/src/libmpq-fault-base.a

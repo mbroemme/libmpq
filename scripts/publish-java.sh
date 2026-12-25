@@ -44,7 +44,7 @@ publish_java_central() {
 		</settings>
 	EOF
 	mvn -B -s "${settings_home}/settings.xml" -f bindings/java/pom.xml \
-		-Pmaven-central deploy \
+		-Prelease-artifacts,maven-central deploy \
 		-Dorg.libmpq.library="${GITHUB_WORKSPACE}/src/.libs/libmpq.so" \
 		-Dlibmpq.sourceDir="${GITHUB_WORKSPACE}"
 	if [[ "${LIBMPQ_JAVA_PUBLISH_MODE}" == validate ]]; then

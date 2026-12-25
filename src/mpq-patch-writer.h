@@ -63,7 +63,7 @@ int32_t libmpq__patch_writer_add_path(
     const mpq_file_options_s *options
 );
 
-/* Add a PTCH replacement, selecting BSD0 only when smaller than COPY. */
+/* Add a PTCH replacement, using COPY if unchanged and BSD0 otherwise. */
 int32_t libmpq__patch_writer_replace(
     mpq_patch_writer_s *patch_writer, const char *name, const uint8_t *data, libmpq__off_t size,
     const mpq_file_options_s *options
