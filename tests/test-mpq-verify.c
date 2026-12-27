@@ -866,11 +866,8 @@ test_verification_coverage(uint32_t version)
     );
     REQUIRE(checked == 6 && unavailable == 0 && bits == 0);
     REQUIRE(archive->mpq_file[number] == NULL);
-    REQUIRE(
-        libmpq__file_verify_ex(archive, number, NULL, 6, &checked, &unavailable, &bits) ==
-        LIBMPQ_ERROR_DECRYPT
-    );
-    REQUIRE(checked == 0 && unavailable == 0 && bits == 0);
+    REQUIRE(libmpq__file_verify_ex(archive, number, NULL, 6, &checked, &unavailable, &bits) == 0);
+    REQUIRE(checked == 6 && unavailable == 0 && bits == 0);
     REQUIRE(
         libmpq__file_verify_ex(archive, number, "empty", 6, &checked, &unavailable, &bits) ==
         LIBMPQ_ERROR_EXIST

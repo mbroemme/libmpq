@@ -869,12 +869,23 @@ test_packed_reader(int encrypted, uint64_t shift)
     TEST_CHECK(libmpq__reader_offsets_release(archive, number) == 0);
     if (encrypted == 3) {
         mpq_packed_reader_s reader;
+        mpq_archive_s *unresolved = NULL;
+
         TEST_CHECK(archive->mpq_file[number] == NULL);
+        TEST_CHECK(libmpq__reader_packed_open(&reader, archive, number, 0, NULL, NULL) == 0);
+        TEST_CHECK(libmpq__reader_packed_close(&reader) == 0);
         TEST_CHECK(
-            libmpq__reader_packed_open(&reader, archive, number, 0, NULL, NULL) ==
+            libmpq__archive_open_io(
+                &unresolved, &source, reader_v3_read_at, (libmpq__off_t)(shift + source.size),
+                shift ? -1 : 0, NULL
+            ) == 0
+        );
+        TEST_CHECK(
+            libmpq__reader_packed_open(&reader, unresolved, number, 0, NULL, NULL) ==
             LIBMPQ_ERROR_DECRYPT
         );
-        TEST_CHECK(reader.archive == NULL && archive->mpq_file[number] == NULL);
+        TEST_CHECK(reader.archive == NULL && unresolved->mpq_file[number] == NULL);
+        TEST_CHECK(libmpq__archive_close(unresolved) == 0);
     }
     for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); ++i) {
         mpq_packed_reader_s reader;

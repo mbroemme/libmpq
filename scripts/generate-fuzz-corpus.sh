@@ -145,6 +145,8 @@ printf '\x04\x04\x00\x01\x00\x03\x1e\x00\x01\x00\x02' > "${patch_writer_output}/
 printf '\x19\x00\x0f\x01\x00\x80\x1f' > "${patch_writer_output}/v2-key-copy"
 printf '\x03\x02\x00\x01\x00\x21\x02\x00\x00\x1f\x01' > "${patch_writer_output}/v4-sectorized"
 printf '\x00\x00\x1f\x01\x00\x00\x00' > "${patch_writer_output}/v1-empty-result"
+printf '\x02\x00\x00\x00\x00\x05\x1c' > "${patch_writer_output}/v3-encrypted-add-key"
+printf '\x02\x00\x00\x00\x00\x05\x14' > "${patch_writer_output}/v3-encrypted-add"
 
 write_v1_header()
 {

@@ -33,21 +33,37 @@ Every target uses its suffix as the corpus directory name. See
 Input limits below match CI. Framed lengths are little-endian; decoder
 output allocations are capped at 64 KiB unless stated otherwise.
 
-| Subsystem | Targets | Input / behavior | CI input limit |
-| --- | --- | --- | --- |
-| Archive readers | `fuzz-archive-open`, `fuzz-mpqe-open` | Raw MPQ/MPQE bytes; direct/embedded opening and authenticated MPQE chunk decoding | 1 MiB |
-| Encrypted archives | `fuzz-encrypted-archive` | Mutations of a valid encrypted archive, including hash/block tables and known-key reads | 1 MiB |
-| File API | `fuzz-file-read` | Names/index selectors against a generated valid archive; names capped at 255 bytes | 64 KiB |
-| Writer API | `fuzz-writer-roundtrip` | Three selector bytes for archive options, file storage and sector size, then payload; creates/reopens/verifies MPQ v1-v4 archives with or without MPQE wrapping | 64 KiB |
-| Updates | `fuzz-update-transaction` | Stateful operations | 256 B |
-| Attributes | `fuzz-attributes` | Two count/self selector bytes, then serialized attributes; at most 32 rows | 4 KiB |
-| Extended tables | `fuzz-ext-table` | Decoded HET/BET wire bytes, bypassing encryption; envelope/geometry, bounded probing, records, flags, NameHash2 and canonical entries | 1 MiB |
-| Patches | `fuzz-patch-apply` | `uint16_t` base-length selector modulo `input_size - 1`, then base and PTCH bytes; prefix parsing and COPY/BSD0 application | 8 KiB |
-| Patch chains | `fuzz-patch-chain` | Public patch chains | 128 B |
-| Patch writer | `fuzz-patch-writer` | Bounded public creation, cancellation and independent materialized/stream verification | 128 B |
-| Sector integration | `fuzz-sector-decode` | Mode/version byte, `uint16_t` output-size-minus-one, then sector data; PKWARE or multi-codec decoding with v1 and v2 semantics | 128 KiB |
-| Focused codecs | `fuzz-pkware-decode`, `fuzz-huffman-decode`, `fuzz-zlib-decode`, `fuzz-bzip2-decode`, `fuzz-lzma-decode`, `fuzz-sparse-decode` | `uint16_t` output-size-minus-one, then codec data; LZMA uses MPQ multi-compression framing with v2 semantics | 128 KiB |
-| ADPCM | `fuzz-wave-decode` | Mono/stereo selector byte, `uint16_t` output-size-minus-one, then WAVE codec data | 128 KiB |
+* Archive readers: `fuzz-archive-open`, `fuzz-mpqe-open` (1 MiB).
+  Raw MPQ/MPQE bytes cover direct and embedded opening and authenticated
+  MPQE chunk decoding.
+* Encrypted archives: `fuzz-encrypted-archive` (1 MiB). Mutations of a
+  valid encrypted archive cover hash and block tables and known-key reads.
+* File API: `fuzz-file-read` (64 KiB). Name and index selectors target a
+  generated valid archive; names are capped at 255 bytes.
+* Writer API: `fuzz-writer-roundtrip` (64 KiB). Three selector bytes choose
+  archive options, file storage and sector size before the payload. The
+  target creates, reopens and verifies MPQ v1-v4, with or without MPQE.
+* Updates: `fuzz-update-transaction` (256 B). Stateful operations.
+* Attributes: `fuzz-attributes` (4 KiB). Two count and self selector bytes
+  precede serialized attributes with at most 32 rows.
+* Extended tables: `fuzz-ext-table` (1 MiB). Decoded HET/BET wire bytes
+  bypass encryption and cover geometry, probing, records, flags, NameHash2
+  and canonical entries.
+* Patches: `fuzz-patch-apply` (8 KiB). A `uint16_t` base-length selector
+  modulo `input_size - 1` precedes base and PTCH bytes for COPY/BSD0.
+* Patch chains: `fuzz-patch-chain` (128 B). Public patch chains.
+* Patch writer: `fuzz-patch-writer` (128 B). Bounded public creation,
+  cancellation and independent materialized and stream verification.
+* Sector integration: `fuzz-sector-decode` (128 KiB). A mode and version
+  byte and `uint16_t` output-size-minus-one precede sector data. PKWARE
+  and multi-codec decoding use v1 and v2 semantics.
+* Focused codecs: `fuzz-pkware-decode`, `fuzz-huffman-decode`,
+  `fuzz-zlib-decode`, `fuzz-bzip2-decode`, `fuzz-lzma-decode` and
+  `fuzz-sparse-decode` (128 KiB each). A `uint16_t` output-size-minus-one
+  precedes codec data. LZMA uses MPQ multi-compression framing with v2
+  semantics.
+* ADPCM: `fuzz-wave-decode` (128 KiB). A mono/stereo selector and
+  `uint16_t` output-size-minus-one precede WAVE codec data.
 
 Archive-open member reads require both packed and unpacked sizes at most
 64 KiB: even small stream reads may cache a whole single-unit member.
@@ -63,11 +79,10 @@ The target uses temporary files in `TMPDIR`.
 Patch-writer inputs select a version, transaction outcome and up to four
 four-byte operations. Two base members and two new member names bound the
 logical state. The target checks completed patches against retained input
-bytes through materialized and selected-member streaming views. It removes
-both temporary archives after each input.
-Encrypted storage is exercised for replacements. Added members use ordinary
-storage because some encrypted additions are not readable through both public
-composition paths.
+bytes through materialized and selected-member streaming views. It checks
+that the base archive remains unchanged after commit or abort. Both archive
+files reside in a process-private directory and are removed after each input.
+Encrypted additions and replacements exercise ordinary and KEY encryption.
 Encrypted-archive extraction permits up to 1 MiB of output.
 
 The WAVE selector uses bit zero for mono or stereo and bit one for zero

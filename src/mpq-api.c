@@ -1213,6 +1213,7 @@ libmpq__file_number(mpq_archive_s *mpq_archive, const char *filename, uint32_t *
             *number = mpq_archive->mpq_entry[index].file_number;
             if (*number >= mpq_archive->files || mpq_archive->mpq_map[*number].entry_index != index)
                 return LIBMPQ_ERROR_FORMAT;
+            libmpq__reader_note_file_name(mpq_archive, *number, filename);
             return 0;
         }
         if (result != LIBMPQ_ERROR_EXIST)
@@ -1220,7 +1221,10 @@ libmpq__file_number(mpq_archive_s *mpq_archive, const char *filename, uint32_t *
     }
 
     libmpq__file_hash(filename, &hash1, &hash2, &hash3);
-    return libmpq__file_number_from_hash(mpq_archive, hash1, hash2, hash3, number);
+    result = libmpq__file_number_from_hash(mpq_archive, hash1, hash2, hash3, number);
+    if (result == 0)
+        libmpq__reader_note_file_name(mpq_archive, *number, filename);
+    return result;
 }
 
 /* Select only the explicitly requested identity, without fallback. */
@@ -1237,8 +1241,10 @@ libmpq__file_number_from_identity(
         return LIBMPQ_ERROR_EXIST;
     *number = 0;
     result = api_identity_lookup(archive, filename, 0, locale, platform, 1, &identity);
-    if (result == 0)
+    if (result == 0) {
         *number = identity.file_number;
+        libmpq__reader_note_file_name(archive, *number, filename);
+    }
     return result;
 }
 

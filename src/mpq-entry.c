@@ -33,4 +33,6 @@ libmpq__entry_from_classic(
     entry->bet_source_index = UINT32_MAX;
     entry->source_mask = LIBMPQ_ENTRY_SOURCE_CLASSIC;
     entry->file_number = UINT32_MAX;
+    entry->named_seed = 0;
+    entry->named_seed_known = 0;
 }

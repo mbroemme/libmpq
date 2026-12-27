@@ -40,6 +40,8 @@ typedef struct
     uint32_t bet_source_index;     /* BET row, or UINT32_MAX when absent. */
     uint32_t file_number;          /* Compact public number, or UINT32_MAX for unused entries. */
     uint8_t source_mask;           /* Sources present; logical reads do not require either index. */
+    uint32_t named_seed;           /* Key derived from a successfully resolved file name. */
+    uint8_t named_seed_known;      /* Whether a number-only read can use named_seed. */
 } mpq_entry_s;
 
 void libmpq__entry_from_classic(

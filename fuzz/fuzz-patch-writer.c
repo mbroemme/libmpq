@@ -43,52 +43,52 @@ typedef struct
 static const char *member_names[PATCH_WRITER_MAX_MEMBERS] = { "base-a", "base-b", "new-a",
                                                               "new-b" };
 static const uint8_t auth_code[] = "LIBMPQ-MPQE-TEST-AUTH-CODE-00001";
+static char temporary_directory[4096];
 static char base_path[4096];
 static char patch_path[4096];
 static uint64_t successful_patches;
 static uint64_t verified_members;
 
-/* Release both reusable paths, including on an interrupted fuzzing run. */
+/* Release both archive paths and their private directory on normal exit. */
 static void
 cleanup_paths(void)
 {
     unlink(base_path);
     unlink(patch_path);
+    rmdir(temporary_directory);
     fprintf(
         stderr, "patch-writer: patches=%llu comparisons=%llu\n",
         (unsigned long long)successful_patches, (unsigned long long)verified_members
     );
 }
 
-/* Reserve two distinct names without leaving a file between iterations. */
+/* Place both archive paths inside one process-private temporary directory. */
 int
 LLVMFuzzerInitialize(int *argc, char ***argv)
 {
     const char *directory = getenv("TMPDIR");
-    int descriptor;
     int length;
 
     (void)argc;
     (void)argv;
     if (directory == NULL || directory[0] == '\0')
         directory = "/tmp";
-    length = snprintf(base_path, sizeof(base_path), "%s/libmpq-fuzz-patch-base.XXXXXX", directory);
+    length = snprintf(
+        temporary_directory, sizeof(temporary_directory), "%s/libmpq-fuzz-patch.XXXXXX", directory
+    );
+    if (length < 0 || (size_t)length >= sizeof(temporary_directory) ||
+        mkdtemp(temporary_directory) == NULL)
+        exit(EXIT_FAILURE);
+    if (atexit(cleanup_paths) != 0) {
+        rmdir(temporary_directory);
+        exit(EXIT_FAILURE);
+    }
+    length = snprintf(base_path, sizeof(base_path), "%s/base.mpq", temporary_directory);
     if (length < 0 || (size_t)length >= sizeof(base_path))
         exit(EXIT_FAILURE);
-    length =
-        snprintf(patch_path, sizeof(patch_path), "%s/libmpq-fuzz-patch-output.XXXXXX", directory);
+    length = snprintf(patch_path, sizeof(patch_path), "%s/patch.mpq", temporary_directory);
     if (length < 0 || (size_t)length >= sizeof(patch_path))
         exit(EXIT_FAILURE);
-    descriptor = mkstemp(base_path);
-    if (descriptor < 0 || close(descriptor) != 0)
-        exit(EXIT_FAILURE);
-    descriptor = mkstemp(patch_path);
-    if (descriptor < 0 || close(descriptor) != 0)
-        exit(EXIT_FAILURE);
-    if (atexit(cleanup_paths) != 0)
-        exit(EXIT_FAILURE);
-    unlink(base_path);
-    unlink(patch_path);
     return 0;
 }
 
@@ -237,6 +237,21 @@ verify_patch(const patch_member_s members[PATCH_WRITER_MAX_MEMBERS], int mpqe)
         abort();
 }
 
+/* Confirm that a patch transaction never changes the original base archive. */
+static void
+verify_base(const patch_member_s members[PATCH_WRITER_MAX_MEMBERS])
+{
+    mpq_archive_s *base = NULL;
+    size_t i;
+
+    if (libmpq__archive_open(&base, base_path, 0) != 0 || base == NULL)
+        abort();
+    for (i = 0; i < PATCH_WRITER_MAX_MEMBERS; i++)
+        verify_member(base, &members[i], i);
+    if (libmpq__archive_close(base) != 0)
+        abort();
+}
+
 /* Apply a bounded sequence and compare committed results with the model. */
 int
 LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -295,9 +310,6 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
         storage = storage_options(operation[3], version, candidate.locale, candidate.platform);
 
-        /* Encrypted additions have version- and storage-dependent read limits. */
-        if (kind == 0U)
-            storage.flags &= ~(LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY);
         if (kind == 0U && members[index].present)
             continue;
         if (kind != 0U && !members[index].present)
@@ -323,21 +335,15 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
     if ((data[1] & 1U) != 0U) {
-        mpq_archive_s *base = NULL;
-
         if (libmpq__patch_abort(patch) != 0 || access(patch_path, F_OK) == 0)
             abort();
-        if (libmpq__archive_open(&base, base_path, 0) != 0 || base == NULL)
-            abort();
-        for (i = 0; i < PATCH_WRITER_MAX_MEMBERS; i++)
-            verify_member(base, &original[i], i);
-        if (libmpq__archive_close(base) != 0)
-            abort();
+        verify_base(original);
     } else {
         if (libmpq__patch_finish(patch) != 0)
             abort();
         successful_patches++;
         verify_patch(members, mpqe);
+        verify_base(original);
     }
     unlink(patch_path);
     unlink(base_path);

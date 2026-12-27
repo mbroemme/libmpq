@@ -59,6 +59,9 @@ int32_t libmpq__reader_file_read(
  */
 int32_t libmpq__reader_offsets_acquire(mpq_archive_s *archive, uint32_t number, const char *name);
 
+/* A successful named lookup supplies a key for later number-only reads. */
+void libmpq__reader_note_file_name(mpq_archive_s *archive, uint32_t number, const char *name);
+
 /* Optional caller-owned seed is already adjusted for the original member metadata. */
 int32_t libmpq__reader_offsets_acquire_key(
     mpq_archive_s *archive, uint32_t number, const char *name, const uint32_t *seed

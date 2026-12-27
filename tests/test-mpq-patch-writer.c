@@ -2887,9 +2887,119 @@ test_patch_raw_policy(uint32_t chunk, uint8_t mpqe)
     return 0;
 }
 
+/* Compare encrypted additions through both public composition contracts. */
+static int
+test_encrypted_addition_case(
+    uint32_t version, uint8_t mpqe, uint8_t key, uint8_t single, uint8_t compressed, uint8_t empty,
+    uint8_t localized
+)
+{
+    char base_path[1024];
+    char patch_path[1024];
+    uint8_t expected[8192];
+    uint8_t actual[8192];
+    const char *name = "encrypted-added.bin";
+    mpq_file_options_s storage = { LIBMPQ_FILE_FLAG_ENCRYPTED, 0, 0, 0, 0 };
+    mpq_patch_s *writer = NULL;
+    mpq_archive_s *base = NULL;
+    mpq_archive_s *patch = NULL;
+    mpq_archive_s *view = NULL;
+    mpq_stream_s *stream = NULL;
+    libmpq__off_t size;
+    libmpq__off_t transferred = -1;
+    uint32_t number;
+    uint32_t mismatches = UINT32_MAX;
+
+    if (empty && compressed && !single)
+        return 0;
+    memset(expected, 'A', sizeof(expected));
+    size = empty ? 0 : single ? (compressed ? 1024 : 5) : sizeof(expected);
+    if (key)
+        storage.flags |= LIBMPQ_FILE_FLAG_KEY;
+    if (single)
+        storage.flags |= LIBMPQ_FILE_FLAG_SINGLE;
+    if (compressed) {
+        storage.flags |= LIBMPQ_FILE_FLAG_COMPRESS;
+        storage.compression_first = LIBMPQ_COMPRESSION_ZLIB;
+        storage.compression_next = LIBMPQ_COMPRESSION_ZLIB;
+    }
+    if (localized) {
+        storage.locale = 0x409;
+        storage.platform = 1;
+    }
+    TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "encrypted-add-base") == 0);
+    TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "encrypted-add-patch") == 0);
+    TEST_CHECK(create_base(base_path, version) == 0);
+    TEST_CHECK(
+        (mpqe ? libmpq__patch_begin_mpqe(
+                    &writer, base_path, patch_path, mpqe_patch_auth_code,
+                    sizeof(mpqe_patch_auth_code) - 1
+                )
+              : libmpq__patch_begin(&writer, base_path, patch_path)) == 0
+    );
+    TEST_CHECK(libmpq__patch_add_data(writer, name, expected, size, &storage) == 0);
+    TEST_CHECK(libmpq__patch_finish(writer) == 0);
+    TEST_CHECK(libmpq__archive_open(&base, base_path, 0) == 0);
+    TEST_CHECK(
+        (mpqe ? libmpq__archive_open_mpqe(
+                    &patch, patch_path, 0, mpqe_patch_auth_code, sizeof(mpqe_patch_auth_code) - 1
+                )
+              : libmpq__archive_open(&patch, patch_path, 0)) == 0
+    );
+    TEST_CHECK(libmpq__archive_open_patch(&view, base, &patch, NULL, 1) == 0);
+    TEST_CHECK(
+        (localized ? libmpq__file_number_from_identity(
+                         view, name, storage.locale, storage.platform, &number
+                     )
+                   : libmpq__file_number(view, name, &number)) == 0
+    );
+    TEST_CHECK(libmpq__file_size_unpacked(view, number, &transferred) == 0 && transferred == size);
+    transferred = -1;
+    TEST_CHECK(
+        libmpq__file_read(view, number, actual, sizeof(actual), &transferred) == 0 &&
+        transferred == size && memcmp(actual, expected, (size_t)size) == 0
+    );
+    TEST_CHECK(
+        libmpq__file_verify(
+            view, number, LIBMPQ_VERIFY_FILE_CRC32 | LIBMPQ_VERIFY_FILE_MD5, &mismatches
+        ) == 0 &&
+        mismatches == 0
+    );
+    TEST_CHECK(
+        libmpq__stream_open_patch_identity(
+            base, &patch, NULL, 1, name, storage.locale, storage.platform, &stream
+        ) == 0
+    );
+    TEST_CHECK(libmpq__stream_size(stream, &transferred) == 0 && transferred == size);
+    transferred = -1;
+    TEST_CHECK(
+        libmpq__stream_read(stream, actual, sizeof(actual), &transferred) == 0 &&
+        transferred == size && memcmp(actual, expected, (size_t)size) == 0
+    );
+    TEST_CHECK(libmpq__stream_close(stream) == 0);
+    TEST_CHECK(libmpq__archive_close(view) == 0);
+    TEST_CHECK(libmpq__archive_close(patch) == 0);
+    TEST_CHECK(libmpq__archive_close(base) == 0);
+    TEST_CHECK(remove(patch_path) == 0 && remove(base_path) == 0);
+    return 0;
+}
+
 int
 main(void)
 {
+    for (uint32_t version = LIBMPQ_ARCHIVE_VERSION_1; version <= LIBMPQ_ARCHIVE_VERSION_4;
+         version++)
+        for (uint8_t mpqe = 0; mpqe < 2; mpqe++)
+            for (uint8_t key = 0; key < 2; key++)
+                for (uint8_t single = 0; single < 2; single++)
+                    for (uint8_t compressed = 0; compressed < 2; compressed++)
+                        for (uint8_t empty = 0; empty < 2; empty++)
+                            for (uint8_t localized = 0; localized < 2; localized++)
+                                TEST_CHECK(
+                                    test_encrypted_addition_case(
+                                        version, mpqe, key, single, compressed, empty, localized
+                                    ) == 0
+                                );
     for (uint32_t version = 0; version < 4; version++) {
         TEST_CHECK(test_public_patch_storage_size(version, LIBMPQ_FILE_FLAG_SINGLE, 1) == 0);
         TEST_CHECK(

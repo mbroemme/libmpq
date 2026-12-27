@@ -354,7 +354,8 @@ test_mpqe_writer_roundtrip(uint32_t version, int replace_existing)
         (encrypted & LIBMPQ_FILE_FLAG_ENCRYPTED) == 0 ||
         libmpq__file_read(
             reader, number, encrypted_output, sizeof(encrypted_output), &transferred
-        ) != LIBMPQ_ERROR_DECRYPT)
+        ) != 0 ||
+        transferred != sizeof(raw) || memcmp(encrypted_output, raw, sizeof(raw)) != 0)
         goto cleanup;
     if (verify_mpqe_file(reader, "compressed-encrypted.bin", packed, sizeof(packed)) != 0)
         goto cleanup;

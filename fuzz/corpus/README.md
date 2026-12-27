@@ -6,7 +6,7 @@ the source tree, normally under `/tmp`.
 
 | Retained seed | Purpose |
 | --- | --- |
-| `writer-roundtrip/pkware-short-runs.txt` | Writer round-trip regression with short repeated byte runs |
+| `writer-roundtrip/pkware-short-runs.txt` | Short-run writer regression |
 
 `scripts/generate-fuzz-corpus.sh` first copies this directory into the output,
 preserving target subdirectories, then adds synthetic MPQ v1-v4 archives,
@@ -23,7 +23,8 @@ timestamp changes, compaction, commit and abort, including MPQE. The
 target checks the resulting archive against an independent member model.
 
 Generated patch-writer frames cover committed and aborted public patch
-creation with replacement, addition and deletion operations.
+creation with replacement, addition and deletion operations. Encrypted
+single-unit additions include cases with and without KEY adjustment.
 Generated patch-chain frames select MPQ v1-v4 fixtures, a two-layer v1
 chain, COPY, added and deleted members, and missing names. They also select
 public stream variants and mutate or truncate one layer. Pristine cases

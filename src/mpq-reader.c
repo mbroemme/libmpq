@@ -1797,6 +1797,21 @@ reader_name_key(const char *name, uint32_t *key)
     return 0;
 }
 
+/* Retain the adjusted named key without opening or retaining a sector table. */
+void
+libmpq__reader_note_file_name(mpq_archive_s *archive, uint32_t number, const char *name)
+{
+    mpq_entry_s *entry = &archive->mpq_entry[archive->mpq_map[number].entry_index];
+
+    if ((entry->flags & LIBMPQ_FILE_FLAG_ENCRYPTED) == 0)
+        return;
+    entry->named_seed = libmpq__crypto_file_key(name);
+    if ((entry->flags & LIBMPQ_FILE_FLAG_KEY) != 0)
+        entry->named_seed =
+            (entry->named_seed + (uint32_t)entry->offset) ^ (uint32_t)entry->unpacked_size;
+    entry->named_seed_known = 1;
+}
+
 /*
  * Open a file entry and cache its packed block offset table for block operations.
  * Compressed entries load and decrypt their serialized offsets, while raw or
@@ -1840,20 +1855,23 @@ libmpq__reader_offsets_acquire_key(
     if (mpq_archive->mpq_file[file_number]) {
 
         /* A named internal read can supply a key to an anonymous cached open. */
-        if ((name != NULL || provided_seed != NULL) &&
+        if ((name != NULL || provided_seed != NULL ||
+             mpq_archive->mpq_entry[mpq_archive->mpq_map[file_number].entry_index]
+                 .named_seed_known) &&
             !mpq_archive->mpq_file[file_number]->seed_known) {
             uint32_t index = mpq_archive->mpq_map[file_number].entry_index;
             uint32_t seed;
             if (provided_seed != NULL)
                 seed = *provided_seed;
-            else {
+            else if (name != NULL) {
                 result = reader_name_key(name, &seed);
                 if (result != 0)
                     return result;
                 if (mpq_archive->mpq_entry[index].flags & LIBMPQ_FILE_FLAG_KEY)
                     seed = (seed + (uint32_t)mpq_archive->mpq_entry[index].offset) ^
                            (uint32_t)mpq_archive->mpq_entry[index].unpacked_size;
-            }
+            } else
+                seed = mpq_archive->mpq_entry[index].named_seed;
             mpq_archive->mpq_file[file_number]->seed = seed;
             mpq_archive->mpq_file[file_number]->seed_known = 1;
         }
@@ -1889,18 +1907,20 @@ libmpq__reader_offsets_acquire_key(
     mpq_archive->mpq_file[file_number]->packed_offset_count = packed_offset_count;
     mpq_archive->mpq_file[file_number]->open_count = 1;
 
-    if (name != NULL || provided_seed != NULL) {
+    if (name != NULL || provided_seed != NULL ||
+        mpq_archive->mpq_entry[entry_index].named_seed_known) {
         uint32_t seed;
         if (provided_seed != NULL)
             seed = *provided_seed;
-        else {
+        else if (name != NULL) {
             result = reader_name_key(name, &seed);
             if (result != 0)
                 goto error;
             if (mpq_archive->mpq_entry[entry_index].flags & LIBMPQ_FILE_FLAG_KEY)
                 seed = (seed + (uint32_t)mpq_archive->mpq_entry[entry_index].offset) ^
                        (uint32_t)mpq_archive->mpq_entry[entry_index].unpacked_size;
-        }
+        } else
+            seed = mpq_archive->mpq_entry[entry_index].named_seed;
         mpq_archive->mpq_file[file_number]->seed = seed;
         mpq_archive->mpq_file[file_number]->seed_known = 1;
     }
