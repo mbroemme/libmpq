@@ -28,6 +28,7 @@ readonly archive_output="${output_root}/archive-open"
 readonly attributes_output="${output_root}/attributes"
 readonly patch_output="${output_root}/patch-apply"
 readonly patch_chain_output="${output_root}/patch-chain"
+readonly patch_writer_output="${output_root}/patch-writer"
 readonly mpqe_output="${output_root}/mpqe-open"
 readonly encrypted_output="${output_root}/encrypted-archive"
 readonly file_read_output="${output_root}/file-read"
@@ -51,6 +52,7 @@ mkdir -p \
 	"${attributes_output}" \
 	"${patch_output}" \
 	"${patch_chain_output}" \
+	"${patch_writer_output}" \
 	"${archive_output}" \
 	"${mpqe_output}" \
 	"${encrypted_output}" \
@@ -133,6 +135,16 @@ printf '\x24\x00' > "${patch_chain_output}/v1-two-layer-deleted"
 printf '\x30\x00' > "${patch_chain_output}/missing-member"
 printf '\x80\x00' > "${patch_chain_output}/explicit-root"
 printf '\x00\x80\x00' > "${patch_chain_output}/truncated-layer"
+
+# Version and operation selectors reach complete, aborted and mixed patches.
+printf '\x00\x02\x00\x01\x00\x02\x01' > "${patch_writer_output}/v1-replace"
+printf '\x01\x00\x00\x00\x00\x01\x13' > "${patch_writer_output}/v2-add"
+printf '\x02\x02\x00\x02\x01\x00\x00' > "${patch_writer_output}/v3-delete"
+printf '\x03\x01\x00\x01\x00\x80\x00' > "${patch_writer_output}/v4-abort"
+printf '\x04\x04\x00\x01\x00\x03\x1e\x00\x01\x00\x02' > "${patch_writer_output}/mpqe-mixed"
+printf '\x19\x00\x0f\x01\x00\x80\x1f' > "${patch_writer_output}/v2-key-copy"
+printf '\x03\x02\x00\x01\x00\x21\x02\x00\x00\x1f\x01' > "${patch_writer_output}/v4-sectorized"
+printf '\x00\x00\x1f\x01\x00\x00\x00' > "${patch_writer_output}/v1-empty-result"
 
 write_v1_header()
 {
