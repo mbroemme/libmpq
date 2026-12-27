@@ -1461,7 +1461,7 @@ static int
 test_writer_sector_count(void)
 {
     const libmpq__off_t sizes[] = { 0, 511, 512, 513, 1024 };
-    const uint32_t counts[] = { 1, 1, 1, 2, 2 };
+    const uint32_t counts[] = { 0, 1, 1, 2, 2 };
     const uint64_t max_size = (uint64_t)UINT32_MAX * 512;
     mpq_archive_create_options_s create = { LIBMPQ_ARCHIVE_VERSION_1, 8, 512, 0, 0 };
     mpq_file_options_s single = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
@@ -4458,9 +4458,81 @@ test_sink_failures(void)
     return 0;
 }
 
+/* Empty compressed members carry flags but no packed sector table. */
+static int
+test_empty_compressed_storage(void)
+{
+    const uint32_t methods[] = { LIBMPQ_COMPRESSION_ZLIB, LIBMPQ_COMPRESSION_BZIP2,
+                                 LIBMPQ_COMPRESSION_LZMA, LIBMPQ_COMPRESSION_PKZIP,
+                                 LIBMPQ_COMPRESSION_SPARSE };
+    char path[512];
+    uint32_t exercised = 0;
+
+    for (uint32_t version = LIBMPQ_ARCHIVE_VERSION_1; version <= LIBMPQ_ARCHIVE_VERSION_4;
+         version++) {
+        for (size_t method = 0; method < sizeof(methods) / sizeof(methods[0]); method++) {
+            if (libmpq__archive_compression_allowed(
+                    version, methods[method], LIBMPQ_COMPRESSION_POLICY_STANDARD
+                ) != 1)
+                continue;
+            for (uint32_t key = 0; key < 2; key++) {
+                const mpq_archive_create_options_s create = {
+                    version, 8, 4096, 0, LIBMPQ_ATTRIBUTE_CRC32 | LIBMPQ_ATTRIBUTE_MD5
+                };
+                mpq_file_options_s storage = { LIBMPQ_FILE_FLAG_COMPRESS |
+                                                   LIBMPQ_FILE_FLAG_ENCRYPTED,
+                                               methods[method], methods[method], 0, 0 };
+                mpq_archive_s *archive = NULL;
+                mpq_stream_s *stream = NULL;
+                uint32_t number;
+                uint32_t flags;
+                uint32_t mismatches = UINT32_MAX;
+                libmpq__off_t packed;
+                libmpq__off_t transferred = -1;
+
+                if (key)
+                    storage.flags |= LIBMPQ_FILE_FLAG_KEY;
+                TEST_CHECK(test_temp_path(path, sizeof(path), "empty-compressed-storage") == 0);
+                TEST_CHECK(libmpq__archive_create(&archive, path, &create) == 0);
+                TEST_CHECK(libmpq__archive_add_data(archive, "empty.bin", NULL, 0, &storage) == 0);
+                TEST_CHECK(libmpq__archive_close(archive) == 0);
+                TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+                TEST_CHECK(libmpq__file_number(archive, "empty.bin", &number) == 0);
+                TEST_CHECK(libmpq__file_size_packed(archive, number, &packed) == 0 && packed == 0);
+                TEST_CHECK(
+                    libmpq__file_flags(archive, number, &flags) == 0 &&
+                    (flags & storage.flags) == storage.flags
+                );
+                TEST_CHECK(
+                    libmpq__file_read(archive, number, NULL, 0, &transferred) == 0 &&
+                    transferred == 0
+                );
+                TEST_CHECK(libmpq__stream_open_name(archive, "empty.bin", &stream) == 0);
+                TEST_CHECK(
+                    libmpq__stream_read(stream, NULL, 0, &transferred) == 0 && transferred == 0
+                );
+                TEST_CHECK(libmpq__stream_close(stream) == 0);
+                TEST_CHECK(
+                    libmpq__file_verify(
+                        archive, number, LIBMPQ_VERIFY_FILE_CRC32 | LIBMPQ_VERIFY_FILE_MD5,
+                        &mismatches
+                    ) == 0 &&
+                    mismatches == 0
+                );
+                TEST_CHECK(libmpq__archive_close(archive) == 0);
+                TEST_CHECK(remove(path) == 0);
+                exercised++;
+            }
+        }
+    }
+    TEST_CHECK(exercised >= 8);
+    return 0;
+}
+
 int
 main(void)
 {
+    TEST_CHECK(test_empty_compressed_storage() == 0);
 #if !defined(_WIN32) && (defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
                          defined(__NetBSD__) || defined(__APPLE__))
     for (unsigned failure = 0; failure < 5; failure++)

@@ -38,8 +38,11 @@ HET/BET-only identities accept only (0, 0). A missing classic selector is
 not satisfied by a name-only BET row when other classic variants exist.
 A name found only through HET/BET remains unqualified, even if its payload
 has classic aliases under other names. Reduced extended hashes cannot establish exact
-identity and are rejected. Indexed metadata queries can use the result;
-for encrypted reads use the exact named stream so the filename is supplied.
+identity and are rejected. Indexed metadata queries can use the result.
+A successful named lookup retains the derived encryption seed for later
+number-based reads on the same archive handle. Hash-only lookup supplies no
+filename. Reopening or cloning the archive does not retain this seed. Use
+libmpq__stream_open_name_identity(3) for an independently cloned stream.
 
 .SH EXAMPLE
 .nf

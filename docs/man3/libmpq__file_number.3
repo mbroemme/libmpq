@@ -37,6 +37,11 @@ libmpq__file_number_from_identity(3) for an exact locale/platform tuple.
 The first argument is an archive handle opened by
 \fBlibmpq__archive_open\fP(). The function resolves \fIfilename\fP and
 stores its file number in \fInumber\fP.
+.PP
+A successful named lookup retains the derived encryption seed for later
+number-based reads of that member on the same archive handle. A hash-only
+lookup does not supply a filename or retain its seed. Closing, reopening,
+or cloning the archive does not transfer retained seed information.
 .SH EXAMPLE
 .nf
 /* archive is open. Use the output number only if lookup returns zero. */

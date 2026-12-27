@@ -1803,6 +1803,7 @@ test_generic_add(uint32_t version, int mpqe, int metadata)
     }
     TEST_CHECK(libmpq__update_add_path(update, "from-path", "update-add-input.bin", NULL) == 0);
     TEST_CHECK(libmpq__update_add_data(update, "zero", NULL, 0, NULL) == 0);
+    TEST_CHECK(libmpq__update_add_data(update, "empty-encrypted", NULL, 0, &storage) == 0);
     TEST_CHECK(libmpq__update_rename(update, "folder/secret", "folder/renamed-secret") == 0);
     TEST_CHECK(libmpq__update_remove(update, "from-path") == 0);
     TEST_CHECK(libmpq__update_remove(update, "from-path") == LIBMPQ_ERROR_EXIST);
@@ -1822,6 +1823,17 @@ test_generic_add(uint32_t version, int mpqe, int metadata)
     TEST_CHECK(check_named(archive, "folder/renamed-secret", payload, sizeof(payload)) == 0);
     TEST_CHECK(check_named(archive, "from-path", (const uint8_t *)"replaced", 8) == 0);
     TEST_CHECK(check_named(archive, "zero", (const uint8_t *)"", 0) == 0);
+    TEST_CHECK(check_named(archive, "empty-encrypted", (const uint8_t *)"", 0) == 0);
+    TEST_CHECK(libmpq__file_number(archive, "empty-encrypted", &number) == 0);
+    if (metadata) {
+        uint32_t mismatches = UINT32_MAX;
+        TEST_CHECK(
+            libmpq__file_verify(
+                archive, number, LIBMPQ_VERIFY_FILE_CRC32 | LIBMPQ_VERIFY_FILE_MD5, &mismatches
+            ) == 0 &&
+            mismatches == 0
+        );
+    }
     TEST_CHECK(libmpq__file_number(archive, "folder/secret", &number) == LIBMPQ_ERROR_EXIST);
     TEST_CHECK(libmpq__file_number(archive, "failed", &number) == LIBMPQ_ERROR_EXIST);
     for (uint32_t i = 0; version >= LIBMPQ_ARCHIVE_VERSION_3 && i < archive->files; ++i) {

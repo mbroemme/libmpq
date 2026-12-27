@@ -25,6 +25,8 @@ target checks the resulting archive against an independent member model.
 Generated patch-writer frames cover committed and aborted public patch
 creation with replacement, addition and deletion operations. Encrypted
 single-unit additions include cases with and without KEY adjustment.
+Empty compressed sectorized additions cover both encryption modes and an
+unencrypted control.
 Generated patch-chain frames select MPQ v1-v4 fixtures, a two-layer v1
 chain, COPY, added and deleted members, and missing names. They also select
 public stream variants and mutate or truncate one layer. Pristine cases

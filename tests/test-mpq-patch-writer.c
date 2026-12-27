@@ -2910,8 +2910,6 @@ test_encrypted_addition_case(
     uint32_t number;
     uint32_t mismatches = UINT32_MAX;
 
-    if (empty && compressed && !single)
-        return 0;
     memset(expected, 'A', sizeof(expected));
     size = empty ? 0 : single ? (compressed ? 1024 : 5) : sizeof(expected);
     if (key)
@@ -2987,6 +2985,8 @@ test_encrypted_addition_case(
 int
 main(void)
 {
+    uint32_t encrypted_cases = 0;
+
     for (uint32_t version = LIBMPQ_ARCHIVE_VERSION_1; version <= LIBMPQ_ARCHIVE_VERSION_4;
          version++)
         for (uint8_t mpqe = 0; mpqe < 2; mpqe++)
@@ -2994,12 +2994,15 @@ main(void)
                 for (uint8_t single = 0; single < 2; single++)
                     for (uint8_t compressed = 0; compressed < 2; compressed++)
                         for (uint8_t empty = 0; empty < 2; empty++)
-                            for (uint8_t localized = 0; localized < 2; localized++)
+                            for (uint8_t localized = 0; localized < 2; localized++) {
                                 TEST_CHECK(
                                     test_encrypted_addition_case(
                                         version, mpqe, key, single, compressed, empty, localized
                                     ) == 0
                                 );
+                                encrypted_cases++;
+                            }
+    TEST_CHECK(encrypted_cases == 256);
     for (uint32_t version = 0; version < 4; version++) {
         TEST_CHECK(test_public_patch_storage_size(version, LIBMPQ_FILE_FLAG_SINGLE, 1) == 0);
         TEST_CHECK(

@@ -35,7 +35,8 @@ backing storage after the original archive closes. Keep them valid
 through stream close under the rules of \fBlibmpq__archive_open_io\fP(3).
 .PP
 Open encrypted members whose key cannot be recovered without their plaintext
-filename with \fBlibmpq__stream_open_name\fP().
+filename with \fBlibmpq__stream_open_name\fP(). A named lookup on the source
+archive does not transfer its retained encryption seed to this stream's clone.
 .SH EXAMPLE
 .nf
 /* archive is open. number selects an unencrypted member. */

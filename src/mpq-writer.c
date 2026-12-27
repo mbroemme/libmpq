@@ -2283,8 +2283,6 @@ writer_file_begin(
             (uint64_t)size / a->write_sector_size + ((uint64_t)size % a->write_sector_size != 0);
         if (blocks > UINT32_MAX)
             return LIBMPQ_ERROR_SIZE;
-        if (blocks == 0)
-            blocks = 1;
     }
     if (libmpq__attributes_write_flags(a) != 0) {
         uint32_t reserved = 1u + ((a->write_flags & LIBMPQ_ARCHIVE_CREATE_LISTFILE) != 0);
@@ -2431,7 +2429,7 @@ writer_file_begin(
     }
 
     /* Reserve offset-table space before the first packed sector is written. */
-    if (!(w->options.flags & LIBMPQ_FILE_FLAG_SINGLE) &&
+    if (w->block_count != 0 && !(w->options.flags & LIBMPQ_FILE_FLAG_SINGLE) &&
         (w->options.flags & (LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_IMPLODE))) {
         uint32_t crc = (w->options.flags & LIBMPQ_FILE_FLAG_SECTOR_CRC) != 0;
         uint64_t entries = (uint64_t)w->block_count + 1 + crc;
@@ -2624,7 +2622,7 @@ libmpq__writer_file_finish(mpq_writer_s *w)
 
         /* Do not encode an incomplete callback member or oversized SINGLE. */
         result = LIBMPQ_ERROR_SIZE;
-    } else if (w->data_size != 0 || w->expected == 0) {
+    } else if (w->data_size != 0 || (w->expected == 0 && w->block_count != 0)) {
         result = stream_flush_sector(w);
     } else {
         result = 0;

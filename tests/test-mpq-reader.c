@@ -4359,6 +4359,186 @@ test_compressed_classic(void)
     return 0;
 }
 
+/* Preserve older empty encrypted tables while rejecting invalid offsets. */
+static int
+test_legacy_zero_sector_member(uint32_t flags)
+{
+    const mpq_archive_create_options_s create = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096, 0, 0 };
+    const mpq_file_options_s storage = { flags, LIBMPQ_COMPRESSION_ZLIB, LIBMPQ_COMPRESSION_ZLIB, 0,
+                                         0 };
+    const char *name = "legacy-empty.bin";
+    mpq_archive_s *archive = NULL;
+    mpq_stream_s *stream = NULL;
+    char path[512];
+    uint8_t *image = NULL;
+    size_t image_size;
+    uint32_t table_offset;
+    uint32_t table_size;
+    uint32_t seed;
+    uint32_t number;
+    libmpq__off_t packed;
+    libmpq__off_t transferred;
+    FILE *file;
+
+    TEST_CHECK(test_temp_path(path, sizeof(path), "legacy-empty-sector") == 0);
+    TEST_CHECK(libmpq__archive_create(&archive, path, &create) == 0);
+    TEST_CHECK(libmpq__archive_add_data(archive, name, NULL, 0, &storage) == 0);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    TEST_CHECK(test_read_path(path, &image, &image_size) == 0);
+    TEST_CHECK(image_size <= UINT32_MAX - 8 && image_size >= 32);
+    table_offset = libmpq__load_le32(image + 20);
+    table_size = libmpq__load_le32(image + 28) * 16u;
+    TEST_CHECK(
+        table_size >= 16 && table_offset <= image_size && table_size <= image_size - table_offset
+    );
+    TEST_CHECK(
+        libmpq__crypto_decrypt_block(
+            image + table_offset, table_size, libmpq__crypto_hash_string("(block table)", 0x300)
+        ) == 0
+    );
+    image = realloc(image, image_size + 8);
+    TEST_CHECK(image != NULL);
+    libmpq__store_le32(image + 8, (uint32_t)image_size + 8);
+    libmpq__store_le32(image + table_offset, (uint32_t)image_size);
+    libmpq__store_le32(image + table_offset + 4, 8);
+    TEST_CHECK(
+        libmpq__crypto_encrypt_block(
+            image + table_offset, table_size, libmpq__crypto_hash_string("(block table)", 0x300)
+        ) == 0
+    );
+    libmpq__store_le32(image + image_size, 8);
+    libmpq__store_le32(image + image_size + 4, 8);
+    seed = libmpq__crypto_file_key(name);
+    if ((flags & LIBMPQ_FILE_FLAG_KEY) != 0)
+        seed += (uint32_t)image_size;
+    TEST_CHECK(libmpq__crypto_encrypt_block(image + image_size, 8, seed - 1) == 0);
+    file = fopen(path, "wb");
+    TEST_CHECK(file != NULL);
+    TEST_CHECK(fwrite(image, 1, image_size + 8, file) == image_size + 8);
+    TEST_CHECK(fclose(file) == 0);
+
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(libmpq__file_number(archive, name, &number) == 0);
+    TEST_CHECK(libmpq__file_size_packed(archive, number, &packed) == 0 && packed == 8);
+    TEST_CHECK(libmpq__file_read(archive, number, NULL, 0, &transferred) == 0 && transferred == 0);
+    TEST_CHECK(libmpq__stream_open_name(archive, name, &stream) == 0);
+    TEST_CHECK(libmpq__stream_read(stream, NULL, 0, &transferred) == 0 && transferred == 0);
+    TEST_CHECK(libmpq__stream_close(stream) == 0);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+
+    TEST_CHECK(libmpq__crypto_decrypt_block(image + image_size, 8, seed - 1) == 0);
+    libmpq__store_le32(image + image_size, 4);
+    TEST_CHECK(libmpq__crypto_encrypt_block(image + image_size, 8, seed - 1) == 0);
+    file = fopen(path, "wb");
+    TEST_CHECK(file != NULL);
+    TEST_CHECK(fwrite(image, 1, image_size + 8, file) == image_size + 8);
+    TEST_CHECK(fclose(file) == 0);
+    TEST_CHECK(libmpq__archive_open(&archive, path, 0) == 0);
+    TEST_CHECK(libmpq__file_number(archive, name, &number) == 0);
+    TEST_CHECK(libmpq__file_read(archive, number, NULL, 0, &transferred) == LIBMPQ_ERROR_DECRYPT);
+    TEST_CHECK(libmpq__archive_close(archive) == 0);
+    free(image);
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
+/* A named key belongs to one canonical entry in one opened archive. */
+static int
+test_named_seed_lifetime(uint32_t version)
+{
+    const mpq_archive_create_options_s create = { version, 8, 4096, 0, 0 };
+    const char *first_name = "first-encrypted.bin";
+    const char *second_name = "second-encrypted.bin";
+    mpq_file_options_s storage = { LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_ENCRYPTED, 0, 0, 0,
+                                   0 };
+    mpq_archive_s *writer = NULL;
+    mpq_archive_s *first = NULL;
+    mpq_archive_s *second = NULL;
+    mpq_archive_s *clone = NULL;
+    char path[512];
+    uint8_t expected[64];
+    uint8_t actual[sizeof(expected)];
+    uint32_t first_number;
+    uint32_t second_number;
+    uint32_t anonymous;
+    uint32_t hash1;
+    uint32_t hash2;
+    uint32_t hash3;
+    uint32_t supplied = 0x12345678u;
+    libmpq__off_t transferred;
+
+    TEST_CHECK(test_temp_path(path, sizeof(path), "named-seed-lifetime") == 0);
+    memset(expected, 'A', sizeof(expected));
+    TEST_CHECK(libmpq__archive_create(&writer, path, &create) == 0);
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, first_name, expected, sizeof(expected), &storage) == 0
+    );
+    storage.flags |= LIBMPQ_FILE_FLAG_KEY;
+    memset(expected, 'B', sizeof(expected));
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, second_name, expected, sizeof(expected), &storage) == 0
+    );
+    TEST_CHECK(libmpq__archive_close(writer) == 0);
+    TEST_CHECK(libmpq__archive_open(&first, path, 0) == 0);
+    TEST_CHECK(libmpq__archive_open(&second, path, 0) == 0);
+    libmpq__file_hash(first_name, &hash1, &hash2, &hash3);
+    TEST_CHECK(libmpq__file_number_from_hash(first, hash1, hash2, hash3, &anonymous) == 0);
+    TEST_CHECK(first->mpq_entry[first->mpq_map[anonymous].entry_index].named_seed_known == 0);
+    TEST_CHECK(
+        libmpq__file_read(first, anonymous, actual, sizeof(actual), &transferred) ==
+        LIBMPQ_ERROR_DECRYPT
+    );
+    TEST_CHECK(libmpq__file_number(first, first_name, &first_number) == 0);
+    TEST_CHECK(first_number == anonymous);
+    TEST_CHECK(first->mpq_entry[first->mpq_map[first_number].entry_index].named_seed_known == 1);
+    libmpq__file_hash(second_name, &hash1, &hash2, &hash3);
+    TEST_CHECK(libmpq__file_number_from_hash(first, hash1, hash2, hash3, &second_number) == 0);
+    TEST_CHECK(first->mpq_entry[first->mpq_map[second_number].entry_index].named_seed_known == 0);
+    TEST_CHECK(second->mpq_entry[second->mpq_map[first_number].entry_index].named_seed_known == 0);
+    TEST_CHECK(libmpq__file_number(second, second_name, &anonymous) == 0);
+    TEST_CHECK(anonymous == second_number);
+    TEST_CHECK(second->mpq_entry[second->mpq_map[first_number].entry_index].named_seed_known == 0);
+    TEST_CHECK(
+        libmpq__file_read(second, first_number, actual, sizeof(actual), &transferred) ==
+        LIBMPQ_ERROR_DECRYPT
+    );
+    TEST_CHECK(
+        libmpq__reader_offsets_acquire_key(first, first_number, "wrong.bin", &supplied) == 0
+    );
+    TEST_CHECK(first->mpq_file[first_number]->seed == supplied);
+    TEST_CHECK(libmpq__reader_offsets_release(first, first_number) == 0);
+    TEST_CHECK(libmpq__reader_offsets_acquire_key(first, first_number, "wrong.bin", NULL) == 0);
+    TEST_CHECK(first->mpq_file[first_number]->seed == libmpq__crypto_file_key("wrong.bin"));
+    TEST_CHECK(libmpq__reader_offsets_release(first, first_number) == 0);
+    TEST_CHECK(libmpq__reader_offsets_acquire(first, first_number, NULL) == 0);
+    TEST_CHECK(first->mpq_file[first_number]->seed == libmpq__crypto_file_key(first_name));
+    TEST_CHECK(libmpq__reader_offsets_release(first, first_number) == 0);
+    memset(expected, 'A', sizeof(expected));
+    TEST_CHECK(
+        libmpq__file_read(first, first_number, actual, sizeof(actual), &transferred) == 0 &&
+        transferred == sizeof(expected) && memcmp(actual, expected, sizeof(expected)) == 0
+    );
+    TEST_CHECK(
+        libmpq__file_number_from_identity(first, second_name, 0, 0, &anonymous) == 0 &&
+        anonymous == second_number
+    );
+    memset(expected, 'B', sizeof(expected));
+    TEST_CHECK(
+        libmpq__file_read(first, second_number, actual, sizeof(actual), &transferred) == 0 &&
+        transferred == sizeof(expected) && memcmp(actual, expected, sizeof(expected)) == 0
+    );
+    TEST_CHECK(libmpq__archive_clone(&clone, first) == 0);
+    TEST_CHECK(clone->mpq_entry[clone->mpq_map[first_number].entry_index].named_seed_known == 0);
+    TEST_CHECK(libmpq__archive_close(clone) == 0);
+    TEST_CHECK(libmpq__archive_close(second) == 0);
+    TEST_CHECK(libmpq__archive_close(first) == 0);
+    TEST_CHECK(libmpq__archive_open(&first, path, 0) == 0);
+    TEST_CHECK(first->mpq_entry[first->mpq_map[first_number].entry_index].named_seed_known == 0);
+    TEST_CHECK(libmpq__archive_close(first) == 0);
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
 /* Empty sectorized members need no table when no packed bytes exist. */
 static int
 test_zero_sector_members(void)
@@ -4407,10 +4587,8 @@ test_zero_sector_members(void)
     TEST_CHECK(table_offset <= image_size && table_size <= image_size - table_offset);
     TEST_CHECK(libmpq__crypto_decrypt_block(image + table_offset, table_size, key) == 0);
     TEST_CHECK(libmpq__load_le32(image + table_offset + physical[0] * 16u + 4u) == 0);
-    TEST_CHECK(libmpq__load_le32(image + table_offset + physical[1] * 16u + 4u) == 8);
-    TEST_CHECK(libmpq__load_le32(image + table_offset + physical[2] * 16u + 4u) == 8);
-    libmpq__store_le32(image + table_offset + physical[1] * 16u + 4u, 0);
-    libmpq__store_le32(image + table_offset + physical[2] * 16u + 4u, 0);
+    TEST_CHECK(libmpq__load_le32(image + table_offset + physical[1] * 16u + 4u) == 0);
+    TEST_CHECK(libmpq__load_le32(image + table_offset + physical[2] * 16u + 4u) == 0);
     libmpq__store_le32(image + table_offset + physical[3] * 16u + 4u, 4);
     TEST_CHECK(libmpq__crypto_encrypt_block(image + table_offset, table_size, key) == 0);
     file = fopen(path, "wb");
@@ -4527,6 +4705,16 @@ int
 main(void)
 {
     TEST_CHECK(test_packed_reader_empty() == 0);
+    TEST_CHECK(test_named_seed_lifetime(LIBMPQ_ARCHIVE_VERSION_1) == 0);
+    TEST_CHECK(test_named_seed_lifetime(LIBMPQ_ARCHIVE_VERSION_4) == 0);
+    TEST_CHECK(
+        test_legacy_zero_sector_member(LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_ENCRYPTED) == 0
+    );
+    TEST_CHECK(
+        test_legacy_zero_sector_member(
+            LIBMPQ_FILE_FLAG_COMPRESS | LIBMPQ_FILE_FLAG_ENCRYPTED | LIBMPQ_FILE_FLAG_KEY
+        ) == 0
+    );
     TEST_CHECK(test_packed_reader_large() == 0);
     for (unsigned version = 1; version <= 4; ++version) {
         char fixture[512];

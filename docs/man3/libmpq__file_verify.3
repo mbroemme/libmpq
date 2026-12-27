@@ -59,6 +59,10 @@ explicit interface still performs requested comparisons and may legitimately
 report mismatches.
 Empty files use the standard empty CRC32 and MD5 values.
 .PP
+For encrypted contents requiring a filename key, a successful named lookup
+on the same archive handle can supply the seed for this number-based check.
+An anonymous hash lookup does not supply a filename key.
+.PP
 The implementation reads one logical block at a time; a single-unit file
 requires its full unpacked block buffer. FILETIME and PATCH_BIT are not verified.
 The current LIBMPQ_VERIFY_ALL includes RAW_MD5 (0xF). Binaries compiled

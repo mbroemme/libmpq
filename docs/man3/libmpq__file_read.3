@@ -49,6 +49,13 @@ The first argument is an archive handle opened by
 \fBlibmpq__archive_open\fP(). The \fIfile_number\fP argument selects the
 file. \fIout_buf\fP and \fIout_size\fP specify the output buffer. The
 function stores the number of bytes written in \fItransferred\fP.
+.PP
+For encrypted members whose key cannot be recovered from stored data, first
+resolve the filename with \fBlibmpq__file_number\fP() or
+\fBlibmpq__file_number_from_identity\fP() on this archive handle. Their
+successful named lookup retains the derived seed for this number-based read.
+Anonymous hash lookup does not retain a seed. Reopened and cloned handles
+must resolve the name independently.
 .LP
 Offset-table caching is managed internally; no explicit open or close is needed.
 .SH EXAMPLE

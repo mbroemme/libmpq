@@ -83,6 +83,8 @@ bytes through materialized and selected-member streaming views. It checks
 that the base archive remains unchanged after commit or abort. Both archive
 files reside in a process-private directory and are removed after each input.
 Encrypted additions and replacements exercise ordinary and KEY encryption.
+Permanent seeds also cover empty compressed sectorized additions and an
+unencrypted control.
 Encrypted-archive extraction permits up to 1 MiB of output.
 
 The WAVE selector uses bit zero for mono or stereo and bit one for zero

@@ -1887,6 +1887,12 @@ libmpq__reader_offsets_acquire_key(
         return LIBMPQ_ERROR_FORMAT;
     }
     packed_offset_count = blocks + 1;
+    if (blocks == 0 && mpq_archive->mpq_entry[entry_index].unpacked_size == 0 &&
+        (mpq_archive->mpq_entry[entry_index].flags &
+         (LIBMPQ_FLAG_COMPRESSED | LIBMPQ_FLAG_COMPRESS_PKZIP)) != 0 &&
+        (mpq_archive->mpq_entry[entry_index].flags & LIBMPQ_FLAG_SINGLE) == 0 &&
+        mpq_archive->mpq_entry[entry_index].packed_size == 2 * sizeof(uint32_t))
+        packed_offset_count = 2;
     packed_size = sizeof(uint32_t) * packed_offset_count;
 
     if ((mpq_archive->mpq_entry[entry_index].flags & LIBMPQ_FLAG_CRC) != 0) {
