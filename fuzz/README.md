@@ -54,6 +54,8 @@ output allocations are capped at 64 KiB unless stated otherwise.
 * Patch chains: `fuzz-patch-chain` (128 B). Public patch chains.
 * Patch writer: `fuzz-patch-writer` (128 B). Bounded public creation,
   cancellation and independent materialized and stream verification.
+* Custom source I/O: `fuzz-source-io` (64 B). Fixture-backed public MPQ,
+  MPQE, stream and patch operations with bounded callback failures.
 * Sector integration: `fuzz-sector-decode` (128 KiB). A mode and version
   byte and `uint16_t` output-size-minus-one precede sector data. PKWARE
   and multi-codec decoding use v1 and v2 semantics.
@@ -87,6 +89,24 @@ Permanent seeds also cover empty compressed sectorized additions and an
 unencrypted control.
 Encrypted-archive extraction permits up to 1 MiB of output.
 
+Source-I/O frames use eight selector bytes. Byte zero chooses a v1-v4 MPQ,
+MPQE or embedded fixture. Byte one selects materialized reads, cloned
+streams, patch composition, or streams that outlive their input archive.
+Byte two chooses a callback fault class; bytes three and four select its
+invocation or source region. The remaining bytes select a transient fault,
+synthetic backed tail, and patch-source fault placement. Normal extraction
+compares exact fixture contents, including encrypted text independently
+confirmed with StormLib and a recorded SHA-256. It also checks independent
+CRC32 values and public integrity results. Patch results are checked against
+fixed logical bytes. Incomplete callback reads return a negative error as
+required by the public callback contract. An operation error is attributed
+only to a callback fault encountered during that operation. Stream reads
+check returned prefixes, guards and position changes; invalid seeks, EOF,
+zero-length reads and transient recovery are checked separately.
+`LIBMPQ_FUZZ_STATS=1` reports event counters, not distinct inputs. Selected
+faults and actual fault events are separate; an unused fault may be cached
+away or may target a source region that was not read.
+
 The WAVE selector uses bit zero for mono or stereo and bit one for zero
 output capacity. Other WAVE frames retain the little-endian
 output-size-minus-one field. The writer selector uses bit six to request
@@ -107,7 +127,7 @@ identities, contents and timestamps.
 ## CI
 
 [The fuzz workflow](../.github/workflows/fuzz.yml) shares a bounded time budget
-across all 19 targets, with the limits above, a 1024 MiB RSS limit and a
+across all 20 targets, with the limits above, a 1024 MiB RSS limit and a
 five-second input timeout. It runs ASan/UBSan with leak detection and uploads
 failure artifacts. Reproduction, minimization and seed retention are documented
 in the corpus guide; CI never adds inputs to the repository automatically.

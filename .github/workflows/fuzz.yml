@@ -116,6 +116,7 @@ jobs:
             'fuzz-patch-apply:patch-apply:8192'
             'fuzz-patch-chain:patch-chain:128'
             'fuzz-patch-writer:patch-writer:128'
+            'fuzz-source-io:source-io:64'
             'fuzz-pkware-decode:pkware-decode:131072'
             'fuzz-huffman-decode:huffman-decode:131072'
             'fuzz-zlib-decode:zlib-decode:131072'

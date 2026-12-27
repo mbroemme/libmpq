@@ -15,6 +15,7 @@ noinst_PROGRAMS = \
 	fuzz-pkware-decode \
 	fuzz-sector-decode \
 	fuzz-sparse-decode \
+	fuzz-source-io \
 	fuzz-update-transaction \
 	fuzz-wave-decode \
 	fuzz-writer-roundtrip \
@@ -47,6 +48,12 @@ fuzz_patch_chain_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 fuzz_patch_writer_SOURCES = fuzz-patch-writer.c
 fuzz_patch_writer_LDADD = $(top_builddir)/src/libmpq.la
 fuzz_patch_writer_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
+
+fuzz_source_io_SOURCES = fuzz-source-io.c
+fuzz_source_io_CPPFLAGS = $(AM_CPPFLAGS) \
+	-DLIBMPQ_FUZZ_FIXTURE_DIR='"$(abs_top_srcdir)/tests/fixtures"'
+fuzz_source_io_LDADD = $(top_builddir)/src/libmpq.la
+fuzz_source_io_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 
 # Link the public archive-opening API target with the normal shared library.
 fuzz_archive_open_SOURCES = fuzz-archive-open.c
@@ -124,6 +131,7 @@ EXTRA_DIST = \
 	fuzz-patch-chain.c \
 	fuzz-patch-writer.c \
 	fuzz-sector-decode.c \
+	fuzz-source-io.c \
 	fuzz-update-transaction.c \
 	fuzz-wave-decode.c \
 	fuzz-writer-roundtrip.c

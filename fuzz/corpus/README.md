@@ -33,6 +33,17 @@ public stream variants and mutate or truncate one layer. Pristine cases
 must produce the known logical fixture contents; mutated cases may reject
 malformed patch archives.
 
+Generated source-I/O frames select MPQ v1-v4, MPQE and an embedded
+archive. They cover normal member and stream reads, patch composition,
+short or zero reads reported as errors, later failures and source regions.
+The callback always fully populates the requested buffer on success.
+Additional frames exercise per-operation fault attribution, a returned
+prefix after a sector read fails, same-stream recovery, patch-source
+recovery, independent handle isolation, invalid seeks and EOF. Successful
+bytes are compared with fixed fixture contents; CRC32 and public integrity
+checks have separate counters. The reported counts are events, not unique
+corpus inputs or percentages of fault selections reached.
+
 Generated WAVE inputs include compact mono and stereo predictors, bounded
 capacities, truncated headers, historical control values, and invalid
 shifts. Huffman inputs include the short valid tail, required-read

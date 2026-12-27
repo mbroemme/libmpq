@@ -29,6 +29,7 @@ readonly attributes_output="${output_root}/attributes"
 readonly patch_output="${output_root}/patch-apply"
 readonly patch_chain_output="${output_root}/patch-chain"
 readonly patch_writer_output="${output_root}/patch-writer"
+readonly source_io_output="${output_root}/source-io"
 readonly mpqe_output="${output_root}/mpqe-open"
 readonly encrypted_output="${output_root}/encrypted-archive"
 readonly file_read_output="${output_root}/file-read"
@@ -53,6 +54,7 @@ mkdir -p \
 	"${patch_output}" \
 	"${patch_chain_output}" \
 	"${patch_writer_output}" \
+	"${source_io_output}" \
 	"${archive_output}" \
 	"${mpqe_output}" \
 	"${encrypted_output}" \
@@ -153,6 +155,41 @@ printf '\x96\x2e\x24\x00\x96\x2e\x21\x00\x01\x00\x66\x21\xff\xff\xff' \
 	> "${patch_writer_output}/empty-encrypted"
 printf '\x96\x2e\x24\x00\x96\x2e\x21\x00\x01\x00\x62\x21\xff\xff\xff' \
 	> "${patch_writer_output}/empty-unencrypted"
+
+# Select version, operation, callback fault, call, region and source extent.
+printf '\x00\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-read"
+printf '\x01\x02\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v2-stream"
+printf '\x02\x04\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-scan"
+printf '\x03\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v4-patch"
+printf '\x00\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-patch"
+printf '\x01\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v2-patch"
+printf '\x02\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-patch"
+printf '\x04\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v1"
+printf '\x05\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v2"
+printf '\x06\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v3"
+printf '\x07\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v4"
+printf '\x08\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/embedded-v1"
+printf '\x00\x00\x01\x00\x00\x00\x00\x00' > "${source_io_output}/short-read-error"
+printf '\x00\x00\x02\x00\x00\x00\x00\x00' > "${source_io_output}/zero-read-error"
+printf '\x00\x00\x03\x00\x00\x00\x00\x00' > "${source_io_output}/explicit-seek-error"
+printf '\x00\x00\x04\x04\x00\x00\x00\x00' > "${source_io_output}/late-read-error"
+printf '\x00\x00\x05\x00\x00\x00\x00\x00' > "${source_io_output}/region-error"
+printf '\x00\x08\x06\x00\x00\x00\x00\x01' > "${source_io_output}/patch-payload-error"
+printf '\x00\x00\x04\x02\x00\x01\x01\x00' > "${source_io_output}/transient-extended"
+printf '\x00\x10\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-zlib"
+printf '\x02\x20\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-encrypted"
+printf '\x01\x20\x04\x04\x00\x01\x00\x00' > "${source_io_output}/v2-encrypted-late-error"
+printf '\x03\x40\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v4-orphan-streams"
+printf '\x00\x20\x00\x00\x00\x00\x00\x02' > "${source_io_output}/encrypted-stream-recovery"
+printf '\x05\x20\x00\x00\x00\x00\x00\x02' > "${source_io_output}/mpqe-stream-recovery"
+printf '\x00\x20\x00\x00\x00\x00\x00\x04' > "${source_io_output}/partial-sector-success"
+printf '\x00\x21\x03\x0c\x00\x01\x00\x04' > "${source_io_output}/partial-sector-error"
+printf '\x00\x22\x00\x00\x00\x00\x00\x00' > "${source_io_output}/encrypted-suffix"
+printf '\x02\x02\x00\x00\x00\x00\x00\x00' > "${source_io_output}/invalid-seek-eof"
+printf '\x00\x40\x03\x09\x00\x01\x00\x00' > "${source_io_output}/shared-stream-isolation"
+printf '\x00\x21\x03\x0b\x00\x01\x00\x04' > "${source_io_output}/transient-handle-isolation"
+printf '\x00\x08\x03\x03\x00\x01\x00\x01' > "${source_io_output}/patch-source-recovery"
+printf '\x03\x00\x02\x00\x00\x00\x00\x00' > "${source_io_output}/output-open-failure"
 
 write_v1_header()
 {
