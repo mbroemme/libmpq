@@ -201,7 +201,8 @@ private void testCreateReadAndMetadata(uint archiveVersion) {
     auto reopened = Archive.open(path);
     scope(exit) { reopened.close(); remove(path); }
     auto hello = reopened.file("hello.txt");
-    auto secureEntry = reopened.file(reopened.fileNumber("voice.bin", 1033, 2));
+    auto secureNumber = reopened.fileNumber(Mpq.fileHash("voice.bin"));
+    auto secureEntry = reopened.file(secureNumber);
     bool missingKey;
     try { secureEntry.verifyResult(6); }
     catch (MPQException error) { missingKey = error.code == ERROR_DECRYPT; }
@@ -212,6 +213,10 @@ private void testCreateReadAndMetadata(uint archiveVersion) {
     try { secureEntry.verify(6); }
     catch (MPQException error) { missingKey = error.code == ERROR_DECRYPT; }
     assert(missingKey);
+    assert(reopened.fileNumber("voice.bin", 1033, 2) == secureNumber);
+    coverage = secureEntry.verifyResult(6);
+    assert(coverage.checked == 6 && coverage.unavailable == 0 && coverage.mismatches == 0);
+    assert(secureEntry.verify(6) == 0);
     assert(hello.read() == payload);
     assert(hello.unpackedSize() == payload.length);
     assert(hello.blockCount() > 0);

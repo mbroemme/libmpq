@@ -2620,12 +2620,16 @@ def test_verification_filename_key_context(tmp_path, version):
                     attributes=mpq.ATTRIBUTE_CRC32 | mpq.ATTRIBUTE_MD5) as writer:
         writer.add("voice.bin", payload, storage)
     with mpq.Archive(path) as archive:
-        entry = archive[archive.file_number("voice.bin", locale=1033, platform=2)]
+        number = archive.file_number_from_hash(mpq.file_hash("voice.bin"))
+        entry = archive[number]
         with pytest.raises(mpq.LibmpqDecryptError):
             entry.verify_result(6)
         assert entry.verify_result(6, filename="voice.bin") == mpq.VerificationResult(6, 0, 0)
         with pytest.raises(mpq.LibmpqDecryptError):
             entry.verify(6)
+        assert archive.file_number("voice.bin", locale=1033, platform=2) == number
+        assert entry.verify_result(6) == mpq.VerificationResult(6, 0, 0)
+        assert entry.verify(6) == 0
 
 
 @pytest.mark.parametrize("version", range(1, 5))

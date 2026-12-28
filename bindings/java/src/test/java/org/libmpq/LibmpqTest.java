@@ -496,13 +496,17 @@ class LibmpqTest {
                                     0, 0, 1033, 2));
             }
             try (Archive archive = Archive.open(path)) {
-                int number = archive.fileNumber("voice.bin", 1033, 2);
+                int number = archive.fileNumber(Mpq.fileHash("voice.bin"));
                 assertEquals(Mpq.ERROR_DECRYPT,
                     assertThrows(LibmpqException.class, () -> archive.verifyFileResult(number, 6)).code());
                 assertEquals(new Archive.VerificationResult(6, 0, 0),
                     archive.verifyFileResult(number, 6, "voice.bin"));
                 assertEquals(Mpq.ERROR_DECRYPT,
                     assertThrows(LibmpqException.class, () -> archive.verify(number, 6)).code());
+                assertEquals(number, archive.fileNumber("voice.bin", 1033, 2));
+                assertEquals(new Archive.VerificationResult(6, 0, 0),
+                    archive.verifyFileResult(number, 6));
+                assertEquals(0, archive.verify(number, 6));
             }
         }
     }
