@@ -256,6 +256,7 @@ open_source(mpq_archive_s **archive, source_context_s *source, int mpqe, int sca
     } else {
         opens++;
         require(*archive != NULL);
+        require(*archive != (mpq_archive_s *)(uintptr_t)1);
     }
     return result;
 }
@@ -453,12 +454,8 @@ read_member(
         check_failure(result, mark, source, NULL);
         return;
     }
-    mark = mark_faults(source, NULL);
     result = libmpq__file_size_unpacked(archive, number, &length);
-    if (result != 0) {
-        check_failure(result, mark, source, NULL);
-        return;
-    }
+    require(result == 0);
     require(length == (libmpq__off_t)expected_size);
     if ((mode & 1U) == 0) {
         memset(storage, 0xa5, sizeof(storage));
@@ -482,8 +479,10 @@ read_member(
             if (result == 0) {
                 require(mismatches == 0);
                 integrity_checks++;
-            } else
+            } else {
+                require(mismatches == 0);
                 check_failure(result, mark, source, NULL);
+            }
         }
     }
     clone = (mpq_archive_s *)(uintptr_t)1;
@@ -495,6 +494,7 @@ read_member(
         return;
     }
     require(clone != NULL);
+    require(clone != (mpq_archive_s *)(uintptr_t)1);
     stream = (mpq_stream_s *)(uintptr_t)1;
     mark = mark_faults(source, NULL);
     result = libmpq__stream_open_name(clone, name, &stream);
@@ -505,6 +505,7 @@ read_member(
         return;
     }
     require(stream != NULL);
+    require(stream != (mpq_stream_s *)(uintptr_t)1);
     require(libmpq__archive_close(clone) == 0);
     if ((options & 2U) != 0 && source->kind == 0) {
         uint32_t earlier = source->faults;
@@ -538,11 +539,11 @@ read_member(
     }
     if (result == 0) {
         require(stream_position(stream) == (libmpq__off_t)expected_size);
-        read_stream(stream, source, NULL, expected, expected_size, 17U, &transferred);
+        require(read_stream(stream, source, NULL, expected, expected_size, 17U, &transferred) == 0);
         require(transferred == 0);
-        read_stream(stream, source, NULL, expected, expected_size, 0U, &transferred);
+        require(read_stream(stream, source, NULL, expected, expected_size, 0U, &transferred) == 0);
         require(transferred == 0);
-        read_stream(stream, source, NULL, expected, expected_size, 17U, &transferred);
+        require(read_stream(stream, source, NULL, expected, expected_size, 17U, &transferred) == 0);
         require(transferred == 0);
         check_seek(stream, 0, LIBMPQ_SEEK_SET, 0);
         check_seek(stream, 1, LIBMPQ_SEEK_CUR, 1);
@@ -600,6 +601,7 @@ read_patch(
         result = libmpq__archive_open_patch(&view, base, &patch, NULL, 1);
         if (result == 0) {
             require(view != NULL);
+            require(view != (mpq_archive_s *)(uintptr_t)1);
             mark = mark_faults(base_source, patch_source);
             result = libmpq__file_number(view, "overview.txt", &number);
             if (result == 0) {
@@ -623,6 +625,7 @@ read_patch(
     result = libmpq__stream_open_patch(base, &patch, NULL, 1, "overview.txt", &stream);
     if (result == 0) {
         require(stream != NULL);
+        require(stream != (mpq_stream_s *)(uintptr_t)1);
         result = read_stream(
             stream, base_source, patch_source, expected, expected_size, OUTPUT_LIMIT, &transferred
         );
@@ -645,6 +648,7 @@ read_patch(
         stream = (mpq_stream_s *)(uintptr_t)1;
         require(libmpq__stream_open_patch(base, &patch, NULL, 1, "overview.txt", &stream) == 0);
         require(stream != NULL);
+        require(stream != (mpq_stream_s *)(uintptr_t)1);
         require(
             read_stream(
                 stream, base_source, patch_source, expected, expected_size, expected_size,
@@ -678,13 +682,15 @@ read_orphan_streams(mpq_archive_s **archive, source_context_s *source, unsigned 
         check_failure(result, mark, source, NULL);
         return;
     }
+    require(first != NULL && first != (mpq_stream_s *)(uintptr_t)1);
     second = (mpq_stream_s *)(uintptr_t)1;
     mark = mark_faults(source, NULL);
     result = libmpq__stream_open_name(*archive, "overview.txt", &second);
     if (result != 0) {
         require(second == NULL);
         check_failure(result, mark, source, NULL);
-    }
+    } else
+        require(second != NULL && second != (mpq_stream_s *)(uintptr_t)1);
     require(libmpq__archive_close(*archive) == 0);
     *archive = NULL;
     (void)read_stream(first, source, NULL, expected, expected_size, OUTPUT_LIMIT, &transferred);

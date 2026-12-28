@@ -118,7 +118,58 @@ fuzz_wave_decode_LDFLAGS = $(AM_LDFLAGS) -fsanitize=fuzzer,address,undefined
 EXTRA_DIST = \
 	README.md \
 	corpus/README.md \
+	corpus/attributes/count-max.bin \
+	corpus/bzip2-decode/extra-capacity-4096.bin \
+	corpus/bzip2-decode/insufficient-capacity-4096.bin \
+	corpus/bzip2-decode/valid-bzip2-4096.bin \
+	corpus/bzip2-decode/varied-1024.bin \
+	corpus/ext-table/bet-length-max.bin \
+	corpus/ext-table/bet-record-bit-mutation.bin \
+	corpus/ext-table/bet-truncated.bin \
+	corpus/ext-table/het-hash-slot-mutation.bin \
+	corpus/ext-table/het-length-max.bin \
+	corpus/ext-table/het-truncated.bin \
+	corpus/ext-table/het-zero-entry-count.bin \
+	corpus/file-read/index-max.bin \
+	corpus/file-read/name-listfile.bin \
+	corpus/huffman-decode/invalid-end-16.bin \
+	corpus/huffman-decode/valid-end-16.bin \
+	corpus/huffman-decode/valid-huffman-4096.bin \
+	corpus/lzma-decode/extra-capacity-4096.bin \
+	corpus/lzma-decode/insufficient-capacity-4096.bin \
+	corpus/lzma-decode/valid-lzma-4096.bin \
+	corpus/lzma-decode/varied-1024.bin \
+	corpus/mpqe-open/v1-truncated-512.mpqe \
+	corpus/mpqe-open/v2-truncated-64.mpqe \
+	corpus/patch-chain/v1-two-layer-added.bin \
+	corpus/patch-chain/v2-prefix-added.bin \
+	corpus/patch-chain/v3-identity-deleted.bin \
+	corpus/patch-writer/v4-mixed-operations.bin \
+	corpus/patch-writer/v4-mpqe-mixed-operations.bin \
+	corpus/pkware-decode/ascii-hello.bin \
+	corpus/pkware-decode/insufficient-match-518.bin \
+	corpus/pkware-decode/valid-match-518.bin \
+	corpus/pkware-decode/valid-zeros-4096.bin \
+	corpus/sector-decode/valid-bzip2-sector.bin \
+	corpus/sector-decode/valid-lzma-sector.bin \
+	corpus/sector-decode/valid-pkware-sector.bin \
+	corpus/sector-decode/valid-sparse-sector.bin \
+	corpus/sector-decode/valid-zlib-sector.bin \
+	corpus/sparse-decode/insufficient-capacity-4096.bin \
+	corpus/sparse-decode/valid-sparse-4096.bin \
+	corpus/update-transaction/v4-mpqe-abort-commit.bin \
+	corpus/update-transaction/v4-mpqe-commit-abort.bin \
+	corpus/wave-decode/valid-mono-1024.bin \
+	corpus/wave-decode/valid-stereo-1024.bin \
 	corpus/writer-roundtrip/pkware-short-runs.txt \
+	corpus/writer-roundtrip/v4-mpqe-encrypted.bin \
+	corpus/writer-roundtrip/v4-mpqe-wave-stereo.bin \
+	corpus/zlib-decode/dictionary-status-minimized.bin \
+	corpus/zlib-decode/dictionary-status-original.bin \
+	corpus/zlib-decode/extra-capacity-4096.bin \
+	corpus/zlib-decode/insufficient-capacity-4096.bin \
+	corpus/zlib-decode/valid-zlib-4096.bin \
+	corpus/zlib-decode/varied-1024.bin \
 	fuzz-archive-open.c \
 	fuzz-attributes.c \
 	fuzz-codec-decode.c \

@@ -27,6 +27,8 @@ fuzz/fuzz-${target} -max_total_time=60 -max_len=${max_len} \
 
 Every target uses its suffix as the corpus directory name. See
 [corpus management](corpus/README.md) for generated inputs and retained seeds.
+The generated corpus includes compact valid codec streams, decoded-size
+boundaries, embedded archive fixtures and retained error regressions.
 
 ## Targets and input contracts
 
@@ -102,7 +104,9 @@ fixed logical bytes. Incomplete callback reads return a negative error as
 required by the public callback contract. An operation error is attributed
 only to a callback fault encountered during that operation. Stream reads
 check returned prefixes, guards and position changes; invalid seeks, EOF,
-zero-length reads and transient recovery are checked separately.
+zero-length reads and transient recovery are checked separately. EOF and
+zero-length operations must succeed, and successful handle outputs must
+replace their initial sentinel values.
 `LIBMPQ_FUZZ_STATS=1` reports event counters, not distinct inputs. Selected
 faults and actual fault events are separate; an unused fault may be cached
 away or may target a source region that was not read.

@@ -77,6 +77,18 @@ cp "${project_root}/tests/fixtures/mpq-v3-features.mpq" "${archive_output}/fixtu
 cp "${project_root}/tests/fixtures/mpq-v3-features-patch.mpq" "${archive_output}/fixture-v3-patch.mpq"
 cp "${project_root}/tests/fixtures/mpq-v4-features.mpq" "${archive_output}/fixture-v4.mpq"
 cp "${project_root}/tests/fixtures/mpq-v4-features-patch.mpq" "${archive_output}/fixture-v4-patch.mpq"
+cp "${project_root}/tests/fixtures/mpq-v1-features.w3x" \
+	"${archive_output}/embedded-v1-fixture.w3x"
+cp "${project_root}/tests/fixtures/mpq-v1-features-patch.w3x" \
+	"${archive_output}/embedded-v1-patch.w3x"
+cp "${project_root}/tests/fixtures/mpq-v3-features.mpq" \
+	"${archive_output}/v3-invalid-het-signature.mpq"
+printf '\xc8' | dd of="${archive_output}/v3-invalid-het-signature.mpq" \
+	bs=1 seek=23088 conv=notrunc status=none
+cp "${project_root}/tests/fixtures/mpq-v3-features.mpq" \
+	"${archive_output}/v3-invalid-bet-signature.mpq"
+printf '\xc2' | dd of="${archive_output}/v3-invalid-bet-signature.mpq" \
+	bs=1 seek=23250 conv=notrunc status=none
 
 # Already-decoded synthetic tables reach structural parsers without encryption.
 {
@@ -84,19 +96,19 @@ cp "${project_root}/tests/fixtures/mpq-v4-features-patch.mpq" "${archive_output}
 	printf '\x25\x00\x00\x00\x02\x00\x00\x00\x03\x00\x00\x00\x40\x00\x00\x00'
 	printf '\x03\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x02\x00\x00\x00'
 	printf '\x80\x81\x00\x08\x00'
-} > "${ext_table_output}/het"
+} > "${ext_table_output}/het.bin"
 {
 	printf 'BET\x1a\x01\x00\x00\x00\x4c\x00\x00\x00'
 	printf '\x4c\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00'
 	printf '\x00%.0s' {1..40}
 	printf '\x38\x00\x00\x00\x00\x00\x00\x00\x38\x00\x00\x00'
 	printf '\x00%.0s' {1..8}
-} > "${ext_table_output}/bet"
+} > "${ext_table_output}/bet.bin"
 
 # Prefix each raw attributes payload with the bounded count/self selector bytes.
-printf '\x00\x00\x64\x00\x00\x00\x00\x00\x00\x00' > "${attributes_output}/empty"
-printf '\x00\x00\x64\x00\x00\x00\x08\x00\x00\x00' > "${attributes_output}/omitted-self-bit"
-printf '\x01\x01\x64\x00\x00\x00\x01\x00\x00\x00\x78\x56\x34\x12\x00\x00\x00\x00' > "${attributes_output}/crc32"
+printf '\x00\x00\x64\x00\x00\x00\x00\x00\x00\x00' > "${attributes_output}/empty.bin"
+printf '\x00\x00\x64\x00\x00\x00\x08\x00\x00\x00' > "${attributes_output}/omitted-self-bit.bin"
+printf '\x01\x01\x64\x00\x00\x00\x01\x00\x00\x00\x78\x56\x34\x12\x00\x00\x00\x00' > "${attributes_output}/crc32.bin"
 
 # Frame two bytes as a zero-length base, followed by an empty COPY patch.
 {
@@ -105,7 +117,7 @@ printf '\x01\x01\x64\x00\x00\x00\x01\x00\x00\x00\x78\x56\x34\x12\x00\x00\x00\x00
 	printf '\xd4\x1d\x8c\xd9\x8f\x00\xb2\x04\xe9\x80\x09\x98\xec\xf8\x42\x7e'
 	printf '\xd4\x1d\x8c\xd9\x8f\x00\xb2\x04\xe9\x80\x09\x98\xec\xf8\x42\x7e'
 	printf 'XFRM\x0c\x00\x00\x00COPY'
-} > "${patch_output}/empty-copy"
+} > "${patch_output}/empty-copy.bin"
 
 # Frame the existing abc -> abd BSD0 regression with fixed plaintext MD5 values.
 {
@@ -116,80 +128,81 @@ printf '\x01\x01\x64\x00\x00\x00\x01\x00\x00\x00\x78\x56\x34\x12\x00\x00\x00\x00
 	printf 'XFRM\x3b\x00\x00\x00BSD0BSDIFF40\x0c\x00\x00\x00\x00\x00\x00\x00'
 	printf '\x03\x00\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00'
 	printf '\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01'
-} > "${patch_output}/abc-bsd0"
+} > "${patch_output}/abc-bsd0.bin"
 {
 	printf '\x1c\x00\x00\x00\x00\x00\x00\x80\x00\x00\x00\x00'
 	printf '\x00%.0s' {1..16}
-} > "${patch_output}/valid-prefix-header"
-printf '\x00\x00PTCH' > "${patch_output}/truncated-ptch"
+} > "${patch_output}/valid-prefix-header.bin"
+printf '\x00\x00PTCH' > "${patch_output}/truncated-ptch.bin"
 
 # Select committed patch fixtures and expected logical member outcomes.
-printf '\x00\x00' > "${patch_chain_output}/v1-overview"
-printf '\x01\x00' > "${patch_chain_output}/v2-overview"
-printf '\x02\x00' > "${patch_chain_output}/v3-overview"
-printf '\x03\x00' > "${patch_chain_output}/v4-overview"
-printf '\x04\x00' > "${patch_chain_output}/v1-two-layers"
-printf '\x08\x00' > "${patch_chain_output}/v4-copy"
-printf '\x10\x00' > "${patch_chain_output}/v1-added"
-printf '\x13\x00' > "${patch_chain_output}/v4-added"
-printf '\x20\x00' > "${patch_chain_output}/v1-deleted"
-printf '\x24\x00' > "${patch_chain_output}/v1-two-layer-deleted"
-printf '\x30\x00' > "${patch_chain_output}/missing-member"
-printf '\x80\x00' > "${patch_chain_output}/explicit-root"
-printf '\x00\x80\x00' > "${patch_chain_output}/truncated-layer"
+printf '\x00\x00' > "${patch_chain_output}/v1-overview.bin"
+printf '\x01\x00' > "${patch_chain_output}/v2-overview.bin"
+printf '\x02\x00' > "${patch_chain_output}/v3-overview.bin"
+printf '\x03\x00' > "${patch_chain_output}/v4-overview.bin"
+printf '\x04\x00' > "${patch_chain_output}/v1-two-layers.bin"
+printf '\x08\x00' > "${patch_chain_output}/v4-copy.bin"
+printf '\x10\x00' > "${patch_chain_output}/v1-added.bin"
+printf '\x13\x00' > "${patch_chain_output}/v4-added.bin"
+printf '\x12\x10' > "${patch_chain_output}/v3-encrypted-added-identity.bin"
+printf '\x20\x00' > "${patch_chain_output}/v1-deleted.bin"
+printf '\x24\x00' > "${patch_chain_output}/v1-two-layer-deleted.bin"
+printf '\x30\x00' > "${patch_chain_output}/missing-member.bin"
+printf '\x80\x00' > "${patch_chain_output}/explicit-root.bin"
+printf '\x00\x80\x00' > "${patch_chain_output}/truncated-layer.bin"
 
 # Version and operation selectors reach complete, aborted and mixed patches.
-printf '\x00\x02\x00\x01\x00\x02\x01' > "${patch_writer_output}/v1-replace"
-printf '\x01\x00\x00\x00\x00\x01\x13' > "${patch_writer_output}/v2-add"
-printf '\x02\x02\x00\x02\x01\x00\x00' > "${patch_writer_output}/v3-delete"
-printf '\x03\x01\x00\x01\x00\x80\x00' > "${patch_writer_output}/v4-abort"
-printf '\x04\x04\x00\x01\x00\x03\x1e\x00\x01\x00\x02' > "${patch_writer_output}/mpqe-mixed"
-printf '\x19\x00\x0f\x01\x00\x80\x1f' > "${patch_writer_output}/v2-key-copy"
-printf '\x03\x02\x00\x01\x00\x21\x02\x00\x00\x1f\x01' > "${patch_writer_output}/v4-sectorized"
-printf '\x00\x00\x1f\x01\x00\x00\x00' > "${patch_writer_output}/v1-empty-result"
-printf '\x02\x00\x00\x00\x00\x05\x1c' > "${patch_writer_output}/v3-encrypted-add-key"
-printf '\x02\x00\x00\x00\x00\x05\x14' > "${patch_writer_output}/v3-encrypted-add"
+printf '\x00\x02\x00\x01\x00\x02\x01' > "${patch_writer_output}/v1-replace.bin"
+printf '\x01\x00\x00\x00\x00\x01\x13' > "${patch_writer_output}/v2-add.bin"
+printf '\x02\x02\x00\x02\x01\x00\x00' > "${patch_writer_output}/v3-delete.bin"
+printf '\x03\x01\x00\x01\x00\x80\x00' > "${patch_writer_output}/v4-abort.bin"
+printf '\x04\x04\x00\x01\x00\x03\x1e\x00\x01\x00\x02' > "${patch_writer_output}/mpqe-mixed.bin"
+printf '\x19\x00\x0f\x01\x00\x80\x1f' > "${patch_writer_output}/v2-key-copy.bin"
+printf '\x03\x02\x00\x01\x00\x21\x02\x00\x00\x1f\x01' > "${patch_writer_output}/v4-sectorized.bin"
+printf '\x00\x00\x1f\x01\x00\x00\x00' > "${patch_writer_output}/v1-empty-result.bin"
+printf '\x02\x00\x00\x00\x00\x05\x1c' > "${patch_writer_output}/v3-encrypted-add-key.bin"
+printf '\x02\x00\x00\x00\x00\x05\x14' > "${patch_writer_output}/v3-encrypted-add.bin"
 printf '\x96\x2e\x24\x00\x96\x2e\x21\x00\x01\x00\x6e\x21\xff\xff\xff' \
-	> "${patch_writer_output}/empty-encrypted-key"
+	> "${patch_writer_output}/empty-encrypted-key.bin"
 printf '\x96\x2e\x24\x00\x96\x2e\x21\x00\x01\x00\x66\x21\xff\xff\xff' \
-	> "${patch_writer_output}/empty-encrypted"
+	> "${patch_writer_output}/empty-encrypted.bin"
 printf '\x96\x2e\x24\x00\x96\x2e\x21\x00\x01\x00\x62\x21\xff\xff\xff' \
-	> "${patch_writer_output}/empty-unencrypted"
+	> "${patch_writer_output}/empty-unencrypted.bin"
 
 # Select version, operation, callback fault, call, region and source extent.
-printf '\x00\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-read"
-printf '\x01\x02\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v2-stream"
-printf '\x02\x04\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-scan"
-printf '\x03\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v4-patch"
-printf '\x00\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-patch"
-printf '\x01\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v2-patch"
-printf '\x02\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-patch"
-printf '\x04\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v1"
-printf '\x05\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v2"
-printf '\x06\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v3"
-printf '\x07\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v4"
-printf '\x08\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/embedded-v1"
-printf '\x00\x00\x01\x00\x00\x00\x00\x00' > "${source_io_output}/short-read-error"
-printf '\x00\x00\x02\x00\x00\x00\x00\x00' > "${source_io_output}/zero-read-error"
-printf '\x00\x00\x03\x00\x00\x00\x00\x00' > "${source_io_output}/explicit-seek-error"
-printf '\x00\x00\x04\x04\x00\x00\x00\x00' > "${source_io_output}/late-read-error"
-printf '\x00\x00\x05\x00\x00\x00\x00\x00' > "${source_io_output}/region-error"
-printf '\x00\x08\x06\x00\x00\x00\x00\x01' > "${source_io_output}/patch-payload-error"
-printf '\x00\x00\x04\x02\x00\x01\x01\x00' > "${source_io_output}/transient-extended"
-printf '\x00\x10\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-zlib"
-printf '\x02\x20\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-encrypted"
-printf '\x01\x20\x04\x04\x00\x01\x00\x00' > "${source_io_output}/v2-encrypted-late-error"
-printf '\x03\x40\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v4-orphan-streams"
-printf '\x00\x20\x00\x00\x00\x00\x00\x02' > "${source_io_output}/encrypted-stream-recovery"
-printf '\x05\x20\x00\x00\x00\x00\x00\x02' > "${source_io_output}/mpqe-stream-recovery"
-printf '\x00\x20\x00\x00\x00\x00\x00\x04' > "${source_io_output}/partial-sector-success"
-printf '\x00\x21\x03\x0c\x00\x01\x00\x04' > "${source_io_output}/partial-sector-error"
-printf '\x00\x22\x00\x00\x00\x00\x00\x00' > "${source_io_output}/encrypted-suffix"
-printf '\x02\x02\x00\x00\x00\x00\x00\x00' > "${source_io_output}/invalid-seek-eof"
-printf '\x00\x40\x03\x09\x00\x01\x00\x00' > "${source_io_output}/shared-stream-isolation"
-printf '\x00\x21\x03\x0b\x00\x01\x00\x04' > "${source_io_output}/transient-handle-isolation"
-printf '\x00\x08\x03\x03\x00\x01\x00\x01' > "${source_io_output}/patch-source-recovery"
-printf '\x03\x00\x02\x00\x00\x00\x00\x00' > "${source_io_output}/output-open-failure"
+printf '\x00\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-read.bin"
+printf '\x01\x02\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v2-stream.bin"
+printf '\x02\x04\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-scan.bin"
+printf '\x03\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v4-patch.bin"
+printf '\x00\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-patch.bin"
+printf '\x01\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v2-patch.bin"
+printf '\x02\x08\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-patch.bin"
+printf '\x04\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v1.bin"
+printf '\x05\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v2.bin"
+printf '\x06\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v3.bin"
+printf '\x07\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/mpqe-v4.bin"
+printf '\x08\x00\x00\x00\x00\x00\x00\x00' > "${source_io_output}/embedded-v1.bin"
+printf '\x00\x00\x01\x00\x00\x00\x00\x00' > "${source_io_output}/short-read-error.bin"
+printf '\x00\x00\x02\x00\x00\x00\x00\x00' > "${source_io_output}/zero-read-error.bin"
+printf '\x00\x00\x03\x00\x00\x00\x00\x00' > "${source_io_output}/explicit-seek-error.bin"
+printf '\x00\x00\x04\x04\x00\x00\x00\x00' > "${source_io_output}/late-read-error.bin"
+printf '\x00\x00\x05\x00\x00\x00\x00\x00' > "${source_io_output}/region-error.bin"
+printf '\x00\x08\x06\x00\x00\x00\x00\x01' > "${source_io_output}/patch-payload-error.bin"
+printf '\x00\x00\x04\x02\x00\x01\x01\x00' > "${source_io_output}/transient-extended.bin"
+printf '\x00\x10\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v1-zlib.bin"
+printf '\x02\x20\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v3-encrypted.bin"
+printf '\x01\x20\x04\x04\x00\x01\x00\x00' > "${source_io_output}/v2-encrypted-late-error.bin"
+printf '\x03\x40\x00\x00\x00\x00\x00\x00' > "${source_io_output}/v4-orphan-streams.bin"
+printf '\x00\x20\x00\x00\x00\x00\x00\x02' > "${source_io_output}/encrypted-stream-recovery.bin"
+printf '\x05\x20\x00\x00\x00\x00\x00\x02' > "${source_io_output}/mpqe-stream-recovery.bin"
+printf '\x00\x20\x00\x00\x00\x00\x00\x04' > "${source_io_output}/partial-sector-success.bin"
+printf '\x00\x21\x03\x0c\x00\x01\x00\x04' > "${source_io_output}/partial-sector-error.bin"
+printf '\x00\x22\x00\x00\x00\x00\x00\x00' > "${source_io_output}/encrypted-suffix.bin"
+printf '\x02\x02\x00\x00\x00\x00\x00\x00' > "${source_io_output}/invalid-seek-eof.bin"
+printf '\x00\x40\x03\x09\x00\x01\x00\x00' > "${source_io_output}/shared-stream-isolation.bin"
+printf '\x00\x21\x03\x0b\x00\x01\x00\x04' > "${source_io_output}/transient-handle-isolation.bin"
+printf '\x00\x08\x03\x03\x00\x01\x00\x01' > "${source_io_output}/patch-source-recovery.bin"
+printf '\x03\x00\x02\x00\x00\x00\x00\x00' > "${source_io_output}/output-open-failure.bin"
 
 write_v1_header()
 {
@@ -230,135 +243,139 @@ dd if="${project_root}/tests/fixtures/mpq-v1-features.mpq" \
 	bs=1 count=31 status=none > "${archive_output}/truncated-v1-header.mpq"
 dd if="${project_root}/tests/fixtures/mpq-v2-features.mpq" \
 	bs=1 count=44 status=none > "${archive_output}/truncated-v2-header.mpq"
+dd if="${project_root}/tests/fixtures/mpq-v3-features.mpq" \
+	bs=1 count=68 status=none > "${archive_output}/truncated-v3-header.mpq"
+dd if="${project_root}/tests/fixtures/mpq-v4-features.mpq" \
+	bs=1 count=68 status=none > "${archive_output}/truncated-v4-header.mpq"
 
 # Seed valid archive reader paths with known names, bad indexes, and long names.
-printf '\x00\x00\x00\x00\x00' > "${file_read_output}/known-file-and-zero-index"
-printf '\x01../../not-a-member' > "${file_read_output}/mutated-path"
-printf '\x01dir\\entry.txt\xff\xff\xff\xff' > "${file_read_output}/separator-and-index"
-printf '%.0sA' {1..255} > "${file_read_output}/maximum-name"
+printf '\x00\x00\x00\x00\x00' > "${file_read_output}/known-file-and-zero-index.bin"
+printf '\x01../../not-a-member' > "${file_read_output}/mutated-path.bin"
+printf '\x01dir\\entry.txt\xff\xff\xff\xff' > "${file_read_output}/separator-and-index.bin"
+printf '%.0sA' {1..255} > "${file_read_output}/maximum-name.bin"
 
 # Seed version, option, and sector-size selection for bounded archive creation.
-printf '\x00\x00\x00hello writer' > "${writer_output}/v1-raw-512"
-printf '\x01\x0d\x02compressed encrypted writer payload' > "${writer_output}/v2-zlib-encrypted"
+printf '\x00\x00\x00hello writer' > "${writer_output}/v1-raw-512.bin"
+printf '\x01\x0d\x02compressed encrypted writer payload' > "${writer_output}/v2-zlib-encrypted.bin"
 printf '\x01\x20\x02lzma writer payload with repeated bytes LLLLLLLLLLLLLLLLL' > \
-	"${writer_output}/v2-lzma"
-printf '\x00\x14\x03bzip2 single writer payload' > "${writer_output}/v1-bzip2-single"
+	"${writer_output}/v2-lzma.bin"
+printf '\x00\x14\x03bzip2 single writer payload' > "${writer_output}/v1-bzip2-single.bin"
 printf '\x02\x01\x02compressed v3 writer payload VVVVVVVVVVVVVVVVVVVVVVVVVVVV' > \
-	"${writer_output}/v3-zlib"
+	"${writer_output}/v3-zlib.bin"
 printf '\x06\x20\x02mpqe v3 lzma writer payload LLLLLLLLLLLLLLLLLLLLLLLLLLLL' > \
-	"${writer_output}/v3-mpqe-lzma"
+	"${writer_output}/v3-mpqe-lzma.bin"
 
 # Each update frame selects a version, transaction count, and four-byte operations.
 printf '\x00\x00\x03\x00\x01\x00\x01\x01\x00\x22' > \
-	"${update_output}/v1-add-commit"
+	"${update_output}/v1-add-commit.bin"
 printf '\x01\x00\x04\x01\x00\x00\x83\x05\x00\x00\x31\x06\x00\x00\x00' > \
-	"${update_output}/v2-replace-timestamp-compact"
+	"${update_output}/v2-replace-timestamp-compact.bin"
 printf '\x02\x00\x04\x03\x00\x01\x00\x04\x01\x00\x00\x06\x00\x00\x00' > \
-	"${update_output}/v3-rename-identity-compact"
+	"${update_output}/v3-rename-identity-compact.bin"
 printf '\x07\x01\x02\x02\x00\x00\x00\x05\x00\x00\x42\x03\x01\x01\x00\x33\x01\x00\x00\x00\x06\x00\x00\x00' > \
-	"${update_output}/v4-mpqe-abort-then-commit"
+	"${update_output}/v4-mpqe-abort-then-commit.bin"
 
 # Select encrypted seed header, hash/block table, and known-key mutation offsets.
-printf '\x00' > "${encrypted_output}/unmodified-seed"
+printf '\x00' > "${encrypted_output}/unmodified-seed.bin"
 printf '\x03\x00\x00\x00\xff\x10\x00\x00\x00\x80\x20\x00\x00\x00\x01' > \
-	"${encrypted_output}/header-and-table-mutations"
+	"${encrypted_output}/header-and-table-mutations.bin"
 printf '\x04\xff\xff\xff\xff\xff\x40\x00\x00\x00\x7f\x80\x00\x00\x00\x55' > \
-	"${encrypted_output}/wrapped-offset-mutations"
+	"${encrypted_output}/wrapped-offset-mutations.bin"
 
-printf '\x00\x00\x00' > "${sector_output}/multi-empty"
-printf '\x01\x00\x00' > "${sector_output}/pkware-empty"
-printf '\x00\xfd\xff\x03' > "${sector_output}/multi-zlib-empty-large"
+printf '\x00\x00\x00' > "${sector_output}/multi-empty.bin"
+printf '\x01\x00\x00' > "${sector_output}/pkware-empty.bin"
+printf '\x00\xfd\xff\x03' > "${sector_output}/multi-zlib-empty-large.bin"
 for mask in 01 02 08 10 20 22 30 40 80 03 04; do
-	printf '%b' "\\x00\\x00\\x00\\x${mask}" > "${sector_output}/multi-mask-${mask}"
+	printf '%b' "\\x00\\x00\\x00\\x${mask}" > "${sector_output}/multi-mask-${mask}.bin"
 done
 
 # Frame focused decoder inputs as output-size-minus-one followed by codec data.
-printf '\x3f\x00\x00\x00\x00\x40\x3d' > "${sparse_output}/64-zeros"
-printf '\x01\x00\x00\x00\x00\x02\xffAB' > "${sparse_output}/terminal-literal"
-printf '\x00\x00\xff\xff\xff\xff\x7f' > "${sparse_output}/oversized-length"
-printf '\x00\x3f\x00\x20\x00\x00\x00\x40\x3d' > "${sector_output}/sparse-64-zeros"
+printf '\x3f\x00\x00\x00\x00\x40\x3d' > "${sparse_output}/64-zeros.bin"
+printf '\x01\x00\x00\x00\x00\x02\xffAB' > "${sparse_output}/terminal-literal.bin"
+printf '\x00\x00\xff\xff\xff\xff\x7f' > "${sparse_output}/oversized-length.bin"
+printf '\x00\x3f\x00\x20\x00\x00\x00\x40\x3d' > "${sector_output}/sparse-64-zeros.bin"
 
 # Preserve zero runs in writer seeds so SPARSE is exercised before mutation.
 for selector in 05 06 07; do
 	{
 		printf '%b' "\\x01\\x${selector}\\x00"
 		printf 'A\x00\x00\x00%.0s' {1..256}
-	} > "${writer_output}/sparse-${selector}"
+	} > "${writer_output}/sparse-${selector}.bin"
 done
 
 # Seed the remaining focused codecs with bounded valid or truncated streams.
-printf '\x00\x00\x00' > "${pkware_output}/empty"
-printf '\x00\x00\x00\x00\x00' > "${huffman_output}/empty"
-printf '\x00\x00\x78\x9c\x73\x04\x00\x00\x42\x00\x42' > "${zlib_output}/single-byte"
-printf '\x00\x00BZh' > "${bzip2_output}/truncated-header"
-printf '\x00\x00\x12\x00' > "${lzma_output}/truncated-header"
+printf '\x00\x00\x00' > "${pkware_output}/empty.bin"
+printf '\x00\x00\x00\x00\x00' > "${huffman_output}/empty.bin"
+printf '\x00\x00\x78\x9c\x73\x04\x00\x00\x42\x00\x42' > "${zlib_output}/single-byte.bin"
+printf '\x00\x00BZh' > "${bzip2_output}/truncated-header.bin"
+printf '\x00\x00\x12\x00' > "${lzma_output}/truncated-header.bin"
 printf '\x00\x00\x12\x01\x5d\x00\x00\x10\x00\x00\x00\x00\x00\x00' > \
-	"${lzma_output}/unsupported-filter"
-printf '\x00\x00\x00\x00' > "${wave_output}/mono-empty"
-printf '\x01\x00\x00\x00' > "${wave_output}/stereo-empty"
+	"${lzma_output}/unsupported-filter.bin"
+printf '\x00\x00\x00\x00' > "${wave_output}/mono-empty.bin"
+printf '\x01\x00\x00\x00' > "${wave_output}/stereo-empty.bin"
 
 # Keep decoder headers and bounded output capacities independently mutable.
-: > "${wave_output}/empty"
-printf '\x00' > "${wave_output}/single-byte"
-printf '\x00\x01\x00\x00\x04\x64' > "${wave_output}/mono-truncated-header"
+: > "${wave_output}/empty.bin"
+printf '\x00' > "${wave_output}/single-byte.bin"
+printf '\x00\x01\x00\x00\x04\x64' > "${wave_output}/mono-truncated-header.bin"
 printf '\x01\x03\x00\x00\x04\x64\x00\xe8' > \
-	"${wave_output}/stereo-truncated-header"
-printf '\x00\x01\x00\x00\x04\x64\x00' > "${wave_output}/mono-minimal"
+	"${wave_output}/stereo-truncated-header.bin"
+printf '\x00\x01\x00\x00\x04\x64\x00' > "${wave_output}/mono-minimal.bin"
 printf '\x01\x03\x00\x00\x04\x64\x00\xe8\x03' > \
-	"${wave_output}/stereo-minimal"
-printf '\x02\x00\x00\x00\x04\x64\x00' > "${wave_output}/mono-zero-capacity"
+	"${wave_output}/stereo-minimal.bin"
+printf '\x02\x00\x00\x00\x04\x64\x00' > "${wave_output}/mono-zero-capacity.bin"
 printf '\x00\x02\x00\x00\x04\x64\x00\x00' > \
-	"${wave_output}/mono-odd-capacity"
-printf '\x00\x03\x00\x00\x04\x64\x00\x00' > "${wave_output}/mono-delta"
+	"${wave_output}/mono-odd-capacity.bin"
+printf '\x00\x03\x00\x00\x04\x64\x00\x00' > "${wave_output}/mono-delta.bin"
 printf '\x01\x07\x00\x00\x04\x64\x00\xe8\x03\x00\x00' > \
-	"${wave_output}/stereo-asymmetric"
+	"${wave_output}/stereo-asymmetric.bin"
 printf '\x00\x07\x00\x00\x04\x9c\xff\x80\x00' > \
-	"${wave_output}/mono-negative-repeat"
+	"${wave_output}/mono-negative-repeat.bin"
 printf '\x00\x0f\x00\x00\x04\x00\x00\x80\x81\x82\x83\xff\x00' > \
-	"${wave_output}/mono-mixed-controls"
+	"${wave_output}/mono-mixed-controls.bin"
 printf '\x00\x07\x00\x00\x04\x00\x00\x81\x81\x81\x81\x81\x81\x00' > \
-	"${wave_output}/mono-index-ceiling"
+	"${wave_output}/mono-index-ceiling.bin"
 printf '\x01\x0f\x00\x00\x04\x64\x00\xe8\x03\x81\x00\x82\x83\x41\x00' > \
-	"${wave_output}/stereo-channel-compensation"
+	"${wave_output}/stereo-channel-compensation.bin"
 printf '\x00\x0f\x00\x00\x00\xff\x7f\x77\x77\x77' > \
-	"${wave_output}/mono-saturation"
-printf '\x00\x03\x00\x00\x20\x64\x00\x00' > "${wave_output}/invalid-shift"
+	"${wave_output}/mono-saturation.bin"
+printf '\x00\x03\x00\x00\x20\x64\x00\x00' > "${wave_output}/invalid-shift.bin"
 
 # The focused Huffman frame contains capacity-minus-one and a raw payload.
 printf '\x0f\x00\x00\x98\x12\xe8\x3f\x4c' > \
-	"${huffman_output}/short-tail"
+	"${huffman_output}/short-tail.bin"
 printf '\x07\x00\x00\x98\x12\xe8\x3f\x4c' > \
-	"${huffman_output}/short-capacity"
+	"${huffman_output}/short-capacity.bin"
 printf '\x13\x00\x00\x98\x12\xe8\x3f\x4c' > \
-	"${huffman_output}/early-end"
-printf '\x0f\x00\x00\x98\x12\xe8' > "${huffman_output}/missing-symbol-bits"
+	"${huffman_output}/early-end.bin"
+printf '\x0f\x00\x00\x98\x12\xe8' > "${huffman_output}/missing-symbol-bits.bin"
 printf '\x0f\x00\x00\x98\x12\xe8\x3f' > \
-	"${huffman_output}/short-tail-missing-bits"
+	"${huffman_output}/short-tail-missing-bits.bin"
 printf '\x03\x00\x00\x11\xe0\x02\x34' > \
-	"${huffman_output}/truncated-escape-literal"
+	"${huffman_output}/truncated-escape-literal.bin"
 printf '\x3f\x00\x00\x98\x12\xe8\x3f\xfc\xff\xff\xff\xff\xff\x4f' > \
-	"${huffman_output}/repeated-adaptive"
+	"${huffman_output}/repeated-adaptive.bin"
 
 # These compact type-specific bitstreams decode one byte in the native tests.
-printf '\x00\x00\x01\xde\x62\x04' > "${huffman_output}/type-1"
-printf '\x00\x00\x02\xc4\x72\x01' > "${huffman_output}/type-2"
-printf '\x00\x00\x03\x8c\xca\x01' > "${huffman_output}/type-3"
-printf '\x00\x00\x04\x2e\x53\xae\x00' > "${huffman_output}/type-4"
-printf '\x00\x00\x05\xcf\x30\x05\x5b' > "${huffman_output}/type-5"
-printf '\x00\x00\x06\x26\x53\xb6\x00' > "${huffman_output}/type-6"
-printf '\x00\x00\x07\xa5\x4c\x75\x0a' > "${huffman_output}/type-7"
-printf '\x00\x00\x08\xf9\x51\x05' > "${huffman_output}/type-8"
+printf '\x00\x00\x01\xde\x62\x04' > "${huffman_output}/type-1.bin"
+printf '\x00\x00\x02\xc4\x72\x01' > "${huffman_output}/type-2.bin"
+printf '\x00\x00\x03\x8c\xca\x01' > "${huffman_output}/type-3.bin"
+printf '\x00\x00\x04\x2e\x53\xae\x00' > "${huffman_output}/type-4.bin"
+printf '\x00\x00\x05\xcf\x30\x05\x5b' > "${huffman_output}/type-5.bin"
+printf '\x00\x00\x06\x26\x53\xb6\x00' > "${huffman_output}/type-6.bin"
+printf '\x00\x00\x07\xa5\x4c\x75\x0a' > "${huffman_output}/type-7.bin"
+printf '\x00\x00\x08\xf9\x51\x05' > "${huffman_output}/type-8.bin"
 
 # Sector inputs add a mode byte before the method-prefixed bitstream.
 printf '\x00\x0f\x00\x01\x00\x98\x12\xe8\x3f\x4c' > \
-	"${sector_output}/huffman-short-tail"
+	"${sector_output}/huffman-short-tail.bin"
 printf '\x00\x3f\x00\x01\x00\x98\x12\xe8\x3f\xfc\xff\xff\xff\xff\xff\x4f' > \
-	"${sector_output}/huffman-adaptive"
+	"${sector_output}/huffman-adaptive.bin"
 printf '\x00\x11\x00\x40\x00\x04\x64\x00\x00\x00\x00\x00\x00\x00\x00\x00' > \
-	"${sector_output}/mono-adpcm"
+	"${sector_output}/mono-adpcm.bin"
 printf '\x00\x13\x00\x80\x00\x04\x64\x00\xe8\x03\x00\x00\x00\x00\x00\x00\x00\x00' > \
-	"${sector_output}/stereo-adpcm"
-printf '\x00\x03\x00raw!' > "${sector_output}/raw-equal-length"
+	"${sector_output}/stereo-adpcm.bin"
+printf '\x00\x03\x00raw!' > "${sector_output}/raw-equal-length.bin"
 
 # Small PCM16 members cross a sector boundary and end in non-PCM metadata.
 write_wave_member()
@@ -394,17 +411,17 @@ write_wave_member()
 }
 
 { printf '\x00\x40\x00'; write_wave_member 1 0; } > \
-	"${writer_output}/mono-huffman-trailing-metadata"
+	"${writer_output}/mono-huffman-trailing-metadata.bin"
 { printf '\x00\x48\x00'; write_wave_member 1 0; } > \
-	"${writer_output}/mono-encrypted-trailing-metadata"
+	"${writer_output}/mono-encrypted-trailing-metadata.bin"
 { printf '\x00\x40\x00'; write_wave_member 1 0 16; } > \
-	"${writer_output}/mono-partial-pcm-fallback"
+	"${writer_output}/mono-partial-pcm-fallback.bin"
 { printf '\x00\x41\x00'; write_wave_member 2 0; } > \
-	"${writer_output}/stereo-huffman-trailing-metadata"
+	"${writer_output}/stereo-huffman-trailing-metadata.bin"
 { printf '\x01\x40\x00'; write_wave_member 1 1; } > \
-	"${writer_output}/mono-standard-leading-metadata"
+	"${writer_output}/mono-standard-leading-metadata.bin"
 { printf '\x09\x41\x00'; write_wave_member 2 1; } > \
-	"${writer_output}/stereo-extended-leading-metadata"
+	"${writer_output}/stereo-extended-leading-metadata.bin"
 
 # Compound sectors retain the actual method byte before Huffman data.
 {
@@ -415,7 +432,7 @@ write_wave_member()
 		'\x32\x77\xcf\x26\x6d\xbb\xff\x57\xad\xaa\xaa\x7f' \
 		'\x00\x00\x00\x80\xff\xff\xff\xff\xff\xff\xff\xff' \
 		'\xff\xff\xff\xff\xff\xff\xff\xff\xff\xbf\x09'
-} > "${sector_output}/mono-huffman-adpcm"
+} > "${sector_output}/mono-huffman-adpcm.bin"
 {
 	printf '\x00\xff\x01'
 	printf '%b' \
@@ -425,7 +442,7 @@ write_wave_member()
 		'\x59\xf6\x79\xee\x9d\xd9\xdd\xfb\xb6\x6d\xbb\x6d' \
 		'\x43\x55\xad\xaa\xaa\xaa\xaa\xfe\xff\x01\x00\x00' \
 		'\x00\x00\x00\xc0\xff\xff\xff\xff\xff\xff\xfb\x03'
-} > "${sector_output}/stereo-huffman-adpcm"
+} > "${sector_output}/stereo-huffman-adpcm.bin"
 
 # A bounded encoded stream contains all byte values and repeated updates.
 {
@@ -496,4 +513,4 @@ write_wave_member()
 		'\x83\x42\x42\xff\x06\x06\x05\xfc\x0b\xf8\x1f\x18' \
 		'\x10\x1c\xf8\xf7\xef\xbf\xff\x01\xff\xfe\xfe\xfd' \
 		'\xf7\xf7\xef\x5f\x3f\xde\x7f\x04'
-} > "${huffman_output}/diverse-adaptive"
+} > "${huffman_output}/diverse-adaptive.bin"
