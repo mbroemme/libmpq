@@ -109,6 +109,12 @@ cc -std=c99 -Wall -Wextra mpq-example.c -o mpq-example \
 
 ## Reading and writing archives
 
+Valid archives may require substantial metadata memory. Concurrent archive
+handles, clones, and patch composition can increase aggregate use. Applications
+processing untrusted archives should apply deployment-specific memory,
+execution-time, and concurrency limits. File size alone is not a universal
+memory bound; libmpq has no configurable aggregate metadata budget.
+
 ### Custom random-access I/O
 
 `libmpq__archive_open_io()` accepts an exact random-access callback instead
