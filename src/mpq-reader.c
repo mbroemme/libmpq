@@ -705,6 +705,17 @@ load_het_bet(mpq_archive_s *archive)
     if (archive->mpq_het.header.entry_count != count ||
         archive->mpq_het.header.name_hash_bit_size - 8 != archive->mpq_bet.header.name_hash2_size)
         return LIBMPQ_ERROR_FORMAT;
+
+    /* Reject malformed live slots at open, even if later lookup would miss them. */
+    for (i = 0; i < archive->mpq_het.header.total_count; i++) {
+        uint64_t index;
+        uint8_t prefix = archive->mpq_het.name_hash1[i];
+        if (prefix == LIBMPQ_HET_SLOT_FREE)
+            continue;
+        if ((prefix & 0x80) == 0 || libmpq__het_slot_index(&archive->mpq_het, i, &index) != 0 ||
+            index >= count)
+            return LIBMPQ_ERROR_FORMAT;
+    }
     capacity = count > classic_count ? count : classic_count;
     if (capacity != 0 && SIZE_MAX / capacity < sizeof(mpq_entry_s))
         return LIBMPQ_ERROR_FORMAT;
@@ -752,16 +763,6 @@ load_het_bet(mpq_archive_s *archive)
         archive->mpq_entry[i] = decoded;
     }
 
-    /* Reject malformed live slots at open, even if later lookup would miss them. */
-    for (i = 0; i < archive->mpq_het.header.total_count; i++) {
-        uint64_t index;
-        uint8_t prefix = archive->mpq_het.name_hash1[i];
-        if (prefix == LIBMPQ_HET_SLOT_FREE)
-            continue;
-        if ((prefix & 0x80) == 0 || libmpq__het_slot_index(&archive->mpq_het, i, &index) != 0 ||
-            index >= count)
-            return LIBMPQ_ERROR_FORMAT;
-    }
     return 0;
 }
 

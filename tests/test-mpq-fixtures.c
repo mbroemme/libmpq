@@ -24,6 +24,7 @@
 #include "mpq-block.h"
 #include "mpq-crypto.h"
 #include "mpq-endian.h"
+#include "mpq-het.h"
 #include "mpq-reader.h"
 #include "mpq-signature.h"
 #include "mpq-source.h"
@@ -634,7 +635,7 @@ fixture_v3_store_table(
  * zero.bin is a BET-only tail. The existing corpus includes every native codec.
  */
 static int
-build_v3_fixture(const char *path, int mixed, int packed)
+build_v3_fixture(const char *path, int mixed, int packed, int bad_index)
 {
     mpq_archive_s *source = NULL;
     mpq_md5_s digest_context;
@@ -741,6 +742,14 @@ build_v3_fixture(const char *path, int mixed, int packed)
             TEST_CHECK(libmpq__bit_set(records + record_bytes, hash_bytes, i * 58 + 56, 2, 3) == 0);
         }
     }
+    if (bad_index) {
+        uint32_t slot = 0;
+        while (slot < 67 && het[44 + slot] != LIBMPQ_HET_SLOT_FREE)
+            slot++;
+        TEST_CHECK(slot < 67);
+        het[44 + slot] = 0x80;
+        TEST_CHECK(libmpq__bit_set(het + 111, 51, slot * 6, 6, 63) == 0);
+    }
     wire = calloc(1, (size_t)extent + sizeof(het) + bet_size + 4096);
     TEST_CHECK(wire != NULL);
     memcpy(wire, original, (size_t)extent);
@@ -817,7 +826,7 @@ test_v3_fixture(const char *path, int mixed)
     char input[512];
     uint32_t files;
     uint32_t mismatches;
-    TEST_CHECK(build_v3_fixture(path, mixed, 0) == 0);
+    TEST_CHECK(build_v3_fixture(path, mixed, 0, 0) == 0);
     if (mixed) {
         uint8_t *committed;
         uint8_t *generated;
@@ -912,6 +921,21 @@ test_v3_fixture(const char *path, int mixed)
     }
     TEST_CHECK(libmpq__archive_close(archive) == 0);
     TEST_CHECK(libmpq__archive_close(reference) == 0);
+    TEST_CHECK(remove(path) == 0);
+    return 0;
+}
+
+/* Reject an occupied HET slot whose packed index has no BET row. */
+static int
+test_v3_bad_slot(void)
+{
+    const char *path = "fixture-v3-bad-slot.mpq";
+    mpq_archive_s *archive = NULL;
+    int32_t result;
+
+    TEST_CHECK(build_v3_fixture(path, 0, 1, 1) == 0);
+    result = libmpq__archive_open(&archive, path, 0);
+    TEST_CHECK(result == LIBMPQ_ERROR_FORMAT && archive == NULL);
     TEST_CHECK(remove(path) == 0);
     return 0;
 }
@@ -1477,7 +1501,7 @@ main(int argc, char **argv)
         TEST_CHECK(
             build_v3_fixture(
                 argv[2], strcmp(argv[1], "--v3-only-output") != 0,
-                strcmp(argv[1], "--v3-packed-output") == 0
+                strcmp(argv[1], "--v3-packed-output") == 0, 0
             ) == 0
         );
         return 0;
@@ -1502,6 +1526,7 @@ main(int argc, char **argv)
         TEST_CHECK(test_v3_patch_fixture() == 0);
         TEST_CHECK(test_v3_fixture("fixture-v3-mixed.mpq", 1) == 0);
         TEST_CHECK(test_v3_fixture("fixture-v3-bet.mpq", 0) == 0);
+        TEST_CHECK(test_v3_bad_slot() == 0);
     }
     return 0;
 }

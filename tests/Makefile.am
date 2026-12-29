@@ -46,6 +46,7 @@ TESTS = $(check_PROGRAMS)
 # The update regression creates working archives in the build directory.
 # Remove them during clean so source-release distcheck leaves no artifacts.
 CLEANFILES = \
+	fixture-v3-bad-slot.mpq \
 	fixture-v4-update.mpq \
 	update-abort-reference.mpq \
 	update-abort.mpq \
