@@ -210,12 +210,11 @@ fixture_add_patch(
 
 /* Match each physical patch target to its PTCH result in both views. */
 static int
-test_target_size_case(uint32_t flags, int bsd0, size_t after_size, int mismatch)
+test_target_size_case(uint32_t version, uint32_t flags, int bsd0, size_t after_size, int mismatch)
 {
     static const uint8_t before[] = "A";
-    static const uint8_t after[] = "BC";
-    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 8, 4096,
-                                             LIBMPQ_ARCHIVE_CREATE_LISTFILE, 0 };
+    uint8_t after[256];
+    mpq_archive_create_options_s options = { version, 8, 4096, LIBMPQ_ARCHIVE_CREATE_LISTFILE, 0 };
     mpq_file_options_s plain = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
     mpq_file_options_s storage = { flags, LIBMPQ_COMPRESSION_ZLIB, LIBMPQ_COMPRESSION_ZLIB, 0, 0 };
     mpq_archive_s *writer = NULL;
@@ -236,6 +235,8 @@ test_target_size_case(uint32_t flags, int bsd0, size_t after_size, int mismatch)
     char patch_path[512];
     const char *patches[] = { patch_path };
 
+    memset(after, 'B', sizeof(after));
+    after[1] = 'C';
     TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "target-base") == 0);
     TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "target-patch") == 0);
     TEST_CHECK(libmpq__archive_create(&writer, base_path, &options) == 0);
@@ -262,6 +263,13 @@ test_target_size_case(uint32_t flags, int bsd0, size_t after_size, int mismatch)
     free(stored);
     TEST_CHECK(libmpq__archive_open(&base, base_path, 0) == 0);
     TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+    if (version == LIBMPQ_ARCHIVE_VERSION_3 && (flags & LIBMPQ_FILE_FLAG_COMPRESS) != 0) {
+        libmpq__off_t packed_size;
+
+        TEST_CHECK(libmpq__file_number(patch, "overview.txt", &number) == 0);
+        TEST_CHECK(libmpq__file_size_packed(patch, number, &packed_size) == 0);
+        TEST_CHECK(packed_size < (libmpq__off_t)stored_size);
+    }
     if (mismatch) {
         TEST_CHECK(
             libmpq__archive_open_patch(&result, base, &patch, NULL, 1) == LIBMPQ_ERROR_FORMAT
@@ -307,6 +315,128 @@ test_target_size_case(uint32_t flags, int bsd0, size_t after_size, int mismatch)
     TEST_CHECK(libmpq__archive_close(patch) == 0);
     TEST_CHECK(libmpq__archive_close(base) == 0);
     TEST_CHECK(remove(patch_path) == 0 && remove(base_path) == 0);
+    return 0;
+}
+
+/* Check each physical target in a chain before adopting its result. */
+static int
+test_target_size_chain(void)
+{
+    static const uint8_t before[] = "A";
+    static const uint8_t middle[] = "BC";
+    static const uint8_t after[] = "DEF";
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_3, 8, 4096,
+                                             LIBMPQ_ARCHIVE_CREATE_LISTFILE, 0 };
+    mpq_file_options_s storage = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
+    for (int mismatch = 0; mismatch < 2; ++mismatch) {
+        char paths[3][512];
+        const char *names[] = { paths[1], paths[2] };
+        uint8_t *images[3] = { NULL, NULL, NULL };
+        size_t image_sizes[3] = { 0, 0, 0 };
+        mpq_archive_s *writer = NULL;
+        mpq_archive_s *base = NULL;
+        mpq_archive_s *layers[2] = { NULL, NULL };
+        mpq_archive_s *result = NULL;
+        mpq_patch_view_s *view = NULL;
+        mpq_stream_s *stream = NULL;
+        uint8_t *stored;
+        uint8_t *actual = NULL;
+        uint8_t *current = NULL;
+        size_t stored_size = 0;
+        size_t actual_size = 0;
+        size_t current_size = 0;
+        uint8_t streamed[sizeof(after)] = { 0 };
+        libmpq__off_t transferred = 0;
+        uint32_t number;
+
+        for (size_t i = 0; i < 3; ++i) {
+            char tag[32];
+
+            TEST_CHECK(snprintf(tag, sizeof(tag), "target-chain-%d-%zu", mismatch, i) > 0);
+            TEST_CHECK(test_temp_path(paths[i], sizeof(paths[i]), tag) == 0);
+        }
+        TEST_CHECK(libmpq__archive_create(&writer, paths[0], &options) == 0);
+        TEST_CHECK(libmpq__archive_add_data(writer, "overview.txt", before, 1, &storage) == 0);
+        TEST_CHECK(libmpq__archive_close(writer) == 0);
+        for (size_t i = 0; i < 2; ++i) {
+            stored = i == 0 ? fixture_copy_patch(before, 1, middle, 2, &stored_size)
+                            : fixture_bsd0_patch(middle, 2, after, 3, &stored_size);
+            TEST_CHECK(stored != NULL);
+            TEST_CHECK(libmpq__archive_create(&writer, paths[i + 1], &options) == 0);
+            TEST_CHECK(
+                libmpq__archive_add_data(
+                    writer, "(patch_metadata)", (const uint8_t *)"test", 4, &storage
+                ) == 0
+            );
+            TEST_CHECK(
+                fixture_add_patch(
+                    writer, "overview.txt", stored, stored_size,
+                    i == 1 && mismatch ? 2
+                    : i == 0           ? 2
+                                       : 3,
+                    &storage
+                ) == 0
+            );
+            TEST_CHECK(libmpq__archive_close(writer) == 0);
+            free(stored);
+        }
+        for (size_t i = 0; i < 3; ++i)
+            TEST_CHECK(test_read_path(paths[i], &images[i], &image_sizes[i]) == 0);
+        TEST_CHECK(libmpq__archive_open(&base, paths[0], 0) == 0);
+        for (size_t i = 0; i < 2; ++i)
+            TEST_CHECK(libmpq__archive_open(&layers[i], paths[i + 1], 0) == 0);
+        if (mismatch) {
+            TEST_CHECK(
+                libmpq__archive_open_patch(&result, base, layers, NULL, 2) == LIBMPQ_ERROR_FORMAT
+            );
+            TEST_CHECK(result == NULL);
+            TEST_CHECK(libmpq__patch_view_open(&view, paths[0], names, 2) == LIBMPQ_ERROR_FORMAT);
+            TEST_CHECK(view == NULL);
+            TEST_CHECK(
+                libmpq__stream_open_patch(base, layers, NULL, 2, "overview.txt", &stream) ==
+                LIBMPQ_ERROR_FORMAT
+            );
+            TEST_CHECK(stream == NULL);
+        } else {
+            TEST_CHECK(libmpq__archive_open_patch(&result, base, layers, NULL, 2) == 0);
+            TEST_CHECK(libmpq__file_number(result, "overview.txt", &number) == 0);
+            TEST_CHECK(test_archive_read(result, number, &actual, &actual_size) == 0);
+            TEST_CHECK(actual_size == 3 && memcmp(actual, after, 3) == 0);
+            free(actual);
+            actual = NULL;
+            TEST_CHECK(libmpq__archive_close(result) == 0);
+            TEST_CHECK(libmpq__patch_view_open(&view, paths[0], names, 2) == 0);
+            TEST_CHECK(
+                libmpq__file_number(libmpq__patch_view_archive(view), "overview.txt", &number) == 0
+            );
+            TEST_CHECK(
+                test_archive_read(
+                    libmpq__patch_view_archive(view), number, &actual, &actual_size
+                ) == 0
+            );
+            TEST_CHECK(actual_size == 3 && memcmp(actual, after, 3) == 0);
+            free(actual);
+            TEST_CHECK(libmpq__patch_view_close(view) == 0);
+            TEST_CHECK(
+                libmpq__stream_open_patch(base, layers, NULL, 2, "overview.txt", &stream) == 0
+            );
+            TEST_CHECK(libmpq__stream_read(stream, streamed, 3, &transferred) == 0);
+            TEST_CHECK(transferred == 3 && memcmp(streamed, after, 3) == 0);
+            TEST_CHECK(libmpq__stream_close(stream) == 0);
+        }
+        for (size_t i = 0; i < 2; ++i)
+            TEST_CHECK(libmpq__archive_close(layers[i]) == 0);
+        TEST_CHECK(libmpq__archive_close(base) == 0);
+        for (size_t i = 0; i < 3; ++i) {
+            TEST_CHECK(test_read_path(paths[i], &current, &current_size) == 0);
+            TEST_CHECK(current_size == image_sizes[i]);
+            TEST_CHECK(memcmp(current, images[i], current_size) == 0);
+            free(current);
+            current = NULL;
+            free(images[i]);
+            TEST_CHECK(remove(paths[i]) == 0);
+        }
+    }
     return 0;
 }
 
@@ -6218,6 +6348,17 @@ main(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "--refresh") == 0)
         return refresh_fixtures();
     TEST_CHECK(argc == 1);
+    for (size_t layout = 0; layout < 2; ++layout)
+        for (int bsd0 = 0; bsd0 < 2; ++bsd0)
+            for (int mismatch = 0; mismatch < 2; ++mismatch)
+                TEST_CHECK(
+                    test_target_size_case(
+                        LIBMPQ_ARCHIVE_VERSION_3,
+                        layout == 0 ? LIBMPQ_FILE_FLAG_SINGLE
+                                    : LIBMPQ_FILE_FLAG_SINGLE | LIBMPQ_FILE_FLAG_COMPRESS,
+                        bsd0, layout == 0 ? 2 : 256, mismatch
+                    ) == 0
+                );
     for (size_t layout = 0; layout < 6; ++layout) {
         static const uint32_t flags[] = { LIBMPQ_FILE_FLAG_SINGLE,
                                           0,
@@ -6228,10 +6369,19 @@ main(int argc, char **argv)
                                               LIBMPQ_FILE_FLAG_KEY };
         for (int bsd0 = 0; bsd0 < 2; ++bsd0)
             for (int mismatch = 0; mismatch < 2; ++mismatch)
-                TEST_CHECK(test_target_size_case(flags[layout], bsd0, 2, mismatch) == 0);
+                TEST_CHECK(
+                    test_target_size_case(
+                        LIBMPQ_ARCHIVE_VERSION_1, flags[layout], bsd0, 2, mismatch
+                    ) == 0
+                );
     }
-    TEST_CHECK(test_target_size_case(LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0) == 0);
-    TEST_CHECK(test_target_size_case(LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 1) == 0);
+    TEST_CHECK(
+        test_target_size_case(LIBMPQ_ARCHIVE_VERSION_1, LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0) == 0
+    );
+    TEST_CHECK(
+        test_target_size_case(LIBMPQ_ARCHIVE_VERSION_1, LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 1) == 0
+    );
+    TEST_CHECK(test_target_size_chain() == 0);
     TEST_CHECK(test_selected_classic(LIBMPQ_ARCHIVE_VERSION_1) == 0);
     TEST_CHECK(test_selected_classic(LIBMPQ_ARCHIVE_VERSION_2) == 0);
     TEST_CHECK(test_selected_aliases() == 0);
