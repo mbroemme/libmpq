@@ -235,6 +235,7 @@ test_target_size_case(uint32_t version, uint32_t flags, int bsd0, size_t after_s
     char patch_path[512];
     const char *patches[] = { patch_path };
 
+    TEST_CHECK(after_size <= sizeof(after));
     memset(after, 'B', sizeof(after));
     after[1] = 'C';
     TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "target-base") == 0);
