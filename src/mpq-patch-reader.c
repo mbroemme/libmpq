@@ -310,7 +310,8 @@ patch_bsd0_geometry(const patch_transform_s *transform)
 static int32_t
 patch_apply_internal(
     const uint8_t *base, size_t base_size, const uint8_t *patch, size_t patch_size,
-    uint8_t **output, size_t *output_size, uint8_t borrow_copy
+    uint8_t **output, size_t *output_size, uint8_t borrow_copy, uint8_t check_target,
+    uint64_t target_size
 )
 {
     patch_transform_s transform;
@@ -331,6 +332,8 @@ patch_apply_internal(
     status = patch_transform_parse(patch, patch_size, base_size, &transform);
     if (status != 0)
         return status;
+    if (check_target && transform.after != target_size)
+        return LIBMPQ_ERROR_FORMAT;
     after_size = transform.after;
     status = patch_check_md5(base, base_size, patch + 24);
     if (status != 0)
@@ -405,7 +408,7 @@ libmpq__patch_apply(
     uint8_t **output, size_t *output_size
 )
 {
-    return patch_apply_internal(base, base_size, patch, patch_size, output, output_size, 0);
+    return patch_apply_internal(base, base_size, patch, patch_size, output, output_size, 0, 0, 0);
 }
 
 /* Construct the stable path of a sibling temporary file. */
@@ -1781,6 +1784,7 @@ patch_stage_hash(
     uint32_t patch_number = patch_number_for_block(patch, entry->block_index);
     uint32_t lower_number = UINT32_MAX;
     uint32_t flags;
+    uint64_t target_size;
     uint8_t *payload = NULL;
     uint8_t *base = NULL;
     uint8_t *result = NULL;
@@ -1794,6 +1798,7 @@ patch_stage_hash(
     if (patch_number == UINT32_MAX)
         return LIBMPQ_ERROR_FORMAT;
     flags = patch->mpq_entry[patch->mpq_map[patch_number].entry_index].flags;
+    target_size = patch->mpq_entry[patch->mpq_map[patch_number].entry_index].unpacked_size;
     if (slot != UINT32_MAX)
         lower_number = patch_number_for_block(lower, lower->mpq_hash[slot].block_table_index);
     if ((flags & LIBMPQ_FILE_FLAG_DELETE_MARKER) != 0) {
@@ -1825,7 +1830,8 @@ patch_stage_hash(
             borrowed_result =
                 payload_size > LIBMPQ_PATCH_HEADER_SIZE && memcmp(payload + 64, "COPY", 4) == 0;
             status = patch_apply_internal(
-                base, base_size, payload, payload_size, &result, &result_size, borrowed_result
+                base, base_size, payload, payload_size, &result, &result_size, borrowed_result, 1,
+                target_size
             );
         }
     } else {
@@ -2291,6 +2297,7 @@ patch_materialize_named(
             size_t result_size = 0;
             const char *name;
             uint32_t flags;
+            uint64_t target_size = 0;
 
             if (pass == 0) {
                 if (base_entry->internal)
@@ -2320,6 +2327,9 @@ patch_materialize_named(
             flags = change == NULL
                         ? 0
                         : patch->mpq_entry[patch->mpq_map[change->number].entry_index].flags;
+            if (change != NULL)
+                target_size =
+                    patch->mpq_entry[patch->mpq_map[change->number].entry_index].unpacked_size;
             if ((flags & LIBMPQ_FILE_FLAG_DELETE_MARKER) != 0)
                 continue;
             storage_archive = base_entry == NULL ? patch : lower;
@@ -2396,8 +2406,9 @@ patch_materialize_named(
                         lower, name, base_entry->number, NULL, &before, &before_size
                     );
                 if (status == 0)
-                    status = libmpq__patch_apply(
-                        before, before_size, payload, payload_size, &result, &result_size
+                    status = patch_apply_internal(
+                        before, before_size, payload, payload_size, &result, &result_size, 0, 1,
+                        target_size
                     );
             } else {
                 status = patch_read_adjusted(
