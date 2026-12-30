@@ -1544,6 +1544,139 @@ test_listfile_without_final_newline(void)
     return 0;
 }
 
+/* A repeated name still labels every matching locale and retains the first spelling. */
+static int
+test_listfile_matching_identities(void)
+{
+    static const uint8_t listing[] = "added.txt\n"
+                                     "ADDED.TXT\n"
+                                     "missing.txt\nadded.txt\n";
+    static const uint8_t expected_list[] = "keep.txt\nadded.txt\n";
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 16, 4096, 0, 0 };
+    mpq_file_options_s storage = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
+    mpq_archive_s *writer = NULL;
+    mpq_archive_s *base = NULL;
+    mpq_archive_s *patch = NULL;
+    mpq_archive_s *result = NULL;
+    mpq_patch_view_s *view = NULL;
+    mpq_stream_s *stream = NULL;
+    uint8_t *actual = NULL;
+    size_t actual_size = 0;
+    uint32_t first = UINT32_MAX;
+    uint32_t collision = UINT32_MAX;
+    uint32_t free_slot = UINT32_MAX;
+    uint32_t number;
+    libmpq__off_t transferred;
+    uint8_t byte;
+    char base_path[512];
+    char patch_path[512];
+    const char *patches[] = { patch_path };
+
+    TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "list-index-base") == 0);
+    TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "list-index-patch") == 0);
+    TEST_CHECK(libmpq__archive_create(&writer, base_path, &options) == 0);
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, "keep.txt", (const uint8_t *)"K", 1, &storage) == 0
+    );
+    TEST_CHECK(
+        libmpq__archive_add_data(
+            writer, "(listfile)", (const uint8_t *)"keep.txt\nmissing.txt\n",
+            sizeof("keep.txt\nmissing.txt\n") - 1, &storage
+        ) == 0
+    );
+    TEST_CHECK(libmpq__archive_close(writer) == 0);
+    writer = NULL;
+    TEST_CHECK(libmpq__archive_create(&writer, patch_path, &options) == 0);
+    TEST_CHECK(
+        libmpq__archive_add_data(
+            writer, "(patch_metadata)", (const uint8_t *)"test", 4, &storage
+        ) == 0
+    );
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, "added.txt", (const uint8_t *)"X", 1, &storage) == 0
+    );
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, "collision.txt", (const uint8_t *)"Y", 1, &storage) == 0
+    );
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, "(listfile)", listing, sizeof(listing) - 1, &storage) == 0
+    );
+    for (uint32_t i = 0; i < writer->mpq_header.hash_table_count; i++) {
+        if (writer->mpq_hash[i].hash_a == libmpq__crypto_hash_string("added.txt", 0x100) &&
+            writer->mpq_hash[i].hash_b == libmpq__crypto_hash_string("added.txt", 0x200))
+            first = i;
+        if (writer->mpq_hash[i].hash_a == libmpq__crypto_hash_string("collision.txt", 0x100) &&
+            writer->mpq_hash[i].hash_b == libmpq__crypto_hash_string("collision.txt", 0x200))
+            collision = i;
+    }
+    TEST_CHECK(first != UINT32_MAX && collision != UINT32_MAX && collision != first);
+    free_slot = (first + 1) % writer->mpq_header.hash_table_count;
+    while (writer->mpq_hash[free_slot].block_table_index != LIBMPQ_HASH_FREE)
+        free_slot = (free_slot + 1) % writer->mpq_header.hash_table_count;
+    writer->mpq_hash[free_slot] = writer->mpq_hash[first];
+    writer->mpq_hash[free_slot].locale = 1033;
+    writer->mpq_hash[free_slot].platform = 1;
+    free_slot = (free_slot + 1) % writer->mpq_header.hash_table_count;
+    while (writer->mpq_hash[free_slot].block_table_index != LIBMPQ_HASH_FREE)
+        free_slot = (free_slot + 1) % writer->mpq_header.hash_table_count;
+    writer->mpq_hash[free_slot] = writer->mpq_hash[collision];
+    writer->mpq_hash[free_slot].hash_a = writer->mpq_hash[first].hash_a;
+    writer->mpq_hash[free_slot].hash_b = writer->mpq_hash[first].hash_b;
+    writer->mpq_hash[free_slot].locale = 1031;
+    writer->mpq_hash[free_slot].platform = 2;
+    writer->mpq_hash[collision].block_table_index = LIBMPQ_HASH_DELETED;
+    TEST_CHECK(libmpq__archive_close(writer) == 0);
+    writer = NULL;
+    TEST_CHECK(libmpq__archive_open(&base, base_path, 0) == 0);
+    TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+    TEST_CHECK(libmpq__archive_open_patch(&result, base, &patch, NULL, 1) == 0);
+    TEST_CHECK(result != NULL);
+    for (unsigned identity = 0; identity < 3; identity++) {
+        uint16_t locale = identity == 0 ? 0 : identity == 1 ? 1033 : 1031;
+        uint16_t platform = identity == 0 ? 0 : identity == 1 ? 1 : 2;
+        uint8_t expected = identity == 2 ? 'Y' : 'X';
+
+        TEST_CHECK(
+            libmpq__file_number_from_identity(result, "added.txt", locale, platform, &number) == 0
+        );
+        TEST_CHECK(test_archive_read(result, number, &actual, &actual_size) == 0);
+        TEST_CHECK(actual_size == 1 && actual[0] == expected);
+        free(actual);
+        actual = NULL;
+        TEST_CHECK(
+            libmpq__stream_open_patch_identity(
+                base, &patch, NULL, 1, "added.txt", locale, platform, &stream
+            ) == 0
+        );
+        TEST_CHECK(libmpq__stream_read(stream, &byte, 1, &transferred) == 0);
+        TEST_CHECK(transferred == 1 && byte == expected);
+        TEST_CHECK(libmpq__stream_close(stream) == 0);
+        stream = NULL;
+    }
+    TEST_CHECK(libmpq__file_number(result, "(listfile)", &number) == 0);
+    TEST_CHECK(test_archive_read(result, number, &actual, &actual_size) == 0);
+    TEST_CHECK(actual_size == sizeof(expected_list) - 1);
+    TEST_CHECK(memcmp(actual, expected_list, actual_size) == 0);
+    free(actual);
+    TEST_CHECK(libmpq__file_number(result, "missing.txt", &number) == LIBMPQ_ERROR_EXIST);
+    TEST_CHECK(libmpq__archive_close(result) == 0);
+    TEST_CHECK(libmpq__patch_view_open(&view, base_path, patches, 1) == 0);
+    TEST_CHECK(view != NULL);
+    TEST_CHECK(libmpq__file_number(libmpq__patch_view_archive(view), "(listfile)", &number) == 0);
+    actual = NULL;
+    TEST_CHECK(
+        test_archive_read(libmpq__patch_view_archive(view), number, &actual, &actual_size) == 0
+    );
+    TEST_CHECK(actual_size == sizeof(expected_list) - 1);
+    TEST_CHECK(memcmp(actual, expected_list, actual_size) == 0);
+    free(actual);
+    TEST_CHECK(libmpq__patch_view_close(view) == 0);
+    TEST_CHECK(libmpq__archive_close(patch) == 0);
+    TEST_CHECK(libmpq__archive_close(base) == 0);
+    TEST_CHECK(remove(patch_path) == 0 && remove(base_path) == 0);
+    return 0;
+}
+
 /* Patch overlay splits a shared alias instead of inheriting update rejection. */
 static int
 test_shared_base_block(void)
@@ -6069,6 +6202,7 @@ main(int argc, char **argv)
     TEST_CHECK(test_unlisted_patch_member() == 0);
     TEST_CHECK(test_missing_listfile() == 0);
     TEST_CHECK(test_listfile_without_final_newline() == 0);
+    TEST_CHECK(test_listfile_matching_identities() == 0);
     TEST_CHECK(test_shared_base_block() == 0);
     TEST_CHECK(test_patch_payload_validation() == 0);
     TEST_CHECK(test_patch_prefix_boundaries() == 0);

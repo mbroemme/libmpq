@@ -44,13 +44,22 @@ static unsigned single_veto_calls;
 static unsigned single_failures;
 static unsigned single_reallocations;
 static unsigned single_realloc_failures;
+static const char *single_fail_file;
+static size_t single_fail_size;
+static int single_fail_malloc_only;
+static int single_record_filtered;
 
 static int
-single_allocation_fail(size_t size, const char *file, unsigned line)
+single_allocation_fail(size_t size, const char *file, unsigned line, int is_malloc)
 {
     int fail;
 
     if (!single_tracking)
+        return 0;
+    if (single_fail_file != NULL &&
+        (strstr(file, single_fail_file) == NULL || size != single_fail_size))
+        return 0;
+    if (single_fail_malloc_only && !is_malloc)
         return 0;
     if (size > single_max_requested)
         single_max_requested = size;
@@ -68,8 +77,11 @@ single_allocation_fail(size_t size, const char *file, unsigned line)
 }
 
 static void *
-single_allocation_record(void *pointer)
+single_allocation_record(void *pointer, const char *file, size_t size, int is_malloc)
 {
+    if (single_record_filtered &&
+        (!is_malloc || strstr(file, single_fail_file) == NULL || size != single_fail_size))
+        return pointer;
     if (single_tracking && single_record_ownership && pointer != NULL) {
         for (unsigned i = 0; i < 128; i++)
             if (single_allocations[i] == NULL) {
@@ -86,7 +98,9 @@ single_allocation_record(void *pointer)
 void *
 test_writer_malloc(size_t size, const char *file, unsigned line)
 {
-    return single_allocation_fail(size, file, line) ? NULL : single_allocation_record(malloc(size));
+    return single_allocation_fail(size, file, line, 1)
+               ? NULL
+               : single_allocation_record(malloc(size), file, size, 1);
 }
 
 /* Check multiplication before applying the allocation fault. */
@@ -98,11 +112,11 @@ test_writer_calloc(size_t count, size_t size, const char *file, unsigned line)
     if (count != 0 && size > SIZE_MAX / count)
         return NULL;
     total = count * size;
-    if (single_allocation_fail(total, file, line))
+    if (single_allocation_fail(total, file, line, 0))
         return NULL;
 
     /* Choose one zeroed byte for C's implementation-defined zero-size case. */
-    return single_allocation_record(calloc(total ? total : 1, 1));
+    return single_allocation_record(calloc(total ? total : 1, 1), file, total, 0);
 }
 
 static void
@@ -130,7 +144,7 @@ test_writer_realloc(void *pointer, size_t size, const char *file, unsigned line)
 {
     if (single_tracking)
         single_reallocations++;
-    if (single_allocation_fail(size, file, line)) {
+    if (single_allocation_fail(size, file, line, 0)) {
         if (single_tracking)
             single_realloc_failures++;
         return NULL;
@@ -149,7 +163,7 @@ test_writer_realloc(void *pointer, size_t size, const char *file, unsigned line)
         if (tracked) {
             single_allocations[slot] = result;
         } else
-            single_allocation_record(result);
+            single_allocation_record(result, file, size, 0);
     }
     return result;
 }
@@ -553,10 +567,94 @@ test_compressed_patch_allocation(void)
     return 0;
 }
 
+/* Both temporary hash indexes must release their owners after allocation failure. */
+static int
+test_patch_listfile_index_allocation(void)
+{
+    mpq_archive_create_options_s options = { LIBMPQ_ARCHIVE_VERSION_1, 16, 4096, 0, 0 };
+    mpq_file_options_s storage = { LIBMPQ_FILE_FLAG_SINGLE, 0, 0, 0, 0 };
+    mpq_archive_s *writer = NULL;
+    mpq_archive_s *base = NULL;
+    mpq_archive_s *patch = NULL;
+    mpq_patch_view_s *view = NULL;
+    char base_path[512];
+    char patch_path[512];
+    const char *patches[] = { patch_path };
+    uint32_t number;
+    int32_t status;
+
+    TEST_CHECK(test_temp_path(base_path, sizeof(base_path), "index-alloc-base") == 0);
+    TEST_CHECK(test_temp_path(patch_path, sizeof(patch_path), "index-alloc-patch") == 0);
+    TEST_CHECK(libmpq__archive_create(&writer, base_path, &options) == 0);
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, "keep.txt", (const uint8_t *)"K", 1, &storage) == 0
+    );
+    TEST_CHECK(
+        libmpq__archive_add_data(
+            writer, "(listfile)", (const uint8_t *)"keep.txt\n", sizeof("keep.txt\n") - 1, &storage
+        ) == 0
+    );
+    TEST_CHECK(libmpq__archive_close(writer) == 0);
+    writer = NULL;
+    TEST_CHECK(libmpq__archive_create(&writer, patch_path, &options) == 0);
+    TEST_CHECK(
+        libmpq__archive_add_data(
+            writer, "(patch_metadata)", (const uint8_t *)"test", 4, &storage
+        ) == 0
+    );
+    TEST_CHECK(
+        libmpq__archive_add_data(writer, "added.txt", (const uint8_t *)"X", 1, &storage) == 0
+    );
+    TEST_CHECK(
+        libmpq__archive_add_data(
+            writer, "(listfile)", (const uint8_t *)"added.txt\n", sizeof("added.txt\n") - 1,
+            &storage
+        ) == 0
+    );
+    TEST_CHECK(libmpq__archive_close(writer) == 0);
+    writer = NULL;
+    TEST_CHECK(libmpq__archive_open(&base, base_path, 0) == 0);
+    TEST_CHECK(libmpq__archive_open(&patch, patch_path, 0) == 0);
+    TEST_CHECK(libmpq__file_number(patch, "(listfile)", &number) == 0);
+
+    /* Track only allocations owned entirely by the patch reader. */
+    for (int failure = 0; failure < 2; failure++) {
+        single_calls = 0;
+        single_failures = 0;
+        single_fail = failure;
+        single_fail_file = "mpq-patch-reader.c";
+        single_fail_size = 3 * 3 * sizeof(uint32_t);
+        single_fail_malloc_only = 1;
+        single_record_filtered = 1;
+        single_tracking = 1;
+        status = libmpq__patch_view_open(&view, base_path, patches, 1);
+        single_tracking = 0;
+        single_record_filtered = 0;
+        single_fail_file = NULL;
+        single_fail_malloc_only = 0;
+        TEST_CHECK(status == LIBMPQ_ERROR_MALLOC && view == NULL && single_failures == 1);
+        TEST_CHECK(single_live == 0);
+        TEST_CHECK(libmpq__file_number(patch, "added.txt", &number) == 0);
+    }
+    single_fail = -1;
+    TEST_CHECK(libmpq__patch_view_open(&view, base_path, patches, 1) == 0);
+    TEST_CHECK(
+        view != NULL &&
+        libmpq__file_number(libmpq__patch_view_archive(view), "added.txt", &number) == 0
+    );
+    TEST_CHECK(libmpq__patch_view_close(view) == 0);
+    TEST_CHECK(libmpq__archive_close(patch) == 0);
+    TEST_CHECK(libmpq__archive_close(base) == 0);
+    TEST_CHECK(remove(patch_path) == 0 && remove(base_path) == 0);
+    TEST_CHECK(single_live == 0);
+    return 0;
+}
+
 /* Run only allocation scenarios; the production writer matrix runs separately. */
 int
 main(void)
 {
+    TEST_CHECK(test_patch_listfile_index_allocation() == 0);
     TEST_CHECK(test_patch_member_allocation() == 0);
     TEST_CHECK(test_compressed_patch_allocation() == 0);
     TEST_CHECK(test_patch_geometry_allocation() == 0);

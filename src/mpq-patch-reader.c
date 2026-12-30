@@ -76,6 +76,13 @@ typedef struct
     uint8_t internal;
 } mpq_patch_entry_s;
 
+typedef struct
+{
+    uint32_t hash_a;
+    uint32_t hash_b;
+    uint32_t slot;
+} mpq_patch_hash_index_s;
+
 /* Compare one buffer with a serialized MD5 digest. */
 static int32_t
 patch_check_md5(const uint8_t *data, size_t size, const uint8_t expected[16])
@@ -827,14 +834,113 @@ patch_internal_slot(const mpq_archive_s *archive, const char *name)
     return UINT32_MAX;
 }
 
+/* Order live rows by hash pair, retaining original slot order for equal pairs. */
 static uint8_t
-patch_hash_present(const mpq_archive_s *archive, uint32_t hash_a, uint32_t hash_b)
+patch_hash_index_less(const mpq_patch_hash_index_s *left, const mpq_patch_hash_index_s *right)
 {
-    for (uint32_t i = 0; i < archive->mpq_header.hash_table_count; i++)
-        if (patch_live_hash(archive, &archive->mpq_hash[i]) &&
-            archive->mpq_hash[i].hash_a == hash_a && archive->mpq_hash[i].hash_b == hash_b)
-            return 1;
+    if (left->hash_a != right->hash_a)
+        return left->hash_a < right->hash_a;
+    if (left->hash_b != right->hash_b)
+        return left->hash_b < right->hash_b;
+    return left->slot < right->slot;
+}
+
+/* Sift a bounded heap so archive-controlled hash values cannot degrade sorting. */
+static void
+patch_hash_index_sift(mpq_patch_hash_index_s *rows, size_t root, size_t count)
+{
+    while (root < count / 2) {
+        size_t child = root * 2 + 1;
+        mpq_patch_hash_index_s swapped;
+
+        if (child + 1 < count && patch_hash_index_less(&rows[child], &rows[child + 1]))
+            child++;
+        if (!patch_hash_index_less(&rows[root], &rows[child]))
+            break;
+        swapped = rows[root];
+        rows[root] = rows[child];
+        rows[child] = swapped;
+        root = child;
+    }
+}
+
+/* Keep only live rows in a temporary index of the current archive table. */
+static int32_t
+patch_hash_index_build(const mpq_archive_s *archive, mpq_patch_hash_index_s **index, size_t *count)
+{
+    uint32_t slots = archive->mpq_header.hash_table_count;
+    mpq_patch_hash_index_s *rows;
+    size_t used = 0;
+    size_t capacity;
+
+    *index = NULL;
+    *count = 0;
+    for (uint32_t i = 0; i < slots; i++)
+        used += patch_live_hash(archive, &archive->mpq_hash[i]) != 0;
+    if (used == 0)
+        return 0;
+    if (used > SIZE_MAX / sizeof(*rows))
+        return LIBMPQ_ERROR_SIZE;
+    rows = malloc(used * sizeof(*rows));
+    if (rows == NULL)
+        return LIBMPQ_ERROR_MALLOC;
+    capacity = used;
+    used = 0;
+    for (uint32_t i = 0; i < slots; i++) {
+        const mpq_hash_s *hash = &archive->mpq_hash[i];
+
+        if (!patch_live_hash(archive, hash))
+            continue;
+        if (used >= capacity) {
+            free(rows);
+            return LIBMPQ_ERROR_FORMAT;
+        }
+        rows[used++] = (mpq_patch_hash_index_s){ hash->hash_a, hash->hash_b, i };
+    }
+    for (size_t start = used / 2; start != 0;)
+        patch_hash_index_sift(rows, --start, used);
+    for (size_t end = used; end > 1;) {
+        mpq_patch_hash_index_s swapped = rows[0];
+
+        rows[0] = rows[--end];
+        rows[end] = swapped;
+        patch_hash_index_sift(rows, 0, end);
+    }
+    *index = rows;
+    *count = used;
     return 0;
+}
+
+/* Find the first matching hash pair, including all locale and platform rows. */
+static size_t
+patch_hash_index_find(
+    const mpq_patch_hash_index_s *rows, size_t count, uint32_t hash_a, uint32_t hash_b
+)
+{
+    size_t first = 0;
+    size_t last = count;
+
+    if (rows == NULL)
+        return count;
+    while (first < last) {
+        size_t middle = first + (last - first) / 2;
+
+        if (rows[middle].hash_a < hash_a ||
+            (rows[middle].hash_a == hash_a && rows[middle].hash_b < hash_b))
+            first = middle + 1;
+        else
+            last = middle;
+    }
+    return first < count && rows[first].hash_a == hash_a && rows[first].hash_b == hash_b ? first
+                                                                                         : count;
+}
+
+static uint8_t
+patch_hash_present(
+    const mpq_patch_hash_index_s *rows, size_t count, uint32_t hash_a, uint32_t hash_b
+)
+{
+    return patch_hash_index_find(rows, count, hash_a, hash_b) != count;
 }
 
 static void
@@ -848,6 +954,8 @@ patch_delete_hash(mpq_hash_s *hash)
 static int32_t
 patch_entries(mpq_archive_s *patch, mpq_patch_entry_s **entries, uint32_t *entry_count)
 {
+    mpq_patch_hash_index_s *index = NULL;
+    size_t index_count = 0;
     uint8_t *list = NULL;
     size_t size = 0;
     size_t position = 0;
@@ -883,6 +991,19 @@ patch_entries(mpq_archive_s *patch, mpq_patch_entry_s **entries, uint32_t *entry
         free(list);
         return status == LIBMPQ_ERROR_MALLOC ? status : 0;
     }
+    if (size == 0) {
+        free(list);
+        return 0;
+    }
+    status = patch_hash_index_build(patch, &index, &index_count);
+    if (status != 0) {
+        free(list);
+        return status;
+    }
+    if (index == NULL) {
+        free(list);
+        return 0;
+    }
     while (position < size) {
         size_t start = position;
         size_t length;
@@ -911,12 +1032,29 @@ patch_entries(mpq_archive_s *patch, mpq_patch_entry_s **entries, uint32_t *entry
             name[length] = '\0';
             first = libmpq__crypto_hash_string(name, 0x100);
             second = libmpq__crypto_hash_string(name, 0x200);
-            for (uint32_t i = 0; i < *entry_count; i++) {
-                mpq_patch_entry_s *entry = &(*entries)[i];
+            size_t match = patch_hash_index_find(index, index_count, first, second);
 
-                if (!entry->live || entry->hash_a != first || entry->hash_b != second ||
-                    entry->name != NULL)
+            if (match < index_count) {
+                if (index[match].slot >= *entry_count) {
+                    free(name);
+                    status = LIBMPQ_ERROR_FORMAT;
+                    break;
+                }
+                if ((*entries)[index[match].slot].name != NULL) {
+                    free(name);
                     continue;
+                }
+            }
+            for (size_t i = match;
+                 i < index_count && index[i].hash_a == first && index[i].hash_b == second; i++) {
+                mpq_patch_entry_s *entry;
+
+                if (index[i].slot >= *entry_count) {
+                    status = LIBMPQ_ERROR_FORMAT;
+                    break;
+                }
+                entry = &(*entries)[index[i].slot];
+
                 entry->name = malloc(length + 1);
                 if (entry->name == NULL) {
                     status = LIBMPQ_ERROR_MALLOC;
@@ -930,6 +1068,7 @@ patch_entries(mpq_archive_s *patch, mpq_patch_entry_s **entries, uint32_t *entry
         }
     }
     free(list);
+    free(index);
     return status;
 }
 
@@ -1290,6 +1429,8 @@ patch_rewrite_listfile(
     uint8_t add_attributes_name
 )
 {
+    mpq_patch_hash_index_s *index = NULL;
+    size_t index_count = 0;
     uint8_t *original = NULL;
     uint8_t *updated = NULL;
     size_t original_size = 0;
@@ -1335,6 +1476,9 @@ patch_rewrite_listfile(
         status = LIBMPQ_ERROR_MALLOC;
         goto done;
     }
+    status = patch_hash_index_build(target, &index, &index_count);
+    if (status != 0)
+        goto done;
     while (at < original_size) {
         size_t start = at;
         size_t length;
@@ -1360,7 +1504,7 @@ patch_rewrite_listfile(
         name[length] = '\0';
         if (strcmp(name, LIBMPQ_SIGNATURE_NAME) != 0 && strcmp(name, "(patch_metadata)") != 0 &&
             patch_hash_present(
-                target, libmpq__crypto_hash_string(name, 0x100),
+                index, index_count, libmpq__crypto_hash_string(name, 0x100),
                 libmpq__crypto_hash_string(name, 0x200)
             )) {
             if (used > capacity || length >= capacity - used) {
@@ -1379,7 +1523,7 @@ patch_rewrite_listfile(
 
         if (!entries[i].live || entries[i].internal || entries[i].name == NULL ||
             patch_known_internal(entries[i].hash_a, entries[i].hash_b) ||
-            !patch_hash_present(target, entries[i].hash_a, entries[i].hash_b) ||
+            !patch_hash_present(index, index_count, entries[i].hash_a, entries[i].hash_b) ||
             patch_list_contains(updated, used, entries[i].name))
             continue;
         length = strlen(entries[i].name);
@@ -1414,6 +1558,7 @@ patch_rewrite_listfile(
     }
 
 done:
+    free(index);
     free(original);
     free(updated);
     return status;
