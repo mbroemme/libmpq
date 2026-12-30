@@ -29,8 +29,10 @@ libmpq__archive_create \- create a seekable MPQ archive
 Creates an MPQ archive at \fImpq_filename\fP. On success,
 \fI*mpq_archive\fP is a caller-owned writer handle. Add members using the
 streaming writer or archive-add convenience functions, then finalize the
-archive with \fBlibmpq__archive_close\fP(). Plain creation opens or truncates the
-destination directly and does not provide transactional rollback on failure.
+archive with \fBlibmpq__archive_close\fP(). Plain creation opens or truncates
+the destination directly and does not provide transactional rollback on failure.
+Plain creation follows normal filesystem pathname resolution, including
+symbolic links, and does not provide path confinement.
 .SS "Creation Options"
 The options select a fixed entry capacity, sector size, archive version,
 and optional generated (listfile). NULL \fIoptions\fP uses the built-in
