@@ -29,6 +29,10 @@ path supplied to libmpq__patch_begin(3) or libmpq__patch_begin_mpqe(3). The
 base archive remains unchanged. This call consumes \fIpatch\fP whether it
 succeeds or fails; callers must not reuse the pointer. On a handled failure
 before publication, the temporary output is discarded.
+.PP
+The destination directory and its parent path components must be trusted against
+unauthorized changes to pathname resolution and replacement of temporary names.
+This applies to both ordinary MPQ and MPQE-wrapped patches.
 .SH EXAMPLE
 .nf
 /* *owned is the caller's live patch handle. Publish the staged patch. */
